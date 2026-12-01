@@ -34,7 +34,7 @@ class Ctx:
 
 u = uc.UpdateChecker(Ctx())
 u._check(manual=True)
-check("旧版检测到 V4.9 正式版", u.state == "available" and u.latest.get("version") == "v4.9",
+check("旧版检测到 V4.9.1 正式版", u.state == "available" and u.latest.get("version") == "v4.9.1",
       f"{u.state} {u.latest.get('version')} {u.error}")
 check("旧版资产规则选中 JDrop.exe", bool(u.latest.get("assets", {}).get("JDrop.exe")))
 u._download()

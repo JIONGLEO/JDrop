@@ -70,7 +70,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.9"
+APP_VERSION = "V4.9.1"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
@@ -202,6 +202,11 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.9.1", "2026-12-01", [
+        "修复深色主题下滚动区视口残留白色底块（设备列表/设置/会话管理等所有 QScrollArea），深色全界面统一暗色层级；二维码白底为扫码必需予以保留。",
+        "提示 toast 改为顶部居中，不再遮挡底部正在传输进度条与取消按钮。",
+        "仅发布 Windows x64 包；macOS 停留 V4.8.4。",
+    ]),
     ("V4.9", "2026-12-01", [
         "传输首页重做：打开即见常驻真实二维码与文件发送工作台——拖入/选择文件、多选在线设备、一键发送；接收请求首页接受/拒绝；正在传输轻量进度与取消；导航精简为 传输/记录/设置，记录页统一搜索/重试/打开目录。",
         "长期设备身份：手机重复扫码、刷新、关浏览器重开、断网重连、网关重启均恢复原设备，不再产生重复成员；凭证轮换/吊销/忘记设备；旧版会话数据可重入迁移并备份。",

@@ -415,7 +415,8 @@ class Toast(QLabel):
         self.adjustSize()
         host = self.parentWidget()
         if host:
-            self.move((host.width() - self.width()) // 2, host.height() - self.height() - 28)
+            # V4.9.1：顶部居中，避免遮挡底部"正在传输"进度与取消按钮
+            self.move((host.width() - self.width()) // 2, 14)
         self._anim.stop()
         self._eff.setOpacity(1.0)
         self.show()
@@ -521,6 +522,7 @@ class SettingRow(QWidget):
 # ---------------------------------------------------------------------------
 def scroll_area(widget: QWidget) -> QScrollArea:
     sa = QScrollArea()
+    sa.viewport().setAutoFillBackground(False)  # V4.9.1 深色防白块
     sa.setWidgetResizable(True)
     sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
     sa.setFrameShape(QFrame.NoFrame)

@@ -103,6 +103,42 @@ def palette(mode: str) -> dict:
     return DARK if mode == "dark" else LIGHT
 
 
+def theme_palette(p: dict):
+    """V4.9.1：QPalette 与 QSS 令牌同步。
+
+    仅设 QSS 时，滚动区视口等默认 palette 表面仍按系统浅色填充，
+    深色下露白块；应用级 palette 同步后全界面层级统一。
+    """
+    from PySide6.QtGui import QPalette, QColor
+    pal = QPalette()
+    c = lambda k: QColor(p[k])
+    pal.setColor(QPalette.Window, c("BG"))
+    pal.setColor(QPalette.WindowText, c("TEXT"))
+    pal.setColor(QPalette.Base, c("INPUT"))
+    pal.setColor(QPalette.AlternateBase, c("CARD_ALT"))
+    pal.setColor(QPalette.Text, c("TEXT"))
+    pal.setColor(QPalette.Button, c("CARD"))
+    pal.setColor(QPalette.ButtonText, c("TEXT"))
+    pal.setColor(QPalette.ToolTipBase, c("CARD"))
+    pal.setColor(QPalette.ToolTipText, c("TEXT"))
+    pal.setColor(QPalette.PlaceholderText, c("TEXT_3"))
+    pal.setColor(QPalette.Highlight, c("PRIMARY"))
+    pal.setColor(QPalette.HighlightedText, c("TEXT_ON_PRIMARY"))
+    pal.setColor(QPalette.Link, c("PRIMARY"))
+    pal.setColor(QPalette.Light, c("CARD"))
+    pal.setColor(QPalette.Midlight, c("CARD_ALT"))
+    pal.setColor(QPalette.Mid, c("BORDER"))
+    pal.setColor(QPalette.Dark, c("BORDER_STRONG"))
+    pal.setColor(QPalette.Shadow, QColor(0, 0, 0))
+    for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
+        pal.setColor(QPalette.Disabled, role, c("TEXT_DISABLED"))
+    pal.setColor(QPalette.Disabled, QPalette.Window, c("BG"))
+    pal.setColor(QPalette.Disabled, QPalette.Base, c("CARD_ALT"))
+    pal.setColor(QPalette.Disabled, QPalette.Highlight, c("HOVER"))
+    pal.setColor(QPalette.Disabled, QPalette.HighlightedText, c("TEXT_DISABLED"))
+    return pal
+
+
 # ---------------------------------------------------------------------------
 # QSS 生成
 # ---------------------------------------------------------------------------
@@ -243,6 +279,8 @@ QScrollBar:horizontal {{ background: transparent; height: 8px; margin: 2px; }}
 QScrollBar::handle:horizontal {{ background: {p['SCROLLBAR']}; border-radius: 4px; min-width: 32px; }}
 QScrollBar::handle:horizontal:hover {{ background: {p['SCROLLBAR_HOVER']}; }}
 QScrollArea {{ background: transparent; border: none; }}
+/* V4.9.1：viewport 默认白palette会在深色下露白块，强制透明继承父底 */
+QScrollArea > QWidget {{ background: transparent; }}
 
 /* ===== 进度条 ===== */
 QProgressBar {{ background: {p['HOVER']}; border: none; border-radius: 3px; height: 6px; }}

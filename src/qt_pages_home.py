@@ -182,6 +182,7 @@ class HomePage(QWidget):
         h.setObjectName("h2")
         lay.addWidget(h)
         self.dev_area = QScrollArea()
+        self.dev_area.viewport().setAutoFillBackground(False)  # V4.9.1 深色防白块
         self.dev_area.setWidgetResizable(True)
         self.dev_area.setFrameShape(QFrame.NoFrame)
         self.dev_area.setMinimumHeight(120)

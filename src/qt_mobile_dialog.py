@@ -104,6 +104,7 @@ class MobileDialog(QDialog):
         h.setObjectName("h2")
         lay.addWidget(h)
         self.sess_area = QScrollArea()
+        self.sess_area.viewport().setAutoFillBackground(False)  # V4.9.1 深色防白块
         self.sess_area.setWidgetResizable(True)
         self.sess_area.setFrameShape(QFrame.NoFrame)
         self.sess_host = QWidget()

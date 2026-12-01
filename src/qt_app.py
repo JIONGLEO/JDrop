@@ -15,12 +15,12 @@ import threading
 
 from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QSize, QRectF, QTranslator
 from PySide6.QtGui import (QIcon, QFont, QGuiApplication, QCursor, QAction,
-                           QPixmap, QColor, QPainter, QBrush, QPen)
+                           QPixmap, QColor, QPainter, QBrush, QPen, QPalette)
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
                                QLabel, QStackedWidget, QFrame, QMenu, QSystemTrayIcon)
 
 import qt_theme
-from qt_theme import palette, build_qss
+from qt_theme import palette, build_qss, theme_palette
 import qt_icons
 from qt_widgets import (NavButton, Toast, button, set_tool_icon, app_logo_pixmap, avatar_pixmap)
 from qt_backend import (Backend, EventBridge, system_notify, single_instance, load_requests,
@@ -151,6 +151,7 @@ class MainWindow(QMainWindow):
         self.theme_name = self._resolve(mode)
         self.p = palette(self.theme_name)
         QApplication.instance().setStyleSheet(build_qss(self.p))
+        QApplication.instance().setPalette(theme_palette(self.p))  # V4.9.1 深色防白块
         qt_icons.clear_cache()
         p = self.p
         for k, b in self.nav_btns.items():
