@@ -1,0 +1,864 @@
+# -*- coding: utf-8 -*-
+"""mobile_web —— V4.8.3 手机扫码互传（PWA 轻量网页端）。
+
+安全设计（V4.8.3 规格第二节，10 条要求）：
+1  接入码 5 分钟有效、单次兑换；会话凭证只存 SHA256；
+2  仅私有网段来源可访问 /m 与 /api/m/*；
+3  下载列表 = 桌面端明确推送给该会话的文件，逐文件绑定会话，无目录浏览；
+4  上传复用桌面三态接收策略 decide_policy + QuotaManager（open/ask/conditional）；
+5  4 MiB 分块流式落盘 .part，不整文件入内存；
+6  offset 断点续传，会话有效期内重连免扫码；
+7  会话可查看 / 断开（吊销凭证立即失效）；
+8  复用现有 HTTP 端口，不新增端口不动防火墙开关；
+9  页面全部本机托管，零 CDN / 零统计 / 零云端；
+10 页面明示 HTTP 明文传输边界，不虚假宣称加密。
+
+署名：小囧同学
+"""
+from __future__ import annotations
+
+import hashlib
+import html
+import ipaddress
+import json
+import os
+import secrets
+import shutil
+import threading
+import time
+import urllib.parse
+import uuid
+from pathlib import Path
+
+import lan_core as core
+
+PAIR_TTL = 300                    # 接入码有效期 5 分钟
+SESSION_IDLE_MAX = 7 * 86400      # 会话 7 天无活动过期
+MOBILE_CHUNK = 4 * 1024 * 1024    # 前端分片 4 MiB
+UPLOAD_STALE = 6 * 3600           # 未完成上传 6 小时后可清理
+
+SESSIONS_PATH = core.user_data.data_dir() / "lan_drop_mobile_sessions.json"
+
+
+def _is_private_ip(ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return addr.is_private or addr.is_loopback or addr.is_link_local
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+class MobileWebManager:
+    """会话 / 接入码 / 上传状态 / 会话发件箱。线程安全（单锁）。"""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.lock = threading.Lock()
+        self.sessions: dict = core.load_json(SESSIONS_PATH, {})
+        if not isinstance(self.sessions, dict):
+            self.sessions = {}
+        self.pair_code = ""
+        self.pair_expires = 0.0
+        self.uploads: dict = {}     # upload_id -> 状态（内存 + .part.meta 落盘）
+        self._pair_attempts: dict = {}  # ip -> [count, first_ts] 防爆破
+
+    # ---------------- 接入码 ----------------
+    def new_pair_code(self) -> dict:
+        with self.lock:
+            self.pair_code = secrets.token_urlsafe(18)
+            self.pair_expires = time.time() + PAIR_TTL
+            return {"code": self.pair_code, "expires": self.pair_expires}
+
+    def pair_status(self) -> dict:
+        with self.lock:
+            valid = bool(self.pair_code) and time.time() < self.pair_expires
+            return {"active": valid, "expires": self.pair_expires if valid else 0}
+
+    def _pair_rate_ok(self, ip: str) -> bool:
+        now = time.time()
+        bucket = self._pair_attempts.setdefault(ip, [0, now])
+        if now - bucket[1] > 60:
+            bucket[0], bucket[1] = 0, now
+        bucket[0] += 1
+        return bucket[0] <= 10          # 每 IP 每分钟最多 10 次兑换尝试
+
+    def exchange(self, code: str, device_name: str, ip: str, ua: str) -> tuple:
+        """接入码 → 会话凭证。返回 (ok, code, data)。"""
+        with self.lock:
+            if not self._pair_rate_ok(ip):
+                return False, "RATE_LIMITED", {}
+            if (not self.pair_code or time.time() >= self.pair_expires
+                    or not secrets.compare_digest(str(code), self.pair_code)):
+                return False, "UNTRUSTED", {}
+            self.pair_code = ""          # 单次使用，兑换即作废
+            sid = uuid.uuid4().hex[:12]
+            token = secrets.token_urlsafe(32)
+            name = core.clamp_display_name(device_name, "手机")
+            self.sessions[sid] = {
+                "id": sid, "name": name, "ip": ip,
+                "ua": str(ua)[:200], "token_sha": _sha256_text(token),
+                "created": time.time(), "last_seen": time.time(),
+                "outbox": [],            # 桌面明确推送给该会话的文件
+            }
+            self._persist()
+        self.ctx.event_queue.put({"type": "mobile_session", "action": "new",
+                                  "sid": sid, "name": name, "ip": ip})
+        return True, "OK", {"token": token, "session_id": sid, "name": name}
+
+    # ---------------- 会话 ----------------
+    def _persist(self):
+        core.save_json_atomic(SESSIONS_PATH, self.sessions)
+
+    def auth(self, token: str, ip: str) -> dict | None:
+        if not token:
+            return None
+        digest = _sha256_text(str(token))
+        with self.lock:
+            for s in self.sessions.values():
+                if secrets.compare_digest(digest, s.get("token_sha", "")):
+                    if time.time() - s.get("last_seen", 0) > SESSION_IDLE_MAX:
+                        return None
+                    if s.get("ip") != ip:      # 凭证绑定接入 IP（DHCP 变更需重扫码）
+                        return None
+                    s["last_seen"] = time.time()
+                    return s
+        return None
+
+    def revoke(self, sid: str) -> bool:
+        with self.lock:
+            s = self.sessions.pop(sid, None)
+            if s is None:
+                return False
+            self._persist()
+        # 清理该会话未完成上传的预留
+        for uid, up in list(self.uploads.items()):
+            if up.get("sid") == sid:
+                self._release_upload(uid)
+        self.ctx.event_queue.put({"type": "mobile_session", "action": "revoked",
+                                  "sid": sid, "name": s.get("name", "")})
+        return True
+
+    def snapshot(self) -> list:
+        with self.lock:
+            now = time.time()
+            out = []
+            for s in self.sessions.values():
+                active = any(u.get("sid") == s["id"] and u.get("state") == "receiving"
+                             for u in self.uploads.values())
+                out.append({"id": s["id"], "name": s["name"], "ip": s["ip"],
+                            "created": s.get("created", 0),
+                            "last_seen": s.get("last_seen", 0),
+                            "online": now - s.get("last_seen", 0) < 120,
+                            "transferring": active,
+                            "outbox_count": len(s.get("outbox", []))})
+            return sorted(out, key=lambda x: -x["created"])
+
+    # ---------------- 会话发件箱（桌面 → 手机） ----------------
+    def push_files(self, sid: str, paths: list) -> tuple:
+        """桌面端明确推送文件给会话。返回 (ok, msg, count)。"""
+        prepared = []
+        for fp in paths:
+            p = Path(fp)
+            if not p.is_file():
+                continue
+            prepared.append({"id": uuid.uuid4().hex[:16], "name": p.name,
+                             "path": str(p), "size": p.stat().st_size,
+                             "added": time.time()})
+        if not prepared:
+            return False, "没有可发送的文件（暂不支持文件夹）", 0
+        with self.lock:
+            s = self.sessions.get(sid)
+            if s is None:
+                return False, "会话不存在或已断开", 0
+            s.setdefault("outbox", []).extend(prepared)
+            self._persist()
+        return True, f"已推送 {len(prepared)} 个文件", len(prepared)
+
+    def outbox(self, sid: str) -> list:
+        with self.lock:
+            s = self.sessions.get(sid) or {}
+            return [{"id": f["id"], "name": f["name"], "size": f["size"],
+                     "added": f.get("added", 0),
+                     "exists": Path(f["path"]).is_file()}
+                    for f in s.get("outbox", [])]
+
+    def outbox_file(self, sid: str, fid: str) -> dict | None:
+        with self.lock:
+            s = self.sessions.get(sid) or {}
+            for f in s.get("outbox", []):
+                if f["id"] == fid:
+                    return dict(f)
+        return None
+
+    def remove_outbox(self, sid: str, fid: str) -> bool:
+        with self.lock:
+            s = self.sessions.get(sid)
+            if not s:
+                return False
+            before = len(s.get("outbox", []))
+            s["outbox"] = [f for f in s.get("outbox", []) if f["id"] != fid]
+            self._persist()
+            return len(s["outbox"]) < before
+
+    # ---------------- 上传（手机 → 桌面） ----------------
+    def upload_init(self, sess: dict, name: str, size: int) -> tuple:
+        ok_name, safe_name, reason = core.sanitize_received_name(name)
+        if not ok_name:
+            return False, "BAD_REQUEST", {"msg": reason}
+        if not isinstance(size, int) or size <= 0:
+            return False, "BAD_REQUEST", {"msg": "文件大小非法"}
+        if size > core.single_file_limit(self.ctx.cfg):
+            return False, "BAD_REQUEST", {"msg": "超过单文件容量上限"}
+        uid = uuid.uuid4().hex[:16]
+        from_id = "web:" + sess["id"]
+        meta = {"name": safe_name, "size": size, "sha256": "", "file_id": uid}
+        ok, code, msg = core.decide_policy(self.ctx.cfg, self.ctx.quota,
+                                           from_id, uid, meta, "")
+        grant_id = ""
+        state = "receiving" if ok else "pending"
+        if not ok and code not in ("NEED_CONFIRM",):
+            if code == "GRANT_INVALID":
+                return False, code, {"msg": msg}
+            # conditional 超限 → 走申请（与桌面 /api/request 同一台账）
+            if code in ("QUOTA_EXCEEDED", "NEED_REQUEST"):
+                state = "pending"
+            else:
+                return False, code, {"msg": msg}
+        if state == "pending":
+            self._create_request(sess, uid, safe_name, size)
+        up = {"uid": uid, "sid": sess["id"], "name": safe_name, "size": size,
+              "from_id": from_id, "state": state, "grant_id": grant_id,
+              "received": 0, "created": time.time(), "reserved": False,
+              "view_key": ""}
+        with self.lock:
+            self.uploads[uid] = up
+        return True, "OK", {"upload_id": uid, "offset": 0, "state": state,
+                            "chunk_size": MOBILE_CHUNK}
+
+    def _create_request(self, sess: dict, uid: str, name: str, size: int):
+        """ask / conditional 超限：进入桌面审批台账（与桌面申请同界面处理）。"""
+        requests = core.load_requests()
+        now = time.time()
+        requests = [r for r in requests if r.get("task_id") != uid]
+        requests.append({
+            "task_id": uid, "from_id": "web:" + sess["id"],
+            "from_name": sess["name"] + "（手机）",
+            "files": [{"name": name, "size": size, "sha256": ""}],
+            "message": "手机网页上传", "sent_at": now,
+            "state": "等待确认", "last_notify": now,
+        })
+        core.save_requests(requests)
+        self.ctx.event_queue.put({
+            "type": "request_in", "from_id": "web:" + sess["id"],
+            "from_name": sess["name"] + "（手机）", "task_id": uid,
+            "files": [{"name": name, "size": size}], "message": "手机网页上传"})
+
+    def _grant_for(self, uid: str) -> str:
+        """审批通过后查授权（桌面同意时 create_grant 以 task_id=uid 建立）。"""
+        grants = core.load_grants()
+        for gid, g in grants.items():
+            if g.get("task_id") == uid and g.get("to_id") == core.load_config().get("device_id", ""):
+                return gid
+        # 兼容：不校验 to_id 方向（授权在本机即接收方）
+        for gid, g in grants.items():
+            if g.get("task_id") == uid:
+                return gid
+        return ""
+
+    def upload_status(self, sess: dict, uid: str) -> tuple:
+        with self.lock:
+            up = self.uploads.get(uid)
+        if not up or up["sid"] != sess["id"]:
+            return False, "BAD_REQUEST", {}
+        if up["state"] == "pending":
+            req = next((r for r in core.load_requests() if r.get("task_id") == uid), None)
+            state = (req or {}).get("state", "等待确认")
+            if state == "已允许":
+                gid = self._grant_for(uid)
+                if gid:
+                    with self.lock:
+                        up["state"] = "receiving"
+                        up["grant_id"] = gid
+            elif state == "已拒绝":
+                with self.lock:
+                    up["state"] = "denied"
+        part = self._part_path(uid)
+        offset = part.stat().st_size if part.exists() else 0
+        with self.lock:
+            up["received"] = offset
+        return True, "OK", {"state": up["state"], "offset": offset,
+                            "size": up["size"], "name": up["name"]}
+
+    def _part_path(self, uid: str) -> Path:
+        return Path(self.ctx.cfg["share_dir"]) / f". {uid}.part"
+
+    def _meta_path(self, uid: str) -> Path:
+        return Path(self.ctx.cfg["share_dir"]) / f". {uid}.part.meta"
+
+    def _release_upload(self, uid: str):
+        with self.lock:
+            up = self.uploads.get(uid)
+        if up and up.get("reserved") and self.ctx.quota is not None:
+            self.ctx.quota.release(uid)
+            up["reserved"] = False
+
+    def upload_chunk(self, sess: dict, uid: str, offset: int, rfile,
+                     length: int) -> tuple:
+        """流式写一个分片。返回 (ok, code, data)。"""
+        with self.lock:
+            up = self.uploads.get(uid)
+        if not up or up["sid"] != sess["id"]:
+            return False, "BAD_REQUEST", {"msg": "上传不存在"}
+        if up["state"] != "receiving":
+            return False, "NEED_CONFIRM", {"msg": "等待桌面端确认", "state": up["state"]}
+        if length <= 0 or length > MOBILE_CHUNK + 65536:
+            return False, "BAD_REQUEST", {"msg": "分片大小非法"}
+        share = Path(self.ctx.cfg["share_dir"])
+        share.mkdir(parents=True, exist_ok=True)
+        part = self._part_path(uid)
+        cur = part.stat().st_size if part.exists() else 0
+        if offset > cur:
+            return False, "BAD_REQUEST", {"msg": "偏移超前", "offset": cur}
+        if offset < cur:
+            # 幂等：重复分片直接确认（客户端重试场景），丢弃 body
+            return True, "OK", {"offset": cur, "duplicate": True}
+        if cur + length > up["size"]:
+            return False, "BAD_REQUEST", {"msg": "超出声明大小"}
+        # 首片时原子预留配额
+        if not up["reserved"] and self.ctx.quota is not None:
+            rok, rcode, rmsg, _ = self.ctx.quota.reserve(uid, up["size"])
+            if not rok:
+                return False, rcode, {"msg": rmsg}
+            up["reserved"] = True
+        if not up["view_key"]:
+            up["view_key"] = uuid.uuid4().hex
+            self.ctx.event_queue.put({
+                "type": "incoming_start", "key": up["view_key"], "task_id": uid,
+                "peer_id": up["from_id"], "peer": sess["name"] + "（手机）",
+                "name": up["name"], "file_id": uid, "size": up["size"], "offset": cur})
+        received = cur
+        started = time.monotonic()
+        try:
+            with open(part, "ab" if cur else "wb") as out:
+                remaining = length
+                while remaining > 0:
+                    chunk = rfile.read(min(2 * 1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    received += len(chunk)
+                    remaining -= len(chunk)
+        except Exception:
+            return False, "INTERNAL", {"msg": "分片写入中断", "offset": received}
+        core.save_json_atomic(self._meta_path(uid), {
+            "file_id": uid, "task_id": uid, "from_id": up["from_id"],
+            "name": up["name"], "size": up["size"], "sha256": "",
+            "offset": received, "updated": time.time()})
+        self.ctx.event_queue.put({
+            "type": "incoming_progress", "key": up["view_key"],
+            "speed": (received - cur) / max(.001, time.monotonic() - started),
+            "file_id": uid, "done_bytes": received,
+            "total_bytes": up["size"], "t": time.time()})
+        return True, "OK", {"offset": received}
+
+    def upload_finish(self, sess: dict, uid: str) -> tuple:
+        with self.lock:
+            up = self.uploads.get(uid)
+        if not up or up["sid"] != sess["id"]:
+            return False, "BAD_REQUEST", {"msg": "上传不存在"}
+        part = self._part_path(uid)
+        if not part.exists() or part.stat().st_size != up["size"]:
+            return False, "BAD_REQUEST", {"msg": "文件未传完",
+                                          "offset": part.stat().st_size if part.exists() else 0}
+        share = Path(self.ctx.cfg["share_dir"])
+        # 分类归档（与桌面接收一致）
+        dest_dir = share
+        if self.ctx.cfg.get("archive_by_category") and core.file_categories is not None:
+            cat = core.file_categories.classify(up["name"])
+            dest_dir = share / core.file_categories.CATEGORY_NAMES.get(cat, "其他")
+            dest_dir.mkdir(parents=True, exist_ok=True)
+        final = self._unique_dest(up["name"], dest_dir)
+        sha = core.sha256_file(part)
+        try:
+            os.replace(part, final)
+        except Exception as e:
+            return False, "INTERNAL", {"msg": f"落盘失败：{e}"}
+        try:
+            self._meta_path(uid).unlink()
+        except OSError:
+            pass
+        if up["reserved"] and self.ctx.quota is not None:
+            self.ctx.quota.commit(uid, up["size"])
+            up["reserved"] = False
+        if up["grant_id"]:
+            core.consume_grant_file(up["grant_id"], up["name"])
+        records = core.load_json(core.RECV_RECORDS_PATH, {})
+        records[uid] = {"name": final.name, "path": str(final),
+                        "from": sess["name"] + "（手机）",
+                        "sender_id": up["from_id"], "time": core.now_str(),
+                        "size": up["size"], "unread": True, "task_id": uid}
+        core.save_json_atomic(core.RECV_RECORDS_PATH, records)
+        if up["view_key"]:
+            self.ctx.event_queue.put({"type": "incoming_end", "key": up["view_key"]})
+        self.ctx.event_queue.put({
+            "type": "received", "from": sess["name"] + "（手机）",
+            "from_id": up["from_id"], "name": final.name,
+            "size": up["size"], "id": uid, "task_id": uid})
+        with self.lock:
+            self.uploads.pop(uid, None)
+        return True, "OK", {"name": final.name, "sha256": sha}
+
+    @staticmethod
+    def _unique_dest(fname: str, base: Path) -> Path:
+        candidate = base / Path(fname).name
+        if not candidate.exists():
+            return candidate
+        stem, suffix = candidate.stem, candidate.suffix
+        i = 1
+        while True:
+            p = base / f"{stem}({i}){suffix}"
+            if not p.exists():
+                return p
+            i += 1
+
+
+# ---------------------------------------------------------------------------
+# HTTP 路由入口（由 lan_core.make_handler 委托）
+# ---------------------------------------------------------------------------
+
+def get_manager(ctx) -> MobileWebManager:
+    mgr = getattr(ctx, "mobile", None)
+    if mgr is None:
+        mgr = MobileWebManager(ctx)
+        ctx.mobile = mgr
+    return mgr
+
+
+def handle(handler, ctx, parsed):
+    """处理 /m 与 /api/m/*。handler 为 BaseHTTPRequestHandler 实例。"""
+    mgr = get_manager(ctx)
+    ip = handler.client_address[0]
+    path = parsed.path
+
+    def j(code, obj):
+        handler._json(code, obj)
+
+    def err(code, msg, http=403):
+        j(http, {"ok": False, "code": code, "msg": msg, "data": {}})
+
+    # 要求 2：仅私有网段
+    if not _is_private_ip(ip):
+        err("UNTRUSTED", "仅限局域网访问")
+        return
+    # 总开关
+    if not ctx.cfg.get("mobile_web_enabled", True):
+        err("LOCKED", "手机接入已在桌面端关闭")
+        return
+
+    # ---- 静态资源（无需凭证）----
+    if handler.command == "GET":
+        if path in ("/m", "/m/", "/m/index.html"):
+            _serve_bytes(handler, 200, "text/html; charset=utf-8", build_mobile_html(ctx))
+            return
+        if path == "/m/manifest.webmanifest":
+            _serve_bytes(handler, 200, "application/manifest+json",
+                         json.dumps(MANIFEST, ensure_ascii=False).encode("utf-8"))
+            return
+        if path == "/m/sw.js":
+            _serve_bytes(handler, 200, "application/javascript", SW_JS.encode("utf-8"))
+            return
+        if path in ("/m/icon-192.png", "/m/icon-512.png", "/m/apple-touch-icon.png"):
+            size = 180 if "apple" in path else (192 if "192" in path else 512)
+            data = _icon_png(size)
+            if data:
+                _serve_bytes(handler, 200, "image/png", data)
+            else:
+                handler.send_error(404)
+            return
+
+    if handler.command != "POST" and handler.command != "GET":
+        handler.send_error(405)
+        return
+
+    # ---- 配对（无需凭证，接入码校验）----
+    if path == "/api/m/pair" and handler.command == "POST":
+        body = handler._read_json_body()
+        if not isinstance(body, dict):
+            err("BAD_REQUEST", "请求非法", 400)
+            return
+        ok, code, data = mgr.exchange(str(body.get("code", "")),
+                                      str(body.get("device_name", "")),
+                                      ip, handler.headers.get("User-Agent", ""))
+        if not ok:
+            err(code, "接入码无效、已过期或已使用，请在桌面端刷新二维码", 429 if code == "RATE_LIMITED" else 403)
+            return
+        data["host"] = _host_info(ctx)
+        j(200, {"ok": True, "code": "OK", "data": data})
+        return
+
+    # ---- 以下全部需要会话凭证 ----
+    token = handler.headers.get("X-M-Token", "") or \
+        urllib.parse.parse_qs(parsed.query).get("token", [""])[0]
+    sess = mgr.auth(token, ip)
+    if sess is None:
+        err("UNTRUSTED", "会话无效或已断开，请重新扫码")
+        return
+
+    if path == "/api/m/info" and handler.command == "GET":
+        j(200, {"ok": True, "code": "OK", "data": {
+            "host": _host_info(ctx), "session": {"id": sess["id"], "name": sess["name"]},
+            "policy": ctx.cfg.get("receive_mode", "open"),
+            "policy_label": core.POLICY_LABELS.get(ctx.cfg.get("receive_mode", "open"), ""),
+            "chunk_size": MOBILE_CHUNK}})
+        return
+
+    if path == "/api/m/files" and handler.command == "GET":
+        j(200, {"ok": True, "code": "OK", "data": {"files": mgr.outbox(sess["id"])}})
+        return
+
+    if path == "/api/m/download" and handler.command == "GET":
+        qs = urllib.parse.parse_qs(parsed.query)
+        fid = qs.get("id", [""])[0]
+        if not core.is_valid_file_id(fid):
+            err("BAD_REQUEST", "文件标识非法", 400)
+            return
+        f = mgr.outbox_file(sess["id"], fid)
+        if f is None:
+            err("UNTRUSTED", "文件不存在或未发送给本设备")
+            return
+        p = Path(f["path"])
+        if not p.is_file():
+            err("BAD_REQUEST", "文件已被移动或删除", 404)
+            return
+        _serve_file_range(handler, p)
+        return
+
+    if path == "/api/m/upload/init" and handler.command == "POST":
+        body = handler._read_json_body()
+        if not isinstance(body, dict):
+            err("BAD_REQUEST", "请求非法", 400)
+            return
+        try:
+            size = int(body.get("size", 0))
+        except (TypeError, ValueError):
+            size = 0
+        ok, code, data = mgr.upload_init(sess, str(body.get("name", "")), size)
+        if not ok:
+            err(code, data.get("msg", "初始化失败"), 400 if code == "BAD_REQUEST" else 403)
+            return
+        j(200, {"ok": True, "code": "OK", "data": data})
+        return
+
+    if path == "/api/m/upload/status" and handler.command == "GET":
+        qs = urllib.parse.parse_qs(parsed.query)
+        uid = qs.get("upload_id", [""])[0]
+        if not core.is_valid_file_id(uid):
+            err("BAD_REQUEST", "上传标识非法", 400)
+            return
+        ok, code, data = mgr.upload_status(sess, uid)
+        if not ok:
+            err(code, "上传不存在", 404)
+            return
+        j(200, {"ok": True, "code": "OK", "data": data})
+        return
+
+    if path == "/api/m/upload/chunk" and handler.command == "POST":
+        qs = urllib.parse.parse_qs(parsed.query)
+        uid = qs.get("upload_id", [""])[0]
+        try:
+            offset = int(qs.get("offset", ["-1"])[0])
+        except ValueError:
+            offset = -1
+        length = int(handler.headers.get("Content-Length", 0) or 0)
+        if not core.is_valid_file_id(uid) or offset < 0:
+            handler._drain_body(length)
+            err("BAD_REQUEST", "上传标识或偏移非法", 400)
+            return
+        ok, code, data = mgr.upload_chunk(sess, uid, offset, handler.rfile, length)
+        if not ok:
+            handler._drain_body(max(0, length))
+            http = 409 if code == "NEED_CONFIRM" else (400 if code == "BAD_REQUEST" else 403)
+            err(code, data.get("msg", "分片失败"), http)
+            return
+        if data.get("duplicate"):
+            handler._drain_body(length)
+        j(200, {"ok": True, "code": "OK", "data": data})
+        return
+
+    if path == "/api/m/upload/finish" and handler.command == "POST":
+        body = handler._read_json_body()
+        uid = str((body or {}).get("upload_id", ""))
+        if not core.is_valid_file_id(uid):
+            err("BAD_REQUEST", "上传标识非法", 400)
+            return
+        ok, code, data = mgr.upload_finish(sess, uid)
+        if not ok:
+            err(code, data.get("msg", "完成失败"), 400)
+            return
+        j(200, {"ok": True, "code": "OK", "data": data})
+        return
+
+    handler.send_error(404)
+
+
+def _host_info(ctx) -> dict:
+    return {"name": ctx.host_name, "version": core.APP_VERSION,
+            "platform": core.APP_PLATFORM,
+            "platform_label": core.PLATFORM_LABELS.get(core.APP_PLATFORM, core.APP_PLATFORM),
+            "app": core.APP_NAME, "subtitle": core.APP_SUBTITLE}
+
+
+def _serve_bytes(handler, code, ctype, data: bytes):
+    handler.send_response(code)
+    handler.send_header("Content-Type", ctype)
+    handler.send_header("Content-Length", str(len(data)))
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("Connection", "close")
+    handler.end_headers()
+    try:
+        handler.wfile.write(data)
+    except Exception:
+        pass
+
+
+def _serve_file_range(handler, p: Path):
+    """流式下载，支持 Range（断点续传 / 播放器拖动）。"""
+    size = p.stat().st_size
+    rng = handler.headers.get("Range", "")
+    start, end = 0, size - 1
+    partial = False
+    if rng.startswith("bytes="):
+        try:
+            spec = rng[6:].split(",")[0].strip()
+            a, _, b = spec.partition("-")
+            if a:
+                start = int(a)
+                end = int(b) if b else size - 1
+            elif b:
+                start = max(0, size - int(b))
+            partial = True
+        except ValueError:
+            start, end, partial = 0, size - 1, False
+    if start >= size or start > end:
+        handler.send_response(416)
+        handler.send_header("Content-Range", f"bytes */{size}")
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+        return
+    end = min(end, size - 1)
+    length = end - start + 1
+    handler.send_response(206 if partial else 200)
+    handler.send_header("Content-Type", "application/octet-stream")
+    handler.send_header("Accept-Ranges", "bytes")
+    handler.send_header("Content-Length", str(length))
+    handler.send_header("Content-Disposition",
+                        "attachment; filename*=UTF-8''" + urllib.parse.quote(p.name))
+    if partial:
+        handler.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+    handler.end_headers()
+    try:
+        with open(p, "rb") as f:
+            f.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = f.read(min(65536, remaining))
+                if not chunk:
+                    break
+                handler.wfile.write(chunk)
+                remaining -= len(chunk)
+    except Exception:
+        pass
+
+
+_ICON_CACHE: dict = {}
+
+
+def _icon_png(size: int) -> bytes:
+    if size in _ICON_CACHE:
+        return _ICON_CACHE[size]
+    try:
+        from PIL import Image
+        import io
+        src = core.resource_path("app_icon.png")
+        img = Image.open(str(src)).convert("RGBA").resize((size, size), Image.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        data = buf.getvalue()
+        _ICON_CACHE[size] = data
+        return data
+    except Exception:
+        return b""
+
+
+MANIFEST = {
+    "name": "JDrop · 局域网传输助手",
+    "short_name": "JDrop",
+    "start_url": "/m",
+    "scope": "/m",
+    "display": "standalone",
+    "background_color": "#E8EEF6",
+    "theme_color": "#3370FF",
+    "icons": [
+        {"src": "/m/icon-192.png", "sizes": "192x192", "type": "image/png"},
+        {"src": "/m/icon-512.png", "sizes": "512x512", "type": "image/png"},
+    ],
+}
+
+# HTTP 环境下 Service Worker 不可注册（浏览器安全策略），注册失败静默降级；
+# iOS 添加到主屏幕不依赖 SW。SW 仅做外壳缓存，不缓存任何文件数据。
+SW_JS = """self.addEventListener('install',e=>self.skipWaiting());
+self.addEventListener('activate',e=>e.waitUntil(clients.claim()));
+self.addEventListener('fetch',e=>{const u=new URL(e.request.url);
+if(u.pathname==='/m'||u.pathname.startsWith('/m/icon')||u.pathname==='/m/manifest.webmanifest'){
+e.respondWith(caches.open('jdrop-shell-v1').then(c=>c.match(e.request).then(r=>{
+const f=fetch(e.request).then(resp=>{if(resp.ok)c.put(e.request,resp.clone());return resp;}).catch(()=>r);
+return r||f;})));}});"""
+
+
+def build_mobile_html(ctx) -> bytes:
+    host = _host_info(ctx)
+    title = html.escape(f"{host['name']} · {host['platform_label']} · {host['version']}")
+    return (MOBILE_HTML.replace("__HOST__", title)).encode("utf-8")
+
+
+MOBILE_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="JDrop">
+<meta name="theme-color" content="#3370FF">
+<link rel="manifest" href="/m/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/m/apple-touch-icon.png">
+<title>JDrop · 局域网传输助手</title>
+<style>
+:root{--bg:#E8EEF6;--card:#fff;--pri:#3370FF;--text:#172033;--muted:#64748B;--border:#D3DCE9;--ok:#15803D;--warn:#B45309;--danger:#DC2626}
+@media(prefers-color-scheme:dark){:root{--bg:#10141C;--card:#1A2130;--text:#E6EAF2;--muted:#8B95A7;--border:#2A3346}}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);min-height:100vh;padding:env(safe-area-inset-top) 16px calc(env(safe-area-inset-bottom) + 24px)}
+.wrap{max-width:560px;margin:0 auto}
+header{padding:20px 4px 12px}
+header h1{font-size:20px;display:flex;align-items:center;gap:8px}
+header .sub{color:var(--muted);font-size:12px;margin-top:4px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:16px;margin-top:12px}
+.card h2{font-size:15px;margin-bottom:10px}
+.muted{color:var(--muted);font-size:12px;line-height:1.6}
+button{font:inherit;border:none;border-radius:12px;padding:12px 18px;background:var(--pri);color:#fff;font-size:15px;cursor:pointer}
+button.ghost{background:transparent;color:var(--pri);border:1px solid var(--pri)}
+button:disabled{opacity:.5}
+input[type=text]{width:100%;font:inherit;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--bg);color:var(--text)}
+.row{display:flex;gap:10px;align-items:center}
+.file{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--border)}
+.file:last-child{border-bottom:none}
+.file .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+.file .sz{color:var(--muted);font-size:12px;flex-shrink:0}
+.file a{color:var(--pri);text-decoration:none;font-size:14px;flex-shrink:0}
+.bar{height:6px;background:var(--bg);border-radius:3px;overflow:hidden;margin-top:6px}
+.bar i{display:block;height:100%;background:var(--pri);width:0;transition:width .2s}
+.tag{display:inline-block;font-size:11px;padding:2px 8px;border-radius:8px;background:var(--bg);color:var(--muted)}
+.tag.ok{color:var(--ok)}.tag.warn{color:var(--warn)}.tag.err{color:var(--danger)}
+#toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 32px);transform:translateX(-50%);background:rgba(23,32,51,.92);color:#fff;padding:10px 18px;border-radius:12px;font-size:13px;opacity:0;transition:opacity .25s;pointer-events:none;max-width:86vw;text-align:center}
+#toast.show{opacity:1}
+.hidden{display:none!important}
+.notice{font-size:11px;color:var(--muted);line-height:1.7;padding:10px 4px}
+.upitem{padding:10px 0;border-bottom:1px solid var(--border)}
+.upitem:last-child{border-bottom:none}
+.upitem .row{justify-content:space-between}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>📲 JDrop <span class="tag">局域网传输助手</span></h1>
+  <div class="sub" id="hostline">__HOST__</div>
+</header>
+
+<!-- 配对页 -->
+<div id="pair" class="card">
+  <h2>接入这台电脑</h2>
+  <p class="muted">在电脑端打开「手机互传」，用相机扫描二维码即可自动接入；若手动打开本页，请输入二维码下方显示的接入码。</p>
+  <div style="height:10px"></div>
+  <input type="text" id="code" placeholder="接入码" autocomplete="off" autocapitalize="off">
+  <div style="height:10px"></div>
+  <div class="row">
+    <input type="text" id="devname" placeholder="设备名称（如：我的 iPhone）" autocomplete="off">
+  </div>
+  <div style="height:12px"></div>
+  <button id="pairbtn" style="width:100%">接 入</button>
+</div>
+
+<!-- 工作台 -->
+<div id="app" class="hidden">
+  <div class="card">
+    <h2>发送文件到电脑 <span class="tag" id="policy"></span></h2>
+    <p class="muted">支持多选与拍照；大文件自动分块传输，中断后回到本页可断点续传。</p>
+    <div style="height:10px"></div>
+    <div class="row">
+      <button id="pick" style="flex:1">选择文件 / 照片</button>
+      <button id="pickcam" class="ghost">拍照</button>
+    </div>
+    <input type="file" id="fileinput" multiple class="hidden">
+    <input type="file" id="caminput" accept="image/*" capture="environment" class="hidden">
+    <div id="uploads"></div>
+  </div>
+  <div class="card">
+    <h2>电脑发来的文件</h2>
+    <div id="downloads"><p class="muted">暂无文件。在电脑端「手机互传」窗口选择文件推送给本设备。</p></div>
+  </div>
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <span class="muted" id="sessinfo"></span>
+      <button class="ghost" id="leave" style="padding:8px 14px;font-size:13px">断开连接</button>
+    </div>
+  </div>
+</div>
+
+<p class="notice">🔒 数据仅在局域网内直传，不经过云端，无第三方统计。<br>
+⚠️ 本连接为 HTTP 明文传输：接入码是访问授权，不是加密。请在可信的家庭 / 办公 WiFi 下使用，勿在公共陌生网络传输敏感文件。</p>
+</div>
+<div id="toast"></div>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const S={token:localStorage.getItem('jdrop_token')||'',sid:localStorage.getItem('jdrop_sid')||'',chunk:4*1024*1024};
+function toast(t){const e=$('toast');e.textContent=t;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2600);}
+function fmt(n){if(n>=1<<30)return(n/(1<<30)).toFixed(2)+' GB';if(n>=1<<20)return(n/(1<<20)).toFixed(1)+' MB';if(n>=1024)return(n/1024).toFixed(1)+' KB';return n+' B';}
+async function api(path,opt={}){opt.headers=Object.assign({'X-M-Token':S.token},opt.headers||{});const r=await fetch(path,opt);let d={};try{d=await r.json();}catch(e){}if(r.status===403&&d.code==='UNTRUSTED'){logout();throw new Error(d.msg||'会话失效');}if(!r.ok)throw new Error(d.msg||('请求失败 '+r.status));return d.data;}
+function logout(){S.token='';S.sid='';localStorage.removeItem('jdrop_token');localStorage.removeItem('jdrop_sid');$('app').classList.add('hidden');$('pair').classList.remove('hidden');}
+function guessName(){const ua=navigator.userAgent;if(/iPhone/.test(ua))return'iPhone';if(/iPad/.test(ua))return'iPad';if(/Android/.test(ua)){const m=ua.match(/;\s*([^;)]+?)\s*(Build|\))/);return m?m[1].slice(0,24):'Android 手机';}return'手机浏览器';}
+async function pair(code){const name=$('devname').value.trim()||guessName();try{const r=await fetch('/api/m/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,device_name:name})});const d=await r.json();if(!r.ok){toast(d.msg||'接入失败');return;}S.token=d.data.token;S.sid=d.data.session_id;localStorage.setItem('jdrop_token',S.token);localStorage.setItem('jdrop_sid',S.sid);enter(d.data);}catch(e){toast('网络错误：'+e.message);}}
+function enter(data){$('pair').classList.add('hidden');$('app').classList.remove('hidden');if(data&&data.host)$('hostline').textContent=data.host.name+' · '+data.host.platform_label+' · '+data.host.version;$('sessinfo').textContent='已接入 · 本机凭证仅存于本浏览器';refreshInfo();refreshFiles();restoreUploads();}
+async function refreshInfo(){try{const d=await api('/api/m/info');$('policy').textContent='接收策略：'+d.policy_label;$('hostline').textContent=d.host.name+' · '+d.host.platform_label+' · '+d.host.version;}catch(e){}}
+async function refreshFiles(){try{const d=await api('/api/m/files');const box=$('downloads');if(!d.files.length){box.innerHTML='<p class="muted">暂无文件。在电脑端「手机互传」窗口选择文件推送给本设备。</p>';return;}box.innerHTML='';for(const f of d.files){const div=document.createElement('div');div.className='file';const nm=document.createElement('span');nm.className='nm';nm.textContent=f.name;const sz=document.createElement('span');sz.className='sz';sz.textContent=fmt(f.size);div.append(nm,sz);if(f.exists){const a=document.createElement('a');a.textContent='下载';a.href='/api/m/download?id='+encodeURIComponent(f.id)+'&token='+encodeURIComponent(S.token);a.download=f.name;div.append(a);}else{const t=document.createElement('span');t.className='tag err';t.textContent='已失效';div.append(t);}box.append(div);}}catch(e){}}
+// ---- 上传队列（含断点续传）----
+const UPS={};
+function saveUps(){const o={};for(const k in UPS){const u=UPS[k];if(u.file)o[k]={uid:u.uid,name:u.name,size:u.size,state:u.state};}sessionStorage.setItem('jdrop_ups',JSON.stringify(o));}
+function upRow(u){let row=$('up_'+u.uid);if(!row){row=document.createElement('div');row.className='upitem';row.id='up_'+u.uid;row.innerHTML='<div class="row"><span class="nm" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px"></span><span class="tag"></span></div><div class="bar"><i></i></div><div class="muted st" style="margin-top:4px"></div>';$('uploads').prepend(row);}row.querySelector('.nm').textContent=u.name;const tag=row.querySelector('.tag');tag.textContent=u.state==='done'?'已完成':u.state==='pending'?'等待电脑确认':u.state==='denied'?'已拒绝':u.state==='error'?'失败':fmt(u.size);tag.className='tag '+(u.state==='done'?'ok':u.state==='pending'?'warn':u.state==='denied'||u.state==='error'?'err':'');row.querySelector('.bar i').style.width=(u.size?Math.min(100,(u.offset||0)*100/u.size):0)+'%';row.querySelector('.st').textContent=u.msg||'';return row;}
+async function startUpload(file,existingUid){const uid=existingUid||null;let d;try{if(uid){d=await api('/api/m/upload/status?upload_id='+uid);d.upload_id=uid;d.size=file.size;d.name=file.name;d.chunk_size=S.chunk;}else{d=await api('/api/m/upload/init',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:file.name,size:file.size})});}}catch(e){toast(file.name+'：'+e.message);return;}const u=UPS[d.upload_id]={uid:d.upload_id,file,name:file.name,size:file.size,offset:d.offset||0,state:d.state||'receiving',msg:''};upRow(u);saveUps();if(u.state==='pending'){pollPending(u);return;}runUpload(u);}
+async function pollPending(u){upRow(u);const tick=async()=>{if(!UPS[u.uid])return;try{const d=await api('/api/m/upload/status?upload_id='+u.uid);u.offset=d.offset;if(d.state==='receiving'){u.state='receiving';u.msg='电脑已同意，开始传输';upRow(u);runUpload(u);return;}if(d.state==='denied'){u.state='denied';u.msg='电脑端已拒绝接收';upRow(u);saveUps();return;}u.msg='等待电脑端确认…';upRow(u);}catch(e){u.state='error';u.msg=e.message;upRow(u);return;}setTimeout(tick,2500);};tick();}
+async function runUpload(u){u.state='receiving';while(u.offset<u.size){const end=Math.min(u.offset+S.chunk,u.size);const blob=u.file.slice(u.offset,end);try{const r=await fetch('/api/m/upload/chunk?upload_id='+u.uid+'&offset='+u.offset,{method:'POST',headers:{'X-M-Token':S.token,'Content-Type':'application/octet-stream'},body:blob});const d=await r.json();if(!r.ok){if(r.status===409){u.state='pending';u.msg='等待电脑端确认…';upRow(u);pollPending(u);return;}throw new Error(d.msg||'分片失败');}u.offset=d.data.offset;u.msg='传输中 '+fmt(u.offset)+' / '+fmt(u.size);upRow(u);}catch(e){u.state='error';u.msg='中断：'+e.message+'（回到本页可续传）';upRow(u);saveUps();const retry=async()=>{await new Promise(r=>setTimeout(r,3000));if(!UPS[u.uid]||u.state!=='error')return;try{const d=await api('/api/m/upload/status?upload_id='+u.uid);if(d.state==='receiving'){u.offset=d.offset;u.state='receiving';u.msg='已重连，续传中';runUpload(u);return;}if(d.state==='pending'){u.state='pending';pollPending(u);return;}}catch(e2){}retry();};retry();return;}}
+try{const d=await api('/api/m/upload/finish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({upload_id:u.uid})});u.state='done';u.offset=u.size;u.msg='已保存到电脑接收目录';upRow(u);saveUps();toast(u.name+' 发送完成');refreshInfo();}catch(e){u.state='error';u.msg=e.message;upRow(u);}}
+function restoreUploads(){try{const o=JSON.parse(sessionStorage.getItem('jdrop_ups')||'{}');const pend=Object.values(o).filter(x=>x.state!=='done'&&x.state!=='denied');if(pend.length)toast('有 '+pend.length+' 个未完成任务：重新选择同一文件即可断点续传');for(const p of pend){const u=UPS[p.uid]={uid:p.uid,file:null,name:p.name,size:p.size,offset:0,state:'error',msg:'中断任务：重新选择同一文件续传'};upRow(u);}}catch(e){}}
+$('pick').onclick=()=>$('fileinput').click();
+$('pickcam').onclick=()=>$('caminput').click();
+function handleFiles(list){for(const f of list){const dup=Object.values(UPS).find(u=>u.name===f.name&&u.size===f.size&&u.state!=='done'&&u.state!=='denied');startUpload(f,dup?dup.uid:null);}}
+$('fileinput').onchange=e=>{handleFiles(e.target.files);e.target.value='';};
+$('caminput').onchange=e=>{handleFiles(e.target.files);e.target.value='';};
+$('pairbtn').onclick=()=>{const c=$('code').value.trim();if(!c){toast('请输入接入码');return;}pair(c);};
+$('leave').onclick=()=>{logout();toast('已断开本设备连接');};
+// 扫码直达：#c=<接入码>
+const m=location.hash.match(/c=([A-Za-z0-9_-]+)/);
+if(m){history.replaceState(null,'',location.pathname);pair(m[1]);}
+else if(S.token){api('/api/m/info').then(d=>enter(d)).catch(()=>{});}
+setInterval(()=>{if(S.token){refreshFiles();}},5000);
+if('serviceWorker'in navigator){navigator.serviceWorker.register('/m/sw.js').catch(()=>{});}
+</script>
+</body>
+</html>"""

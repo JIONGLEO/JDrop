@@ -44,7 +44,7 @@ PRODUCT_NAME = "JDrop"
 PRODUCT_NAMES = ("JDrop", "JDrop局域网传输", "视频局域网传输助手")
 LEGACY_PRODUCT_NAME = "视频局域网传输助手"
 AUTHOR = "小囧同学"
-CURRENT_VERSION = "4.8.2.0"
+CURRENT_VERSION = "4.8.3.0"
 
 # V4.7.1（V47-03）：短产品名 "JDrop" 不得再用子串匹配兜底，否则任何路径含
 # "JDrop" 的第三方进程（JDropHelper.exe、D:\JDrop_fork\build\x.exe）都会被误杀。
@@ -56,6 +56,10 @@ _SHORT_PRODUCT_TOKENS = ("JDrop",)
 _LONG_PRODUCT_TOKENS = tuple(n for n in PRODUCT_NAMES if n not in _SHORT_PRODUCT_TOKENS)
 _RELEASE_NAME_RE = re.compile(
     r"^JDrop[^\\/]*?_V\d+(?:\.\d+)*(?:_[A-Za-z0-9]+)*\.exe$", re.IGNORECASE)
+# V4.8.3：安装版形态——安装目录内固定名 JDrop.exe（PE ProductName/Company 仍需核验，
+# 文件名兜底仅在前两者缺失时生效，且要求路径含安装目录名，避免误杀第三方同名文件）。
+_INSTALLED_NAME_RE = re.compile(r"^JDrop\.exe$", re.IGNORECASE)
+INSTALL_DIR_TOKEN = "jdropanzhuang"
 
 # 通用解释器进程名：任何情况下都不得作为本产品旧实例处理
 _INTERPRETER_NAMES = {
@@ -464,6 +468,9 @@ def verify_product(proc: ProcessInfo) -> bool:
         if token in name or token in exe:
             return True
     if _RELEASE_NAME_RE.match(base):
+        return True
+    # V4.8.3：安装版 JDrop.exe（限定安装目录路径，防第三方同名误杀）
+    if _INSTALLED_NAME_RE.match(base) and INSTALL_DIR_TOKEN in exe.lower().replace("\\", "/"):
         return True
     return False
 

@@ -39,6 +39,7 @@ from qt_backend import (load_requests, save_requests, create_grant, http_post_js
                         clamp_display_name, MSG_MAX_BYTES, MSG_RECALL_WINDOW,
                         POLICY_LABELS, human_size)
 from lan_core import APP_NAME, APP_VERSION
+import lan_core as core
 
 
 EMOJIS = ["😀", "😄", "😂", "🤣", "😊", "😍", "😘", "😎", "🤔", "😴",
@@ -486,12 +487,27 @@ class MessagePage(QWidget):
         peer = self.be.discovery.get_peer(self.selected)
         if peer:
             name = self.be.peer_display(peer)
-            sub = f"在线 · {peer['ip']}"
+            # V4.8.3：显示对方设备平台与版本（旧版无 platform 字段 → 未知平台）
+            plat = core.PLATFORM_LABELS.get(peer.get("platform", ""), "未知平台")
+            ver = peer.get("version") or "未知版本"
+            sub = f"在线 · {plat} · {ver} · {peer['ip']}"
             self.title_avatar.set_peer(peer, self._theme, True)
         else:
             conv = self.be.messages.store["conversations"].get(self.selected) or {}
             name = conv.get("peer_name") or self.selected
-            sub = "离线"
+            if self.selected.startswith("web:"):
+                # V4.8.3：手机网页会话
+                sess = next((s for s in self.be.mobile.snapshot()
+                             if s["id"] == self.selected[4:]), None)
+                if sess:
+                    sub = f"网页设备 · {'在线' if sess['online'] else '离线'} · {sess['ip']}"
+                else:
+                    sub = "网页设备 · 已断开"
+            else:
+                plat = core.PLATFORM_LABELS.get(conv.get("peer_platform", ""), "")
+                ver = conv.get("peer_version") or ""
+                extra = " · ".join(x for x in (plat, ver) if x)
+                sub = "离线" + (f" · {extra}" if extra else "")
             self.title_avatar.set_peer(conv, self._theme, False)
         self.title_name.setText(name)
         self.title_sub.setText(sub)
@@ -594,8 +610,11 @@ class MessagePage(QWidget):
     # 审批横幅
     # ------------------------------------------------------------------
     def refresh_requests(self):
+        # V4.8.3：手机网页申请（web: 前缀）不依赖会话选中，始终展示
         reqs = [r for r in load_requests()
-                if r.get("state") == "等待确认" and r.get("from_id") == self.selected]
+                if r.get("state") == "等待确认"
+                and (r.get("from_id") == self.selected
+                     or str(r.get("from_id", "")).startswith("web:"))]
         if not reqs:
             self.request_bar.hide()
             self._pending_req = None
@@ -613,6 +632,16 @@ class MessagePage(QWidget):
             return
         grant = create_grant(req["task_id"], req["from_id"], self.be.cfg["device_id"],
                              req.get("files", []), message=str(req.get("message", "")))
+        # V4.8.3：手机网页申请——无回调服务器，标记状态供手机端轮询；授权本地保留
+        if str(req.get("from_id", "")).startswith("web:"):
+            reqs = load_requests()
+            for r in reqs:
+                if r.get("task_id") == req["task_id"]:
+                    r["state"] = "已允许"
+            save_requests(reqs)
+            self.win.toast("已允许手机上传，等待对方开始传输")
+            self.refresh_requests()
+            return
         peer = self.be.discovery.get_peer(req["from_id"])
         if not peer:
             self.win.toast("发送方当前离线，授权已本地保留")
@@ -630,6 +659,16 @@ class MessagePage(QWidget):
     def _deny_request(self):
         req = self._pending_req
         if not req:
+            return
+        # V4.8.3：手机网页申请——标记已拒绝供手机端轮询
+        if str(req.get("from_id", "")).startswith("web:"):
+            reqs = load_requests()
+            for r in reqs:
+                if r.get("task_id") == req["task_id"]:
+                    r["state"] = "已拒绝"
+            save_requests(reqs)
+            self.win.toast("已拒绝手机上传")
+            self.refresh_requests()
             return
         peer = self.be.discovery.get_peer(req["from_id"])
         if peer:

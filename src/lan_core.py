@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-JDrop（原局域网传输助手） LAN Drop V4.7.2
+JDrop · 局域网传输助手 LAN Core V4.8.3
 - 三栏工作台 / 传输中心 / 接收中心 / 消息中心 / 成员设备 / 历史记录 / 设置
 - 2 MiB 分块流式传输（发送端 http.client 手动分块，禁止整文件入内存）
 - 三态接收：开放 / 询问 / 有条件（当日累计容量 + 在途预留，原子检查）
@@ -67,8 +67,12 @@ HEARTBEAT_INTERVAL = 2.0
 PEER_TIMEOUT = 10.0
 BROADCAST_ADDR = "255.255.255.255"
 APP_SHORT = "JDrop"
-APP_NAME = "JDrop（原局域网传输助手）"
-APP_VERSION = "V4.8.2"
+APP_NAME = "JDrop"
+APP_SUBTITLE = "局域网传输助手"
+APP_FULL_NAME = "JDrop · 局域网传输助手"
+APP_VERSION = "V4.8.3"
+APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
+PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
 NOTIFY_TTL_MS = 4500
 
@@ -198,6 +202,15 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.8.3", "2026-12-01", [
+        "命名统一：产品名自本版起为 JDrop，副标题「局域网传输助手」；窗口标题 / 安装包 / 版本资源 / 关于页全部同步，不再使用「原局域网传输助手」。",
+        "新增：手机扫码互传（PWA）——桌面端「手机互传」弹出二维码，手机相机扫码即开网页，零安装；支持添加到主屏幕像轻应用一样使用（iOS / Android 通用）。上传分块流式落盘、断线续传、下载支持 Range；页面全部本机托管，零 CDN 零统计零云端。",
+        "安全：接入码 5 分钟有效单次兑换；会话凭证只存哈希；仅私有网段可访问；只能下载明确发给本会话的文件；上传遵循桌面三态接收策略（开放 / 询问 / 有条件）；网页设备可在设置中查看与一键断开；页面明示 HTTP 明文传输边界，不虚假宣称加密。",
+        "新增：聊天窗头部显示对方版本与设备平台（Windows / macOS）；发现协议新增 platform 字段，与 V4.8.2 及更早版本双向互通，旧版对端显示「未知平台」。",
+        "新增：GitHub 自动更新——启动静默检查 + 手动检查；发现新版后台下载并 SHA256 校验，弹窗确认后覆盖安装自动重启；自动检查可在设置中关闭；检查失败静默不打扰。",
+        "架构：分发 exe 改为安装器（Setup），默认安装到 E:\\JDropanzhuang，生成桌面 / 开始菜单快捷方式；快捷方式指向启动器，主程序可被更新安全覆盖；自此版本起支持覆盖安装升级，用户数据完整保留。",
+        "说明：本版仅发行 Windows x64 安装器；macOS 本版不打包，协议与功能保持互通。",
+    ]),
     ("V4.8.2", "2026-12-01", [
         "修复：消息撤回对对方无效——根因有两处：① 发送端从未向对方推送撤回通知（接收端接口一直存在但没人调用，Tk 时代遗留缺口），现撤回时按目标逐一向对方 POST 同步，群发消息按每个接收者各自的 message_id 分别推送；② 界面层无论后端成败一律提示「已撤回」，现按真实结果区分提示：成功 / 对方离线（本地已撤、对方下次上线不会同步）/ 部分同步 / 超过 2 分钟不可撤回 / 非本人消息不可撤回。",
         "新增：选文件后内嵌预览——原仅弹出「已选择 1 个文件」提示过于简陋；现输入框上方内嵌附件托盘，每项显示文件类型图标 + 文件名 + 大小（文件夹以橙色标识并标注「文件夹 · 大小」），可逐项 ×移除；超过 3 项折叠为「+N 项」；输入框右侧实时显示「待发送 N 项」；拖拽文件入会话同样进入托盘；全成员离线发送失败时附件自动回填托盘不丢失。",
@@ -510,6 +523,10 @@ def load_config() -> dict:
         "archive_by_category": _bool(raw.get("archive_by_category"), False),
         # 减少动态效果
         "reduced_motion": _bool(raw.get("reduced_motion"), False),
+        # V4.8.3：手机网页接入总开关（默认开；仅私有网段可访问）
+        "mobile_web_enabled": _bool(raw.get("mobile_web_enabled"), True),
+        # V4.8.3：GitHub 自动检查更新（默认开；失败静默）
+        "auto_update_check": _bool(raw.get("auto_update_check"), True),
     }
     if not cfg["device_id"]:
         cfg["device_id"] = uuid.uuid4().hex[:12]
@@ -894,6 +911,8 @@ class DiscoveryService:
             "name": self.host_name,
             "port": self.http_port,
             "version": APP_VERSION,
+            # V4.8.3：设备平台（windows/macos）；旧版报文无该字段，解析侧回退「未知平台」
+            "platform": APP_PLATFORM,
             "group_chat": 1,
             "mode": self.mode,
             # 旧字段兼容位（V4.0.x 解析），仅作读取辅助
@@ -942,6 +961,8 @@ class DiscoveryService:
             "profile_revision": _safe_int(msg.get("profile_revision", 0)),
             # V4.6.8（E）：对方助手版本；V4.0/V4.1 旧版报文不带该字段
             "version": str(msg.get("version", "") or ""),
+            # V4.8.3：对方设备平台；旧版不带 → 空串（UI 显示「未知平台」）
+            "platform": str(msg.get("platform", "") or "")[:16],
             "fp": "",
             "fp_legacy": False,
             "isolated": False,
@@ -1879,6 +1900,12 @@ def make_handler(ctx):
         # ---------- GET ----------
         def do_GET(self):
             parsed = urllib.parse.urlparse(self.path)
+            # V4.8.3：手机网页接入（PWA）——独立模块处理，含私有网段/凭证校验
+            if parsed.path == "/m" or parsed.path.startswith("/m/") \
+                    or parsed.path.startswith("/api/m/"):
+                import mobile_web
+                mobile_web.handle(self, ctx, parsed)
+                return
             share_on = bool(ctx.cfg.get("web_share_enabled", False))
             if parsed.path in ("/", "/index.html"):
                 if not share_on:
@@ -1939,6 +1966,11 @@ def make_handler(ctx):
         # ---------- POST ----------
         def do_POST(self):
             path = urllib.parse.urlparse(self.path).path
+            # V4.8.3：手机网页接入 API
+            if path.startswith("/api/m/") or path == "/m" or path.startswith("/m/"):
+                import mobile_web
+                mobile_web.handle(self, ctx, urllib.parse.urlparse(self.path))
+                return
             if path == "/recall":
                 self._handle_recall()
                 return

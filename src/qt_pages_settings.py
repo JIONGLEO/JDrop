@@ -363,7 +363,38 @@ class SettingsPage(QWidget):
         self.virtual_sw.toggled.connect(self._toggle_virtual)
         r.add(self.virtual_sw)
         cl2.addWidget(r)
+        # V4.8.3：手机网页接入
+        c3, cl3 = card("手机网页接入", "手机扫码零安装互传；仅限局域网，凭证 5 分钟单次有效")
+        l.addWidget(c3)
+        r = SettingRow("允许手机扫码接入", "关闭后所有 /m 网页接口立即拒绝访问")
+        self.mobile_sw = Switch(bool(self.be.cfg.get("mobile_web_enabled", True)))
+        self.mobile_sw.toggled.connect(self._toggle_mobile)
+        r.add(self.mobile_sw)
+        cl3.addWidget(r)
+        r = SettingRow("二维码与设备管理", "扫码接入 · 推送文件 · 断开设备")
+        qb = button("手机互传", "primary", icon="qr", fixed_width=110)
+        qb.clicked.connect(self.win.open_mobile_dialog)
+        r.add(qb)
+        cl3.addWidget(r)
+        self.web_dev_label = QLabel("暂无网页设备接入")
+        self.web_dev_label.setObjectName("muted")
+        self.web_dev_label.setWordWrap(True)
+        cl3.addWidget(self.web_dev_label)
         l.addStretch(1)
+
+    def _toggle_mobile(self, on: bool):
+        self.be.cfg["mobile_web_enabled"] = on
+        save_config(self.be.cfg)
+        self.win.toast("手机接入已开启" if on else "手机接入已关闭，现有会话立即失效")
+
+    def refresh_web_devices(self):
+        sessions = self.be.mobile.snapshot()
+        if not sessions:
+            self.web_dev_label.setText("暂无网页设备接入")
+            return
+        parts = [f"{s['name']}（{s['ip']} · {'在线' if s['online'] else '离线'}）"
+                 for s in sessions]
+        self.web_dev_label.setText("已接入：" + "、".join(parts))
 
     def _toggle_virtual(self, on: bool):
         self.be.cfg["include_virtual_interfaces"] = on
@@ -539,6 +570,10 @@ class SettingsPage(QWidget):
         nm.setObjectName("h2")
         nm.setAlignment(Qt.AlignCenter)
         cl.addWidget(nm)
+        sub = QLabel(core.APP_SUBTITLE)
+        sub.setObjectName("muted")
+        sub.setAlignment(Qt.AlignCenter)
+        cl.addWidget(sub)
         ver = QLabel(f"版本 {APP_VERSION} · PySide6 界面")
         ver.setObjectName("muted")
         ver.setAlignment(Qt.AlignCenter)
@@ -557,8 +592,41 @@ class SettingsPage(QWidget):
         row.addWidget(bc)
         row.addStretch(1)
         cl.addLayout(row)
+        # V4.8.3：GitHub 更新
+        c2, cl2 = card("软件更新", "从 GitHub Releases 获取新版本；仅检测与下载官方安装包，不携带用户数据")
+        l.addWidget(c2)
+        r = SettingRow("自动检查更新", "启动后静默检查一次；失败不打扰")
+        self.upd_sw = Switch(bool(self.be.cfg.get("auto_update_check", True)))
+        self.upd_sw.toggled.connect(self._toggle_update)
+        r.add(self.upd_sw)
+        cl2.addWidget(r)
+        r = SettingRow("当前状态", "")
+        self.upd_state = QLabel(f"当前 {APP_VERSION}")
+        self.upd_state.setObjectName("muted")
+        r.add(self.upd_state)
+        ub = button("检查更新", "primary", icon="refresh", fixed_width=110)
+        ub.clicked.connect(lambda: self.be.updater.check_async(manual=True))
+        r.add(ub)
+        cl2.addWidget(r)
         l.addStretch(1)
         self._render_about_logo()
+
+    def _toggle_update(self, on: bool):
+        self.be.cfg["auto_update_check"] = on
+        save_config(self.be.cfg)
+
+    def update_update_state(self):
+        u = self.be.updater
+        if u.state == "checking":
+            self.upd_state.setText("正在检查…")
+        elif u.state == "downloading":
+            self.upd_state.setText(f"下载中 {int(u.progress * 100)}%")
+        elif u.state == "ready":
+            self.upd_state.setText(f"{u.latest.get('version', '')} 已下载校验完成，待更新重启")
+        elif u.state == "available":
+            self.upd_state.setText(f"发现新版本 {u.latest.get('version', '')}")
+        else:
+            self.upd_state.setText(f"当前 {APP_VERSION}")
 
     def _copy_version(self):
         from PySide6.QtGui import QGuiApplication

@@ -30,7 +30,7 @@ from qt_pages_transfer import TransferPage
 from qt_pages_settings import SettingsPage
 from qt_dialogs import ChangelogDialog
 import lan_core as core
-from lan_core import APP_NAME, APP_VERSION, resource_path
+from lan_core import APP_NAME, APP_VERSION, APP_FULL_NAME, resource_path
 
 
 class MainWindow(QMainWindow):
@@ -43,12 +43,14 @@ class MainWindow(QMainWindow):
         self.theme_mode: str = be.cfg.get("theme_mode", "light")
         self.theme_name: str = self._resolve(self.theme_mode)
         self.p = palette(self.theme_name)
-        self.setWindowTitle(APP_NAME)
+        self.setWindowTitle(APP_FULL_NAME)   # V4.8.3：JDrop · 局域网传输助手
         self.setWindowIcon(QIcon(app_logo_pixmap(64, self.devicePixelRatioF())))
         self.resize(1120, 760)
         self.setMinimumSize(920, 600)
         self.setAcceptDrops(True)
         self._changelog = None
+        self._mobile_dlg = None
+        self._update_dlg = None
         self.tray = None
         self._tray_pm = {}
         self._build_ui()
@@ -174,7 +176,7 @@ class MainWindow(QMainWindow):
     def _on_refresh(self, keys: set):
         if "messages" in keys:
             self.msg_page.refresh_list()
-            if self.isActiveWindow() and self.msg_page.selected:
+            if self.isActiveWindow():
                 self.msg_page.refresh_chat()
         if keys & {"transfer", "receive"}:
             if self.stack.currentIndex() == 1:
@@ -182,10 +184,32 @@ class MainWindow(QMainWindow):
         if "members" in keys:
             if self.stack.currentIndex() == 2 and self.settings_page.stack.currentIndex() == 2:
                 self.settings_page.refresh_devices()
+        if "webdevices" in keys:
+            self.settings_page.refresh_web_devices()
+            if self._mobile_dlg is not None:
+                self._mobile_dlg.refresh_sessions()
         if "diagnostic" in keys:
             self.settings_page.update_diagnostic()
         if "hardware" in keys:
             self.settings_page.update_hardware()
+        if "update" in keys:
+            self._on_update_event()
+
+    def _on_update_event(self):
+        """V4.8.3：更新链路事件 → 弹窗/进度/就绪。"""
+        u = self.be.updater
+        if u.state in ("available", "downloading", "ready"):
+            from qt_update_dialog import UpdateDialog
+            if self._update_dlg is None:
+                self._update_dlg = UpdateDialog(self)
+            self._update_dlg.set_theme(self.theme_name)
+            self._update_dlg.refresh_state()
+            if not self._update_dlg.isVisible():
+                self._update_dlg.show()
+            self._update_dlg.raise_()
+        elif self._update_dlg is not None:
+            self._update_dlg.refresh_state()
+        self.settings_page.update_update_state()
 
     def _slow_tick(self):
         self._update_tray()
@@ -222,6 +246,17 @@ class MainWindow(QMainWindow):
     def toast(self, text: str):
         self.toast_lbl.show_text(text)
 
+    def open_mobile_dialog(self):
+        """V4.8.3：手机互传二维码弹窗。"""
+        from qt_mobile_dialog import MobileDialog
+        if self._mobile_dlg is None:
+            self._mobile_dlg = MobileDialog(self)
+        self._mobile_dlg.set_theme(self.theme_name)
+        self._mobile_dlg.refresh_all()
+        self._mobile_dlg.show()
+        self._mobile_dlg.raise_()
+        self._mobile_dlg.activateWindow()
+
     def open_changelog(self):
         if self._changelog is None:
             self._changelog = ChangelogDialog(self.theme_name, self)
@@ -251,6 +286,7 @@ class MainWindow(QMainWindow):
         self.tray.setToolTip(APP_NAME)
         menu = QMenu()
         menu.addAction("打开主界面", self.show_front)
+        menu.addAction("手机互传（扫码）", self.open_mobile_dialog)
         menu.addAction("打开接收目录", lambda: self.open_path(self.be.cfg["share_dir"]))
         menu.addSeparator()
         menu.addAction("退出", self.quit_app)
@@ -420,7 +456,7 @@ def main() -> int:
     core._set_aumid()
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
-    app.setApplicationDisplayName(APP_NAME)
+    app.setApplicationDisplayName("")   # V4.8.3：避免 Qt 在原生标题后追加「- JDrop」
     _install_qt_translator(app)
     # 打包级自检：--selftest-ctxmenu=<输出文件> 把输入框标准右键菜单项写入文件后退出（供验收脚本核对中文化）
     for a in sys.argv:
@@ -466,6 +502,9 @@ def main() -> int:
     win.show()
     if be.http_error:
         win.toast(f"HTTP 服务启动失败：{be.http_error}")
+    # V4.8.3：启动 4 秒后静默检查 GitHub 更新（可在设置关闭；失败不打扰）
+    if be.cfg.get("auto_update_check", True):
+        QTimer.singleShot(4000, lambda: be.updater.check_async(manual=False))
     code = app.exec()
     if single_instance and mutex_handle is not None:
         single_instance.release_mutex(mutex_handle)

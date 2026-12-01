@@ -34,6 +34,8 @@ from lan_core import (load_config, save_config, human_size, now_str, sha256_file
 import network_tools
 import user_data
 import system_info
+import mobile_web
+import update_checker
 try:
     import system_notify
 except Exception:
@@ -55,6 +57,10 @@ class Backend:
         self.quota = QuotaManager(self.cfg)
         self.engine = SenderEngine(self, self.tasks)
         self.messages = MessageManager(self)
+        # V4.8.3：手机网页接入管理器（会话/配对/上传/发件箱）
+        self.mobile = mobile_web.get_manager(self)
+        # V4.8.3：GitHub 更新检查器
+        self.updater = update_checker.UpdateChecker(self)
         self.http_error = ""
         try:
             self.http_server, self.http_port = start_http_server(self)
@@ -136,7 +142,24 @@ class Backend:
 
     def peer_display(self, p: dict) -> str:
         notes = self.cfg.get("notes", {})
-        return notes.get(p.get("ip")) or notes.get(p.get("id")) or p.get("name", "同事")
+        return (notes.get(p.get("ip")) or notes.get(p.get("id"))
+                or p.get("name") or p.get("peer_name") or "同事")
+
+    def cache_peer_meta(self):
+        """V4.8.3：把在线对端的版本/平台缓存进会话，离线后聊天窗仍可显示。"""
+        changed = False
+        with self.messages.lock:
+            for peer in self.discovery.snapshot():
+                conv = self.messages.store.get("conversations", {}).get(peer["id"])
+                if conv is None:
+                    continue
+                if conv.get("peer_version") != peer.get("version", "") or \
+                        conv.get("peer_platform") != peer.get("platform", ""):
+                    conv["peer_version"] = peer.get("version", "")
+                    conv["peer_platform"] = peer.get("platform", "")
+                    changed = True
+            if changed:
+                self.messages._persist()
 
     # ------------------------------------------------------------------
     # 会话内文件消息（本地记录，不上协议）
@@ -235,6 +258,20 @@ class Backend:
                 if not self.cfg.get("message_mute", False):
                     play_alert()
                 refresh.add("receive")
+                refresh.add("messages")   # V4.8.3：手机网页申请也走消息页审批横幅
+            elif t == "mobile_session":
+                # V4.8.3：网页设备接入/断开——建立会话条目供聊天列表与审批使用
+                pid = "web:" + ev["sid"]
+                with self.messages.lock:
+                    conv = self.messages._conv(pid, ev.get("name", "手机") + "（手机）")
+                    conv["peer_platform"] = "web"
+                    conv["peer_version"] = ""
+                    self.messages._persist()
+                if ev.get("action") == "new":
+                    statuses.append(f"手机 {ev.get('name', '')} 已扫码接入（{ev.get('ip', '')}）")
+                else:
+                    statuses.append(f"网页设备 {ev.get('name', '')} 已断开")
+                refresh.update(("messages", "members", "webdevices"))
             elif t == "message_in":
                 if not self.cfg.get("message_mute", False):
                     if self.cfg.get("message_sound", True):
@@ -279,6 +316,14 @@ class Backend:
                     refresh.add("members")
             elif t == "firewall_result":
                 statuses.append(ev["text"])
+            elif t in ("update_available", "update_none", "update_error",
+                       "update_progress", "update_ready"):
+                # V4.8.3：更新链路事件 → 设置页/更新弹窗
+                if t == "update_none":
+                    statuses.append(f"已是最新版本（{ev.get('version', '')}）")
+                elif t == "update_error":
+                    statuses.append(f"更新失败：{ev.get('error', '')}")
+                refresh.add("update")
         return refresh, notes, statuses
 
     # ------------------------------------------------------------------
@@ -439,6 +484,7 @@ class EventBridge(QObject):
         if members != self._last_members:
             self._last_members = members
             refresh.add("members")
+            self.be.cache_peer_meta()   # V4.8.3：缓存对端版本/平台供离线显示
         for title, body, tag, conv in notes:
             self.notify.emit(title, body, tag, conv)
         for s in statuses:
