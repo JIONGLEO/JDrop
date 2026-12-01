@@ -285,6 +285,11 @@ class MessagePage(QWidget):
         t.setObjectName("h2")
         head.addWidget(t)
         head.addStretch(1)
+        # V4.9：通信页降为次级入口，提供返回传输首页
+        self.home_btn = icon_button("send", "返回传输首页")
+        self.home_btn.setToolTip("返回传输首页（文件优先）")
+        self.home_btn.clicked.connect(lambda: self.win.switch("transfer"))
+        head.addWidget(self.home_btn)
         # V4.8.4：手机互传入口进通信栏，扫码弹窗随手可开
         self.mobile_btn = icon_button("qr", "手机互传")
         self.mobile_btn.setToolTip("手机互传：扫码接入，零安装")

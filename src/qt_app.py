@@ -27,6 +27,7 @@ from qt_backend import (Backend, EventBridge, system_notify, single_instance, lo
                         user_data, network_tools, RECV_RECORDS_PATH, load_json)
 from qt_pages_message import MessagePage
 from qt_pages_transfer import TransferPage
+from qt_pages_home import HomePage
 from qt_pages_settings import SettingsPage
 from qt_dialogs import ChangelogDialog
 import lan_core as core
@@ -34,7 +35,8 @@ from lan_core import APP_NAME, APP_VERSION, APP_FULL_NAME, resource_path
 
 
 class MainWindow(QMainWindow):
-    NAV = [("message", "通信", "chat"), ("transfer", "文件", "folder"), ("settings", "设置", "settings")]
+    NAV = [("transfer", "传输", "send"), ("records", "记录", "history"),
+           ("settings", "设置", "settings")]
 
     def __init__(self, be: Backend, bridge: EventBridge):
         super().__init__()
@@ -112,27 +114,31 @@ class MainWindow(QMainWindow):
             if e.button() == Qt.LeftButton else None
         rl.addWidget(self.avatar_me)
         lay.addWidget(rail)
-        # 页面
+        # 页面（V4.9：传输首页 / 记录 / 设置；通信页保留为深链与发文字次级入口）
         self.stack = QStackedWidget()
+        self.home_page = HomePage(self)
         self.msg_page = MessagePage(self)
         self.transfer_page = TransferPage(self)
         self.settings_page = SettingsPage(self)
-        self.stack.addWidget(self.msg_page)
+        self.stack.addWidget(self.home_page)
         self.stack.addWidget(self.transfer_page)
         self.stack.addWidget(self.settings_page)
+        self.stack.addWidget(self.msg_page)
         lay.addWidget(self.stack, 1)
         self.setCentralWidget(root)
         self.toast_lbl = Toast(root)
-        self.switch("message")
+        self.switch("transfer")
 
     # ------------------------------------------------------------------
     def switch(self, key: str):
-        idx = {"message": 0, "transfer": 1, "settings": 2}[key]
+        idx = {"transfer": 0, "records": 1, "settings": 2, "message": 3}[key]
         self.stack.setCurrentIndex(idx)
         for k, b in self.nav_btns.items():
             b.setChecked(k == key)
-        if key == "transfer":
+        if key == "records":
             self.transfer_page.refresh()
+        if key == "transfer":
+            self.home_page.refresh()
         if key == "settings":
             self.settings_page.switch(self.settings_page.stack.currentIndex())
 
@@ -151,6 +157,7 @@ class MainWindow(QMainWindow):
             b.set_theme(self.theme_name)
             b._recolor()
         self.msg_page.set_theme(self.theme_name)
+        self.home_page.set_theme(self.theme_name)
         self.transfer_page.set_theme(self.theme_name)
         self.settings_page.set_theme(self.theme_name)
         self._logo.setPixmap(app_logo_pixmap(36, self.devicePixelRatioF()))
@@ -170,37 +177,61 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------
     def _on_unread_changed(self, unread: int):
-        self.nav_btns["message"].set_badge(unread)
+        self.nav_btns["transfer"].set_badge(unread)
         self._update_tray()
 
     def _on_refresh(self, keys: set):
         if "messages" in keys:
             self.msg_page.refresh_list()
-            if self.isActiveWindow():
+            if self.isActiveWindow() and self.stack.currentIndex() == 3:
                 self.msg_page.refresh_chat()
         if keys & {"transfer", "receive"}:
             if self.stack.currentIndex() == 1:
                 self.transfer_page.refresh()
+            self.home_page.refresh_active()
+            self.home_page.refresh_requests()
+        if "records" in keys and self.stack.currentIndex() == 1:
+            self.transfer_page.refresh()
+        if "devices" in keys:
+            self.home_page.refresh_devices()
+        if "gwtrust" in keys:
+            self._ask_gw_trust()
         if "members" in keys:
+            self.home_page.refresh_devices()
             if self.stack.currentIndex() == 2 and self.settings_page.stack.currentIndex() == 2:
                 self.settings_page.refresh_devices()
         if "webdevices" in keys:
+            self.home_page.refresh_devices()
             self.settings_page.refresh_web_devices()
             if self._mobile_dlg is not None:
                 self._mobile_dlg.refresh_sessions()
         if "mobile_new" in keys:
-            # V4.8.4：手机接入 → 自动切到消息页并选中该会话，无需手动找
-            sid = getattr(self.be, "last_mobile_sid", "")
-            if sid:
-                self.switch("message")
-                self.msg_page.select("web:" + sid)
-                self.show_front()
+            # V4.9：手机接入留在传输首页，设备列表增量出现，不再跳聊天窗
+            self.home_page.refresh_devices()
+            name = getattr(self.be, "last_mobile_name", "") or "手机"
+            self.toast(f"{name} 已接入，可在首页选择其发送文件")
+            self.show_front()
         if "diagnostic" in keys:
             self.settings_page.update_diagnostic()
         if "hardware" in keys:
             self.settings_page.update_hardware()
         if "update" in keys:
             self._on_update_event()
+
+    def _ask_gw_trust(self):
+        """V4.9：跨网关信任首次桌面一次确认，后续记忆（规范 §10.3）。"""
+        from qt_dialogs import confirm
+        for gw_id, t in list(self.be.federation.pending_offer.items()):
+            name = t.get("name") or gw_id[:8]
+            if confirm(self, "建立网关信任",
+                       f"局域网网关「{name}」请求与本机建立信任，用于跨网关设备互传。\n"
+                       f"仅在你认识该电脑时确认；确认后记忆，不再重复询问。",
+                       ok_text="确认信任", theme=self.theme_name):
+                self.be.federation.confirm_trust(gw_id)
+                self.toast(f"已信任网关 {name}")
+            else:
+                self.be.federation.pending_offer.pop(gw_id, None)
+            break
 
     def _on_update_event(self):
         """V4.8.3：更新链路事件 → 弹窗/进度/就绪。"""
@@ -221,7 +252,9 @@ class MainWindow(QMainWindow):
     def _slow_tick(self):
         self._update_tray()
         unread = self.be.messages.unread_total()
-        self.nav_btns["message"].set_badge(unread)
+        self.nav_btns["transfer"].set_badge(unread)
+        if self.stack.currentIndex() == 0:
+            self.home_page.refresh_devices()
 
     def _notify(self, title, body, tag, conv):
         if self.be.cfg.get("message_mute", False):
@@ -336,8 +369,8 @@ class MainWindow(QMainWindow):
     def dropEvent(self, e):
         files = [u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile()]
         if files:
-            self.switch("message")
-            self.msg_page.add_dropped(files)
+            self.switch("transfer")
+            self.home_page.add_dropped(files)
 
     def closeEvent(self, e):
         if self.be.cfg.get("tray_on_close", True) and self.tray:

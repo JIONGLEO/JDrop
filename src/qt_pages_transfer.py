@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""qt_pages_transfer —— V4.8.0 文件页。
+"""qt_pages_transfer —— V4.9 记录页（原文件页）。
 
-顶栏：标题 + 打开接收目录；分段控件（正在传输 / 已接收 / 已发送 / 失败任务）+ 计数；
+顶栏：标题 + 搜索 + 打开接收目录；分段控件（正在传输 / 已接收 / 已发送 / 失败任务）+ 计数；
 主体：QListView + TaskDelegate（行内按钮由 Delegate 处理，经 action Signal 回传）。
 署名：小囧同学
 """
@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
 import qt_theme
 from qt_theme import palette
 from qt_widgets import (button, icon_button, set_tool_icon, Segmented, EmptyState, hline,
-                        status_pill)
+                        status_pill, SearchBox)
 from qt_models import (task_view, TaskModel, build_received_rows, build_sent_rows)
 from qt_backend import (human_size, load_json, save_json_atomic, RECV_RECORDS_PATH,
                         SENT_RECORDS_PATH)
@@ -40,10 +40,14 @@ class TransferPage(QWidget):
         # 顶栏
         head = QHBoxLayout()
         head.setSpacing(12)
-        t = QLabel("文件")
+        t = QLabel("记录")
         t.setObjectName("h1")
         head.addWidget(t)
         head.addStretch(1)
+        self.search = SearchBox("搜索记录")
+        self.search.textChanged.connect(lambda _: self.refresh())
+        self.search.setFixedWidth(220)
+        head.addWidget(self.search)
         self.open_dir_btn = button("打开接收目录", "soft", icon="folder-open", fixed_width=134)
         self.open_dir_btn.clicked.connect(lambda: self.open_path(self.be.cfg["share_dir"]))
         head.addWidget(self.open_dir_btn)
@@ -55,7 +59,7 @@ class TransferPage(QWidget):
         lay.addWidget(hline())
         # 主体
         self.stack = QStackedWidget()
-        self.empty = EmptyState("folder", "暂无进行中的传输", "从通信页选择文件即可开始")
+        self.empty = EmptyState("folder", "暂无进行中的传输", "从传输首页选择文件即可开始")
         self.view = task_view(self)
         self.delegate = self.view.itemDelegate()
         self.delegate.action.connect(self._on_action)
@@ -71,6 +75,7 @@ class TransferPage(QWidget):
         self._theme = theme
         self.view._theme_name = theme
         self.seg.set_theme(theme)
+        self.search.set_theme(theme)
         self.empty.set_theme(theme)
         p = palette(theme)
         from PySide6.QtGui import QIcon
@@ -130,6 +135,11 @@ class TransferPage(QWidget):
             b.setText(self._tab_label(k, counts.get(k, 0)))
         rows = {"active": self._active_rows, "received": build_received_rows,
                 "sent": build_sent_rows, "failed": self._failed_rows}[key]()
+        kw = self.search.text().strip().lower()
+        if kw:
+            rows = [r for r in rows
+                    if kw in str(r.get("title", "")).lower()
+                    or kw in str(r.get("subtitle", "")).lower()]
         model: TaskModel = self.view.model()
         model.set_rows(rows)
         self.stack.setCurrentIndex(1 if rows else 0)
@@ -137,7 +147,7 @@ class TransferPage(QWidget):
             self.empty._icon = "folder"
             self.empty._title = {"active": "暂无进行中的传输", "received": "暂无接收文件",
                                  "sent": "暂无发送记录", "failed": "没有失败任务"}[key]
-            self.empty._sub = {"active": "从通信页选择文件即可开始", "received": "同事发送文件后会出现在这里",
+            self.empty._sub = {"active": "从传输首页选择文件即可开始", "received": "同事发送文件后会出现在这里",
                                "sent": "你发送的文件会记录在这里", "failed": "一切顺利"}[key]
             self.empty.update()
 

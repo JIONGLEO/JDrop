@@ -1,0 +1,729 @@
+# -*- coding: utf-8 -*-
+"""qt_pages_home —— V4.9 传输首页（规范 §3 / §10.2）。
+
+文件优先工作台：拖入/选择文件 → 选在线设备 → 发送；常驻真实二维码（无需点击），
+接收请求首页审批，正在传输轻量进度条；文字/链接为次级入口。
+设备列表按 device_id 增量更新，保留选中状态，不闪烁不跳选。
+线程规则：网络/接口查询在后台线程，经 win.bridge.post 回主线程。
+署名：小囧同学
+"""
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
+                               QScrollArea, QStackedWidget, QProgressBar, QComboBox,
+                               QFileDialog, QInputDialog, QSizePolicy)
+
+import lan_core as core
+import network_tools
+from qt_theme import palette
+from qt_widgets import button, icon_button, status_pill, hline
+from qt_mobile_dialog import qr_pixmap
+from qt_backend import human_size, save_config
+from lan_core import (create_grant, http_post_json, load_requests, save_requests)
+
+ACTIVE_STATES = ("排队", "等待同意", "等待接收", "发送中", "传输中", "已暂停", "校验中", "待发送")
+
+
+class _DeviceRow(QFrame):
+    """整行可点选的设备行；离线行点击只提示不选中。"""
+    clicked = Signal(str)
+    double = Signal(str)
+
+    def __init__(self, dev: dict, theme: str):
+        super().__init__()
+        self.dev = dev
+        self.setObjectName("devrow")
+        self.setCursor(Qt.PointingHandCursor)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 8, 12, 8)
+        lay.setSpacing(10)
+        self.mark = QLabel("○")
+        self.mark.setFixedWidth(16)
+        lay.addWidget(self.mark)
+        icon = "pc" if dev["kind"] == "native" else "phone"
+        self.ic = QLabel()
+        self.ic.setFixedSize(18, 18)
+        lay.addWidget(self.ic)
+        self._icon_name = icon
+        info = QVBoxLayout()
+        info.setSpacing(1)
+        self.nm = QLabel(dev["name"])
+        self.nm.setStyleSheet("font-size: 13px; font-weight: 600;")
+        kind_txt = "电脑" if dev["kind"] == "native" else "网页设备"
+        self.meta = QLabel(kind_txt)
+        self.meta.setObjectName("muted")
+        info.addWidget(self.nm)
+        info.addWidget(self.meta)
+        lay.addLayout(info, 1)
+        self.pill = status_pill("在线" if dev["online"] else "离线")
+        lay.addWidget(self.pill)
+        self.set_theme(theme)
+
+    def set_theme(self, theme: str):
+        import qt_icons
+        from PySide6.QtGui import QIcon
+        p = palette(theme)
+        self.ic.setPixmap(qt_icons.icon_pixmap(self._icon_name, p["TEXT_2"], 18,
+                                               self.devicePixelRatioF()))
+        self._apply_style(theme, self.dev.get("_selected", False))
+
+    def _apply_style(self, theme: str, selected: bool):
+        p = palette(theme)
+        border = p["PRIMARY"] if selected else p["BORDER"]
+        bg = p["CARD"]
+        self.setStyleSheet(
+            f"QFrame#devrow {{ background: {bg}; border: 1.5px solid {border}; "
+            f"border-radius: 10px; }}")
+        self.mark.setText("●" if selected else "○")
+        self.mark.setStyleSheet(f"color: {p['PRIMARY'] if selected else p['TEXT_2']};")
+        self.nm.setStyleSheet(
+            f"font-size: 13px; font-weight: 600; color: {p['TEXT'] if self.dev['online'] else p['TEXT_2']};")
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit(self.dev["id"])
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.double.emit(self.dev["id"])
+
+
+class HomePage(QWidget):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.be = win.be
+        self._theme = "light"
+        self.pending: list[str] = []
+        self.selected: set[str] = set()
+        self._dev_sig = ""
+        self._rows: dict[str, _DeviceRow] = {}
+        self._qr_url = ""
+        self._expires = 0.0
+        self._addr_loading = False
+
+        root = QHBoxLayout(self)
+        root.setContentsMargins(24, 18, 20, 14)
+        root.setSpacing(18)
+        root.addWidget(self._build_left(), 1)
+        root.addWidget(self._build_right())
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+        self.refresh_devices()
+        self.refresh_active()
+        self.refresh_requests()
+        self._refresh_qr()
+        self._load_addresses()
+
+    # ------------------------------------------------------------------
+    def _build_left(self) -> QWidget:
+        host = QWidget()
+        lay = QVBoxLayout(host)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+        head = QHBoxLayout()
+        t = QLabel("发送文件")
+        t.setObjectName("h1")
+        head.addWidget(t)
+        head.addStretch(1)
+        self.me_pill = status_pill("在线")
+        head.addWidget(self.me_pill)
+        self.me_name = QLabel(self.be.host_name)
+        self.me_name.setObjectName("muted")
+        head.addWidget(self.me_name)
+        lay.addLayout(head)
+
+        # 拖放区
+        self.drop = QFrame()
+        self.drop.setObjectName("dropzone")
+        self.drop.setAcceptDrops(True)
+        self.drop.setCursor(Qt.PointingHandCursor)
+        self.drop.setMinimumHeight(86)
+        dl = QVBoxLayout(self.drop)
+        dl.setContentsMargins(16, 12, 16, 12)
+        dl.setSpacing(6)
+        self.drop_title = QLabel("拖入文件到这里，或点击选择")
+        self.drop_title.setAlignment(Qt.AlignCenter)
+        self.drop_title.setStyleSheet("font-size: 14px; font-weight: 600;")
+        dl.addWidget(self.drop_title)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.pick_btn = button("选择文件", "soft", icon="file", fixed_width=104)
+        self.pick_btn.clicked.connect(self._pick_files)
+        row.addWidget(self.pick_btn)
+        self.pick_dir_btn = button("选择文件夹", "soft", icon="folder", fixed_width=116)
+        self.pick_dir_btn.clicked.connect(self._pick_folder)
+        row.addWidget(self.pick_dir_btn)
+        row.addStretch(1)
+        dl.addLayout(row)
+        self.drop.mousePressEvent = lambda e: self._pick_files() if e.button() == Qt.LeftButton else None
+        self.drop.dragEnterEvent = lambda e: e.acceptProposedAction() if e.mimeData().hasUrls() else None
+        self.drop.dropEvent = lambda e: self.add_dropped(
+            [u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile()])
+        lay.addWidget(self.drop)
+        self.pending_lbl = QLabel("")
+        self.pending_lbl.setObjectName("muted")
+        self.pending_lbl.setWordWrap(True)
+        self.pending_lbl.setCursor(Qt.PointingHandCursor)
+        self.pending_lbl.mousePressEvent = lambda e: self._clear_pending()
+        lay.addWidget(self.pending_lbl)
+
+        # 设备选择
+        h = QLabel("选择接收设备")
+        h.setObjectName("h2")
+        lay.addWidget(h)
+        self.dev_area = QScrollArea()
+        self.dev_area.setWidgetResizable(True)
+        self.dev_area.setFrameShape(QFrame.NoFrame)
+        self.dev_area.setMinimumHeight(120)
+        self.dev_host = QWidget()
+        self.dev_lay = QVBoxLayout(self.dev_host)
+        self.dev_lay.setContentsMargins(0, 0, 4, 0)
+        self.dev_lay.setSpacing(6)
+        self.dev_lay.addStretch(1)
+        self.dev_area.setWidget(self.dev_host)
+        lay.addWidget(self.dev_area, 1)
+
+        act = QHBoxLayout()
+        self.sel_lbl = QLabel("已选 0 台")
+        self.sel_lbl.setObjectName("muted")
+        act.addWidget(self.sel_lbl)
+        act.addStretch(1)
+        self.text_btn = button("发文字", "ghost", icon="chat", fixed_width=92)
+        self.text_btn.clicked.connect(self._send_text)
+        act.addWidget(self.text_btn)
+        self.send_btn = button("发送文件", "primary", icon="send", fixed_width=116)
+        self.send_btn.clicked.connect(self._send)
+        act.addWidget(self.send_btn)
+        lay.addLayout(act)
+        lay.addWidget(hline())
+
+        # 接收请求（首页审批）
+        self.req_host = QWidget()
+        self.req_lay = QVBoxLayout(self.req_host)
+        self.req_lay.setContentsMargins(0, 0, 0, 0)
+        self.req_lay.setSpacing(6)
+        lay.addWidget(self.req_host)
+
+        # 正在传输（轻量条）
+        ah = QHBoxLayout()
+        at = QLabel("正在传输")
+        at.setObjectName("h2")
+        ah.addWidget(at)
+        ah.addStretch(1)
+        self.all_btn = button("全部记录", "ghost", fixed_width=88)
+        self.all_btn.clicked.connect(lambda: self.win.switch("records"))
+        ah.addWidget(self.all_btn)
+        lay.addLayout(ah)
+        self.act_host = QWidget()
+        self.act_lay = QVBoxLayout(self.act_host)
+        self.act_lay.setContentsMargins(0, 0, 0, 0)
+        self.act_lay.setSpacing(6)
+        lay.addWidget(self.act_host)
+        return host
+
+    def _build_right(self) -> QWidget:
+        card = QFrame()
+        card.setObjectName("qrcard")
+        card.setFixedWidth(238)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 12)
+        lay.setSpacing(8)
+        t = QLabel("手机扫码连接")
+        t.setObjectName("h2")
+        lay.addWidget(t)
+        self.qr_stack = QStackedWidget()
+        # 页0：二维码
+        qr_page = QWidget()
+        ql = QVBoxLayout(qr_page)
+        ql.setContentsMargins(0, 0, 0, 0)
+        ql.setSpacing(6)
+        self.qr_label = QLabel()
+        self.qr_label.setAlignment(Qt.AlignCenter)
+        self.qr_label.setFixedSize(200, 200)
+        self.qr_label.setStyleSheet("background: #FFFFFF; border-radius: 8px;")
+        ql.addWidget(self.qr_label, 0, Qt.AlignHCenter)
+        self.url_label = QLabel()
+        self.url_label.setObjectName("muted")
+        self.url_label.setWordWrap(True)
+        self.url_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        ql.addWidget(self.url_label)
+        self.ttl_label = QLabel()
+        self.ttl_label.setObjectName("muted")
+        ql.addWidget(self.ttl_label)
+        r1 = QHBoxLayout()
+        self.copy_btn = button("复制地址", "soft", icon="copy", fixed_width=100)
+        self.copy_btn.clicked.connect(self._copy_url)
+        r1.addWidget(self.copy_btn)
+        self.refresh_btn = button("刷新", "soft", icon="refresh", fixed_width=88)
+        self.refresh_btn.clicked.connect(self._new_code)
+        r1.addWidget(self.refresh_btn)
+        ql.addLayout(r1)
+        self.qr_stack.addWidget(qr_page)
+        # 页1：服务未启用
+        off_page = QWidget()
+        ol = QVBoxLayout(off_page)
+        ol.setContentsMargins(0, 8, 0, 8)
+        ol.setSpacing(8)
+        ol.addWidget(QLabel("手机接入服务已关闭"))
+        self.enable_btn = button("开启手机接入", "primary", fixed_width=140)
+        self.enable_btn.clicked.connect(self._enable_mobile)
+        ol.addWidget(self.enable_btn, 0, Qt.AlignHCenter)
+        ol.addStretch(1)
+        self.qr_stack.addWidget(off_page)
+        # 页2：网络/服务异常
+        err_page = QWidget()
+        el = QVBoxLayout(err_page)
+        el.setContentsMargins(0, 8, 0, 8)
+        el.setSpacing(8)
+        self.err_label = QLabel()
+        self.err_label.setWordWrap(True)
+        el.addWidget(self.err_label)
+        self.retry_btn = button("重试", "soft", icon="refresh", fixed_width=88)
+        self.retry_btn.clicked.connect(self._retry_http)
+        el.addWidget(self.retry_btn, 0, Qt.AlignHCenter)
+        el.addStretch(1)
+        self.qr_stack.addWidget(err_page)
+        lay.addWidget(self.qr_stack)
+        lay.addWidget(hline())
+        al = QLabel("扫码地址（多网卡可选）")
+        al.setObjectName("muted")
+        lay.addWidget(al)
+        self.addr_combo = QComboBox()
+        self.addr_combo.currentIndexChanged.connect(self._addr_changed)
+        lay.addWidget(self.addr_combo)
+        self.manage_btn = button("管理已接入设备", "ghost", icon="phone", fixed_width=150)
+        self.manage_btn.clicked.connect(self.win.open_mobile_dialog)
+        lay.addWidget(self.manage_btn, 0, Qt.AlignHCenter)
+        notice = QLabel("⚠️ HTTP 明文传输：接入码是授权不是加密，仅可信局域网使用。")
+        notice.setObjectName("muted")
+        notice.setWordWrap(True)
+        lay.addWidget(notice)
+        lay.addStretch(1)
+        return card
+
+    # ------------------------------------------------------------------
+    def set_theme(self, theme: str):
+        self._theme = theme
+        p = palette(theme)
+        self.setStyleSheet(
+            f"QFrame#dropzone {{ background: {p['CARD']}; border: 1.5px dashed {p['BORDER']}; "
+            f"border-radius: 12px; }} "
+            f"QFrame#qrcard {{ background: {p['CARD']}; border: 1px solid {p['BORDER']}; "
+            f"border-radius: 12px; }}")
+        for row in self._rows.values():
+            row.set_theme(theme)
+        self.refresh_active()
+        self.refresh_requests()
+
+    # ------------------------------------------------------------------
+    # 文件与发送
+    # ------------------------------------------------------------------
+    def add_dropped(self, files: list):
+        files = [f for f in files if f and Path(f).exists()]
+        if not files:
+            return
+        self.pending.extend(files)
+        self._render_pending()
+
+    def _pick_files(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "选择要发送的文件")
+        if files:
+            self.add_dropped(files)
+
+    def _pick_folder(self):
+        d = QFileDialog.getExistingDirectory(self, "选择要发送的文件夹")
+        if d:
+            self.add_dropped([d])
+
+    def _render_pending(self):
+        if not self.pending:
+            self.pending_lbl.setText("")
+            self.drop_title.setText("拖入文件到这里，或点击选择")
+            return
+        total = 0
+        for f in self.pending:
+            p = Path(f)
+            try:
+                total += sum(x.stat().st_size for x in p.rglob("*") if x.is_file()) if p.is_dir() else p.stat().st_size
+            except OSError:
+                pass
+        names = "、".join(Path(f).name for f in self.pending[:3])
+        more = f" 等 {len(self.pending)} 项" if len(self.pending) > 3 else ""
+        self.pending_lbl.setText(f"待发送：{names}{more} · 共 {human_size(total)}　（点击此处清空）")
+        self.drop_title.setText(f"已选 {len(self.pending)} 项 · {human_size(total)}")
+
+    def _clear_pending(self):
+        self.pending = []
+        self._render_pending()
+
+    def _send(self):
+        if not self.pending:
+            self.win.toast("请先拖入或选择文件")
+            return
+        targets = self._online_selected()
+        if not targets:
+            self.win.toast("请先选择至少一台在线设备")
+            return
+        names = {d["id"]: d["name"] for d in self.be.device_directory()}
+        self.be.build_and_start_async(list(self.pending),
+                                      {t: {"name": names.get(t, t)} for t in targets})
+        self.win.toast(f"已提交发送给 {len(targets)} 台设备")
+        self._clear_pending()
+
+    def _send_text(self):
+        targets = self._online_selected()
+        if not targets:
+            self.win.toast("请先选择至少一台在线设备")
+            return
+        text, ok = QInputDialog.getMultiLineText(self, "发文字 / 链接",
+                                                 "发送给已选在线设备（短文本或链接）：")
+        if not ok or not text.strip():
+            return
+        ok2, msg = self.be.send_text_to(self.be.cfg["device_id"], self.be.host_name,
+                                        targets, text.strip())
+        self.win.toast(msg)
+
+    def _online_selected(self) -> list:
+        out = []
+        for d in self.be.device_directory():
+            if d["id"] in self.selected and d["online"]:
+                out.append(d["id"])
+        return out
+
+    # ------------------------------------------------------------------
+    # 设备列表（增量）
+    # ------------------------------------------------------------------
+    def refresh_devices(self):
+        dirs = self.be.device_directory()
+        dirs.sort(key=lambda d: (not d["online"], d["name"]))
+        sig = "|".join(f"{d['id']}:{int(d['online'])}:{d['name']}" for d in dirs)
+        self.me_name.setText(self.be.host_name)
+        if sig != self._dev_sig:
+            self._dev_sig = sig
+            scroll = self.dev_area.verticalScrollBar().value()
+            while self.dev_lay.count():
+                item = self.dev_lay.takeAt(0)
+                w = item.widget()
+                if w:
+                    w.deleteLater()
+            self._rows = {}
+            if not dirs:
+                lb = QLabel("暂无其他设备。同一局域网的电脑会自动出现；手机扫右侧二维码接入。")
+                lb.setObjectName("muted")
+                lb.setWordWrap(True)
+                self.dev_lay.addWidget(lb)
+            for d in dirs:
+                d["_selected"] = d["id"] in self.selected
+                row = _DeviceRow(d, self._theme)
+                row.clicked.connect(self._toggle_dev)
+                row.double.connect(self._open_chat)
+                self.dev_lay.addWidget(row)
+                self._rows[d["id"]] = row
+            self.dev_lay.addStretch(1)
+            self.dev_area.verticalScrollBar().setValue(scroll)
+        else:
+            for d in dirs:
+                row = self._rows.get(d["id"])
+                if row:
+                    row.dev = dict(d, _selected=d["id"] in self.selected)
+        # 选中集合清理：已消失设备移除
+        alive = {d["id"] for d in dirs}
+        self.selected &= alive
+        self.sel_lbl.setText(f"已选 {len(self.selected)} 台")
+        self.send_btn.setEnabled(bool(self._online_selected()))
+
+    def _toggle_dev(self, did: str):
+        dev = next((d for d in self.be.device_directory() if d["id"] == did), None)
+        if dev is None:
+            return
+        if not dev["online"]:
+            self.win.toast(f"{dev['name']} 当前离线，不能发送；上线后再选")
+            return
+        if did in self.selected:
+            self.selected.discard(did)
+        else:
+            self.selected.add(did)
+        row = self._rows.get(did)
+        if row:
+            row.dev["_selected"] = did in self.selected
+            row._apply_style(self._theme, did in self.selected)
+        self.sel_lbl.setText(f"已选 {len(self.selected)} 台")
+        self.send_btn.setEnabled(bool(self._online_selected()))
+
+    def _open_chat(self, did: str):
+        dev = next((d for d in self.be.device_directory() if d["id"] == did), None)
+        if dev is None:
+            return
+        key = ("web:" + dev["sid"]) if dev.get("sid") else did
+        self.win.goto_chat(key)
+
+    # ------------------------------------------------------------------
+    # 接收请求 / 正在传输
+    # ------------------------------------------------------------------
+    def refresh_requests(self):
+        while self.req_lay.count():
+            item = self.req_lay.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+        reqs = [r for r in load_requests() if r.get("state") == "等待确认"]
+        self.req_host.setVisible(bool(reqs))
+        p = palette(self._theme)
+        for req in reqs[:3]:
+            card = QFrame()
+            card.setObjectName("reqcard")
+            card.setStyleSheet(f"QFrame#reqcard {{ background: {p['CARD']}; "
+                               f"border: 1px solid {p['PRIMARY']}; border-radius: 10px; }}")
+            rl = QHBoxLayout(card)
+            rl.setContentsMargins(12, 8, 12, 8)
+            files = req.get("files", [])
+            total = sum(int(f.get("size", 0)) for f in files)
+            lb = QLabel(f"接收请求：{req.get('from_name', '对方')} 想发送 "
+                        f"{len(files)} 个文件（{human_size(total)}）")
+            lb.setWordWrap(True)
+            rl.addWidget(lb, 1)
+            okb = button("接受", "primary", fixed_width=64)
+            okb.clicked.connect(lambda _, r=req: self._allow(r))
+            rl.addWidget(okb)
+            nob = button("拒绝", "ghost", fixed_width=64)
+            nob.clicked.connect(lambda _, r=req: self._deny(r))
+            rl.addWidget(nob)
+            self.req_lay.addWidget(card)
+
+    def _allow(self, req: dict):
+        grant = create_grant(req["task_id"], req["from_id"], self.be.cfg["device_id"],
+                             req.get("files", []), message=str(req.get("message", "")))
+        if str(req.get("from_id", "")).startswith("web:"):
+            reqs = load_requests()
+            for r in reqs:
+                if r.get("task_id") == req["task_id"]:
+                    r["state"] = "已允许"
+            save_requests(reqs)
+            self.win.toast("已允许手机上传，等待对方开始传输")
+        else:
+            peer = self.be.discovery.get_peer(req["from_id"])
+            if peer:
+                try:
+                    http_post_json(peer["ip"], peer["port"], "/api/request/callback", {
+                        "task_id": req["task_id"], "to_id": self.be.cfg["device_id"],
+                        "decision": "allow", "grant_id": grant["grant_id"]})
+                except Exception as e:
+                    self.win.toast(f"回调失败：{e}")
+                    return
+            save_requests([r for r in load_requests() if r["task_id"] != req["task_id"]])
+        self.refresh_requests()
+
+    def _deny(self, req: dict):
+        if str(req.get("from_id", "")).startswith("web:"):
+            reqs = load_requests()
+            for r in reqs:
+                if r.get("task_id") == req["task_id"]:
+                    r["state"] = "已拒绝"
+            save_requests(reqs)
+        else:
+            peer = self.be.discovery.get_peer(req["from_id"])
+            if peer:
+                try:
+                    http_post_json(peer["ip"], peer["port"], "/api/request/callback", {
+                        "task_id": req["task_id"], "to_id": self.be.cfg["device_id"],
+                        "decision": "deny"})
+                except Exception:
+                    pass
+            save_requests([r for r in load_requests() if r["task_id"] != req["task_id"]])
+        self.win.toast("已拒绝")
+        self.refresh_requests()
+
+    def refresh_active(self):
+        while self.act_lay.count():
+            item = self.act_lay.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+        tasks = [t for t in self.be.tasks.all_tasks() if t["status"] in ACTIVE_STATES]
+        tasks += list(self.be.incoming_views.values())
+        if not tasks:
+            lb = QLabel("暂无进行中的传输")
+            lb.setObjectName("muted")
+            self.act_lay.addWidget(lb)
+            return
+        for t in tasks[:3]:
+            files = t.get("files", [])
+            total = sum(f.get("size", 0) for f in files) or 1
+            done = sum(f.get("done_bytes", 0) for f in files)
+            row = QWidget()
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(0, 0, 0, 0)
+            rl.setSpacing(8)
+            names = "、".join(f.get("name", "") for f in files[:2])
+            lb = QLabel(f"{names} · {t.get('target_name', '')}")
+            lb.setFixedWidth(220)
+            rl.addWidget(lb)
+            bar = QProgressBar()
+            bar.setFixedHeight(8)
+            bar.setTextVisible(False)
+            bar.setRange(0, 100)
+            bar.setValue(int(done * 100 / total))
+            rl.addWidget(bar, 1)
+            pct = QLabel(f"{int(done * 100 / total)}%")
+            pct.setObjectName("muted")
+            pct.setFixedWidth(38)
+            rl.addWidget(pct)
+            cb = button("取消", "ghost", fixed_width=56)
+            cb.clicked.connect(lambda _, tid=t.get("task_id", ""): self.be.engine.request_cancel(tid))
+            rl.addWidget(cb)
+            self.act_lay.addWidget(row)
+        if len(tasks) > 3:
+            more = QLabel(f"另有 {len(tasks) - 3} 项进行中，见全部记录")
+            more.setObjectName("muted")
+            self.act_lay.addWidget(more)
+
+    # ------------------------------------------------------------------
+    # 二维码
+    # ------------------------------------------------------------------
+    def _bind_ip(self) -> str:
+        ip = self.be.cfg.get("qr_bind_ip", "") or core.get_default_ip() or ""
+        return ip
+
+    def _url(self) -> str:
+        ip = self._bind_ip()
+        port = self.be.http_port or core.HTTP_BASE_PORT
+        return f"http://{ip}:{port}/m/#c={self.be.mobile.pair_code}"
+
+    def _refresh_qr(self):
+        enabled = bool(self.be.cfg.get("mobile_web_enabled", True))
+        if not enabled:
+            self.qr_stack.setCurrentIndex(1)
+            return
+        if not self.be.http_port:
+            self.err_label.setText(f"接入服务不可用：{self.be.http_error or '端口未监听'}\n"
+                                   f"检查防火墙/端口占用后重试。")
+            self.qr_stack.setCurrentIndex(2)
+            return
+        if not self._bind_ip():
+            self.err_label.setText("未找到可用局域网地址（网线/Wi-Fi 未连接？）\n连接网络后重试。")
+            self.qr_stack.setCurrentIndex(2)
+            return
+        st = self.be.mobile.pair_status()
+        if not st["active"]:
+            # 过期/兑换后自动轮换，无需手动刷新
+            info = self.be.mobile.new_pair_code()
+            self._expires = info["expires"]
+        else:
+            self._expires = st["expires"]
+        self.qr_stack.setCurrentIndex(0)
+        url = self._url()
+        if url != self._qr_url:
+            self._qr_url = url
+            pm = qr_pixmap(url, 200)
+            if pm.isNull():
+                self.qr_label.setText("二维码生成失败\n请手动输入下方地址")
+            else:
+                self.qr_label.setPixmap(pm)
+            self.url_label.setText(url.split("#")[0])
+        self._tick_ttl()
+
+    def _tick_ttl(self):
+        left = int(self._expires - time.time())
+        if left > 0:
+            self.ttl_label.setText(f"有效期 {left // 60}:{left % 60:02d} · 单次兑换 · 自动轮换")
+        else:
+            self.ttl_label.setText("接入码轮换中…")
+
+    def _new_code(self):
+        info = self.be.mobile.new_pair_code()
+        self._expires = info["expires"]
+        self._qr_url = ""
+        self._refresh_qr()
+        self.win.toast("接入码已刷新，旧码立即失效")
+
+    def _copy_url(self):
+        QGuiApplication.clipboard().setText(self._url().split("#")[0])
+        self.win.toast("地址已复制（不含接入码）")
+
+    def _enable_mobile(self):
+        self.be.cfg["mobile_web_enabled"] = True
+        save_config(self.be.cfg)
+        self._refresh_qr()
+        self.win.toast("手机接入已开启")
+
+    def _retry_http(self):
+        ok, msg = self.be.retry_http()
+        if ok:
+            self._load_addresses()
+        else:
+            self.win.toast(f"重试失败：{msg}")
+        self._refresh_qr()
+
+    def _load_addresses(self):
+        if self._addr_loading:
+            return
+        self._addr_loading = True
+
+        def work():
+            try:
+                rows = network_tools.query_interfaces(
+                    bool(self.be.cfg.get("include_virtual_interfaces", False)))
+                ips = [(r["IP"], r.get("Alias", "")) for r in rows]
+            except Exception:
+                ips = []
+            self.win.bridge.post(lambda: self._fill_addresses(ips))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _fill_addresses(self, ips: list):
+        self._addr_loading = False
+        cur = self._bind_ip()
+        self.addr_combo.blockSignals(True)
+        self.addr_combo.clear()
+        seen = set()
+        for ip, alias in ips:
+            if ip in seen:
+                continue
+            seen.add(ip)
+            self.addr_combo.addItem(f"{ip}　{alias}", ip)
+        if cur and cur not in seen:
+            self.addr_combo.addItem(cur, cur)
+        idx = self.addr_combo.findData(cur)
+        self.addr_combo.setCurrentIndex(max(0, idx))
+        self.addr_combo.blockSignals(False)
+        self._qr_url = ""
+        self._refresh_qr()
+
+    def _addr_changed(self, _idx: int):
+        ip = self.addr_combo.currentData()
+        if ip:
+            self.be.cfg["qr_bind_ip"] = ip
+            save_config(self.be.cfg)
+            self._qr_url = ""
+            self._refresh_qr()
+
+    # ------------------------------------------------------------------
+    def _tick(self):
+        self._tick_ttl()
+        st = self.be.mobile.pair_status()
+        if self.qr_stack.currentIndex() == 0 and not st["active"]:
+            self._refresh_qr()          # 过期自动轮换（仅码变化时重绘）
+        self.refresh_active()
+
+    def refresh(self):
+        self.refresh_devices()
+        self.refresh_requests()
+        self.refresh_active()
+        self._refresh_qr()
+
+    # 主窗口拖放转发兼容
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        self.add_dropped([u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile()])

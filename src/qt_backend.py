@@ -114,6 +114,25 @@ class Backend:
             out.append(d)
         return out
 
+    # ------------------------------------------------------------------
+    # V4.9：接入服务重试（首页二维码区「重试」）
+    # ------------------------------------------------------------------
+    def retry_http(self) -> tuple:
+        if self.http_server and self.http_port:
+            return True, ""
+        try:
+            self.http_server, self.http_port = start_http_server(self)
+            self.http_error = ""
+        except OSError as e:
+            self.http_error = str(e)
+            return False, str(e)
+        self.discovery.http_port = self.http_port
+        if not getattr(self.discovery, "_threads", None):
+            self.discovery.start()
+        else:
+            self.discovery._announce_now.set()
+        return True, ""
+
     def resolve_route(self, target: str) -> dict | None:
         if target == self.cfg["device_id"]:
             return {"kind": "native-local", "online": True, "name": self.host_name}
@@ -375,6 +394,7 @@ class Backend:
                 if ev.get("action") == "new":
                     statuses.append(f"手机 {ev.get('name', '')} 已扫码接入（{ev.get('ip', '')}）")
                     self.last_mobile_sid = ev["sid"]
+                    self.last_mobile_name = ev.get("name", "")
                     refresh.add("mobile_new")
                 elif ev.get("action") == "resume":
                     statuses.append(f"设备 {ev.get('name', '')} 已恢复原身份接入")
