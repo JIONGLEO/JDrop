@@ -2,11 +2,13 @@
 build/work/
 build/work_launcher/
 build/work_setup/
+build/mac/deps/
 dist/
 *.spec.bak
 
 # 验收测试临时安装目录
 tests/install_test/
+tests/apply_test/
 
 # Python 缓存
 __pycache__/

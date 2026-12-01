@@ -332,24 +332,24 @@ def main():
     check("P1 新版 platform 解析", peer["platform"] == "macos")
 
     # ---------- U1 版本比较 / 检测 ----------
-    check("U1 版本比较", update_checker.is_newer("v4.8.4", "V4.8.3")
-          and not update_checker.is_newer("v4.8.3", "V4.8.3")
-          and not update_checker.is_newer("v4.8.2", "V4.8.3")
+    check("U1 版本比较", update_checker.is_newer("v4.8.5", "V4.8.4")
+          and not update_checker.is_newer("v4.8.4", "V4.8.4")
+          and not update_checker.is_newer("v4.8.3", "V4.8.4")
           and update_checker.is_newer("v4.9.0"))
     evq = queue.Queue()
     uctx = type("C", (), {})()
     uctx.event_queue = evq
     checker = update_checker.UpdateChecker(uctx)
-    fixture = {"tag_name": "v4.8.4", "body": "测试更新说明",
+    fixture = {"tag_name": "v4.8.5", "body": "测试更新说明",
                "assets": [{"name": "JDrop.exe", "browser_download_url": "http://127.0.0.1/x/JDrop.exe"},
                           {"name": "SHA256SUMS.txt", "browser_download_url": "http://127.0.0.1/x/SHA256SUMS.txt"}],
-               "html_url": "https://github.com/JIONGLEO/JDrop/releases/tag/v4.8.4"}
+               "html_url": "https://github.com/JIONGLEO/JDrop/releases/tag/v4.8.5"}
     orig_get = update_checker._get_json
     update_checker._get_json = lambda url: fixture
     checker.check_async(manual=True)
     time.sleep(0.5)
     ev = evq.get_nowait()
-    check("U1 检测事件", ev["type"] == "update_available" and ev["version"] == "v4.8.4")
+    check("U1 检测事件", ev["type"] == "update_available" and ev["version"] == "v4.8.5")
     update_checker._get_json = orig_get
 
     # ---------- U2 下载 + 校验（本地资产服务器） ----------

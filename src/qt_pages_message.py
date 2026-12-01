@@ -285,6 +285,11 @@ class MessagePage(QWidget):
         t.setObjectName("h2")
         head.addWidget(t)
         head.addStretch(1)
+        # V4.8.4：手机互传入口进通信栏，扫码弹窗随手可开
+        self.mobile_btn = icon_button("qr", "手机互传")
+        self.mobile_btn.setToolTip("手机互传：扫码接入，零安装")
+        self.mobile_btn.clicked.connect(self.win.open_mobile_dialog)
+        head.addWidget(self.mobile_btn)
         self.multi_btn = button("多选", "ghost", fixed_width=56)
         self.multi_btn.clicked.connect(self.toggle_multi)
         head.addWidget(self.multi_btn)
@@ -380,6 +385,7 @@ class MessagePage(QWidget):
         self.composer.set_theme(theme)
         p = palette(theme)
         set_tool_icon(self.more_btn, "more", p["TEXT_2"], 18)
+        set_tool_icon(self.mobile_btn, "qr", p["TEXT_2"], 18)
         self.title_avatar._theme = theme
         self.refresh_list()
         self.refresh_chat()

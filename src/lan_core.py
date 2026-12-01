@@ -70,7 +70,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.8.3"
+APP_VERSION = "V4.8.4"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
@@ -202,6 +202,13 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.8.4", "2026-12-01", [
+        "安装体验重做：Windows 分发改为单一安装器 JDrop_V4.8.4_Setup.exe（Inno Setup 标准向导），双击 → 选目录 → 安装 → 自动启动，一步到位；自动检测并关闭运行中的旧版后覆盖安装，聊天记录与接收文件完整保留；附带标准卸载项。不再单独分发便携 exe。",
+        "手机互传快捷化：消息页左上角新增「手机互传」按钮，扫码弹窗随手可开；手机扫码接入后自动切到消息页并选中该手机会话，无需再去列表里找；托盘通知点击直达窗口。",
+        "双平台交付：本版同步发行 Windows x64 安装器与 macOS Apple Silicon 原生 .app（内含 Python 3.13 运行时与 PySide6，双击即用），协议与功能完全一致，两端互传互通。",
+        "应用内更新延续 V4.8.3 链路：启动静默检查 GitHub Releases，弹窗确认 → 下载 → SHA256 校验 → 启动器覆盖重启；自本版起 Windows 安装版可完整走通软件内升级。",
+        "命名延续：JDrop · 局域网传输助手。",
+    ]),
     ("V4.8.3", "2026-12-01", [
         "命名统一：产品名自本版起为 JDrop，副标题「局域网传输助手」；窗口标题 / 安装包 / 版本资源 / 关于页全部同步，不再使用「原局域网传输助手」。",
         "新增：手机扫码互传（PWA）——桌面端「手机互传」弹出二维码，手机相机扫码即开网页，零安装；支持添加到主屏幕像轻应用一样使用（iOS / Android 通用）。上传分块流式落盘、断线续传、下载支持 Range；页面全部本机托管，零 CDN 零统计零云端。",

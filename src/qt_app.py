@@ -188,6 +188,13 @@ class MainWindow(QMainWindow):
             self.settings_page.refresh_web_devices()
             if self._mobile_dlg is not None:
                 self._mobile_dlg.refresh_sessions()
+        if "mobile_new" in keys:
+            # V4.8.4：手机接入 → 自动切到消息页并选中该会话，无需手动找
+            sid = getattr(self.be, "last_mobile_sid", "")
+            if sid:
+                self.switch("message")
+                self.msg_page.select("web:" + sid)
+                self.show_front()
         if "diagnostic" in keys:
             self.settings_page.update_diagnostic()
         if "hardware" in keys:
@@ -292,6 +299,7 @@ class MainWindow(QMainWindow):
         menu.addAction("退出", self.quit_app)
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self._tray_activated)
+        self.tray.messageClicked.connect(self.show_front)   # V4.8.4：点通知直达窗口
         self.tray.show()
 
     def _tray_activated(self, reason):

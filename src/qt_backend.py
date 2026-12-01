@@ -269,6 +269,9 @@ class Backend:
                     self.messages._persist()
                 if ev.get("action") == "new":
                     statuses.append(f"手机 {ev.get('name', '')} 已扫码接入（{ev.get('ip', '')}）")
+                    # V4.8.4：记录新接入会话，UI 自动跳转选中
+                    self.last_mobile_sid = ev["sid"]
+                    refresh.add("mobile_new")
                 else:
                     statuses.append(f"网页设备 {ev.get('name', '')} 已断开")
                 refresh.update(("messages", "members", "webdevices"))
