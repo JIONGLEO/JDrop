@@ -1,0 +1,19 @@
+PASS chat view reuse; scroll 0.716 -> 0.716
+PASS scroll restored
+shot 34_主窗口_会话A_浅_V471.png 1296 839
+local path: C:\Users\abgji\AppData\Local\Temp\ld469_qj3yzauv\recv\示例文件.txt
+PASS open-file path resolve
+buttons on card: 2
+shot 35_对话卡_打开按钮_V471.png 1296 839
+Traceback (most recent call last):
+  File "E:\JDrop_V4.7.2\tests\check_ui_v469b.py", line 119, in step
+    app.set_theme("dark"); root.update(); time.sleep(0.4)
+    ~~~~~~~~~~~~~^^^^^^^^
+  File "E:\JDrop_V4.7.2\src\lan_drop.py", line 3761, in set_theme
+    self._rebuild_ui()
+    ~~~~~~~~~~~~~~~~^^
+  File "E:\JDrop_V4.7.2\src\lan_drop.py", line 3811, in _rebuild_ui
+    getattr(self, focus_name).focus_set()
+    ~~~~~~~^^^^^^^^^^^^^^^^^^
+AttributeError: 'App' object has no attribute 'msg_entry'
+DONE

@@ -1,0 +1,3 @@
+about size 301 272
+log size 620 560 chars 5734
+PASS: V4.7 about + changelog, rename present, no tk errors

@@ -1,0 +1,3 @@
+CAPTURE: Windows DPI 96; layout 1280×800 and 1000×650
+PASS: real HTTP loopback upload, live receive card, file contents, history and chat completion
+PASS: live hardware and disk, Chinese choices, selection, auto-start configuration; color emoji, path update, profile controls, unread toast and sound; refresh keeps selection/search/draft/scroll; 3 pages, default transfer, IP merge, note save/clear, avatars and navigation, chat and batch drafts, 100 attachments

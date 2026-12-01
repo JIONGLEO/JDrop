@@ -1,0 +1,570 @@
+# -*- coding: utf-8 -*-
+"""qt_pages_settings —— V4.8.0 设置页（飞书式）。
+
+左：分组导航（个人资料 / 接收与传输 / 局域网设备 / 本机信息 / 网络诊断 / 消息与通知 /
+    外观与常规 / 关于软件）；
+右：内容区，每页由若干「卡片分组」组成（标题 + 若干 SettingRow）。
+署名：小囧同学
+"""
+from __future__ import annotations
+
+import socket
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QSize, QTimer, Signal, QPoint, QRectF
+from PySide6.QtGui import QIcon, QFont, QPixmap, QPainter, QColor, QBrush, QPen
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QLineEdit,
+                               QStackedWidget, QScrollArea, QSizePolicy, QButtonGroup, QSpinBox,
+                               QDoubleSpinBox, QComboBox, QCheckBox, QRadioButton, QFileDialog,
+                               QGridLayout, QToolButton, QTextEdit, QDialog, QDialogButtonBox)
+
+import qt_icons
+import qt_theme
+from qt_theme import palette
+from qt_widgets import (Avatar, button, icon_button, set_tool_icon, Switch, EmptyState, hline,
+                        SettingRow, clear_layout, elide, avatar_pixmap, app_logo_pixmap,
+                        scroll_area)
+from qt_models import member_view, MemberModel
+from qt_backend import (save_config, clamp_display_name, POLICY_OPEN, POLICY_ASK,
+                        POLICY_CONDITIONAL, POLICY_LABELS, POLICY_MODES, load_json, save_json_atomic,
+                        RECV_RECORDS_PATH, SENT_RECORDS_PATH, APP_NAME, APP_VERSION)
+import avatar_library
+import lan_core as core
+
+
+GROUPS = ["个人资料", "接收与传输", "局域网设备", "本机信息",
+          "网络诊断与修复", "消息与通知", "外观与常规", "关于软件"]
+GROUP_ICONS = ["user", "download", "wifi", "pc", "shield", "bell", "brush", "info"]
+
+
+def card(title: str = "", desc: str = "", parent=None):
+    """返回 (QFrame, 内容 QVBoxLayout)。"""
+    c = QFrame(parent)
+    c.setObjectName("card")
+    cl = QVBoxLayout(c)
+    cl.setContentsMargins(20, 16, 20, 16)
+    cl.setSpacing(4)
+    if title:
+        t = QLabel(title)
+        t.setStyleSheet("font-weight: 600; font-size: 14px;")
+        cl.addWidget(t)
+    if desc:
+        d = QLabel(desc)
+        d.setObjectName("muted")
+        d.setWordWrap(True)
+        cl.addWidget(d)
+    return c, cl
+
+
+class SettingsPage(QWidget):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.be = win.be
+        self._theme = "light"
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        # 左侧分组
+        rail = QFrame()
+        rail.setObjectName("sidebar")
+        rail.setFixedWidth(220)
+        rl = QVBoxLayout(rail)
+        rl.setContentsMargins(12, 14, 12, 12)
+        rl.setSpacing(4)
+        t = QLabel("设置")
+        t.setObjectName("h2")
+        rl.addWidget(t)
+        rl.addSpacing(8)
+        self.group_btns: list = []
+        for i, (g, ic) in enumerate(zip(GROUPS, GROUP_ICONS)):
+            b = QToolButton()
+            b.setObjectName("nav")
+            b.setText(g)
+            b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedHeight(36)
+            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            b.clicked.connect(lambda _, idx=i: self.switch(idx))
+            rl.addWidget(b)
+            self.group_btns.append(b)
+        rl.addStretch(1)
+        lay.addWidget(rail)
+        # 右侧
+        self.stack = QStackedWidget()
+        lay.addWidget(self.stack, 1)
+        self._build_profile()
+        self._build_transfer()
+        self._build_devices()
+        self._build_hardware()
+        self._build_diagnostic()
+        self._build_notify()
+        self._build_appearance()
+        self._build_about()
+        self.switch(0)
+        self.set_theme(self._theme)
+
+    # ------------------------------------------------------------------
+    def _page(self) -> QVBoxLayout:
+        host = QWidget()
+        host.setObjectName("pagebg")
+        l = QVBoxLayout(host)
+        l.setContentsMargins(28, 20, 28, 20)
+        l.setSpacing(14)
+        l.setSizeConstraint(QVBoxLayout.SetMinimumSize)
+        sa = scroll_area(host)
+        self.stack.addWidget(sa)
+        return l
+
+    def set_theme(self, theme: str):
+        self._theme = theme
+        p = palette(theme)
+        for b, ic in zip(self.group_btns, GROUP_ICONS):
+            color = p["PRIMARY"] if b.isChecked() else p["TEXT_2"]
+            set_tool_icon(b, ic, color, 18)
+            b.setIconSize(QSize(18, 18))
+        self.member_view._theme_name = theme
+        self.member_view.viewport().update()
+        self._update_picker()
+
+    def switch(self, idx: int):
+        self.stack.setCurrentIndex(idx)
+        p = palette(self._theme)
+        for i, b in enumerate(self.group_btns):
+            b.setChecked(i == idx)
+            set_tool_icon(b, GROUP_ICONS[i], p["PRIMARY"] if i == idx else p["TEXT_2"], 18)
+        if idx == 2:
+            self.refresh_devices()
+        if idx == 3:
+            self.be.request_hardware()
+            self.update_hardware()
+        if idx == 4:
+            self.diag_text.setPlainText(self.be.diagnostic_text)
+            self.update_diagnostic()
+
+    # ==================================================================
+    # 个人资料
+    # ==================================================================
+    def _build_profile(self):
+        l = self._page()
+        c, cl = card("个人资料", "显示在同事的会话列表与消息气泡旁")
+        l.addWidget(c)
+        r = SettingRow("昵称", "留空则使用电脑名")
+        self.nick = QLineEdit()
+        self.nick.setFixedHeight(32)
+        self.nick.setPlaceholderText(socket.gethostname())
+        self.nick.setText(self.be.cfg.get("nickname", ""))
+        r.add(self.nick)
+        cl.addWidget(r)
+        cfg = self.be.cfg
+        self._pick_aid = cfg.get("avatar_id") or avatar_library.DEFAULT_AVATAR_ID
+        if not avatar_library.is_valid_avatar(self._pick_aid):
+            self._pick_aid = avatar_library.DEFAULT_AVATAR_ID
+        self._pick_pal = cfg.get("eye_color_id") or avatar_library.DEFAULT_EYE_COLOR_ID
+        if not avatar_library.is_valid_eye_color(self._pick_pal):
+            self._pick_pal = avatar_library.DEFAULT_EYE_COLOR_ID
+        r = SettingRow("头像", "")
+        self.avatar_preview = Avatar(56)
+        r.add(self.avatar_preview)
+        cl.addWidget(r)
+        # 头像网格
+        grid = QGridLayout()
+        grid.setSpacing(6)
+        self.avatar_btns: dict = {}
+        for i, aid in enumerate(avatar_library.AVATAR_IDS):
+            b = QToolButton()
+            b.setObjectName("icon_btn")
+            b.setCheckable(True)
+            b.setFixedSize(56, 56)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip(avatar_library.AVATAR_NAMES.get(aid, aid))
+            b.clicked.connect(lambda _, a=aid: self._pick_avatar(a))
+            grid.addWidget(b, i // 8, i % 8)
+            self.avatar_btns[aid] = b
+        cl.addLayout(grid)
+        # 配色
+        r = SettingRow("配色", avatar_library.PALETTE_NAMES.get(self._pick_pal, ""))
+        self.pal_desc = r.findChildren(QLabel)[-1]
+        self.pal_btns: dict = {}
+        for pid in avatar_library.PALETTE_IDS:
+            b = QToolButton()
+            b.setObjectName("icon_btn")
+            b.setCheckable(True)
+            b.setFixedSize(32, 32)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip(avatar_library.PALETTE_NAMES.get(pid, pid))
+            b.clicked.connect(lambda _, pp=pid: self._pick_palette(pp))
+            r.add(b)
+            self.pal_btns[pid] = b
+        cl.addWidget(r)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        save = button("保存资料", "primary", fixed_width=110)
+        save.clicked.connect(self.save_profile)
+        row.addWidget(save)
+        cl.addLayout(row)
+        l.addStretch(1)
+
+    def _pick_avatar(self, aid):
+        self._pick_aid = aid
+        self._update_picker()
+
+    def _pick_palette(self, pid):
+        self._pick_pal = pid
+        self._update_picker()
+
+    def _update_picker(self):
+        if not hasattr(self, "avatar_preview"):
+            return
+        theme = self._theme
+        self.avatar_preview.set_peer({"avatar_id": self._pick_aid, "eye_color_id": self._pick_pal}, theme)
+        for aid, b in self.avatar_btns.items():
+            pm = avatar_pixmap({"avatar_id": aid, "eye_color_id": self._pick_pal}, 44, theme,
+                               b.devicePixelRatioF() if b.screen() else 1.0)
+            b.setIcon(QIcon(pm))
+            b.setIconSize(QSize(44, 44))
+            b.setChecked(aid == self._pick_aid)
+        for pid, b in self.pal_btns.items():
+            pal = avatar_library._palette(self._pick_aid, pid)
+            pm = QPixmap(20, 20)
+            pm.fill(Qt.transparent)
+            q = QPainter(pm)
+            q.setRenderHint(QPainter.Antialiasing, True)
+            q.setBrush(QBrush(QColor(pal["face"])))
+            q.setPen(QPen(QColor(palette(theme)["BORDER_STRONG"]), 1))
+            q.drawEllipse(QRectF(1, 1, 18, 18))
+            q.end()
+            b.setIcon(QIcon(pm))
+            b.setIconSize(QSize(20, 20))
+            b.setChecked(pid == self._pick_pal)
+        self.pal_desc.setText(avatar_library.PALETTE_NAMES.get(self._pick_pal, ""))
+
+    def save_profile(self):
+        cfg = self.be.cfg
+        nick = self.nick.text().strip()
+        cfg["nickname"] = clamp_display_name(nick) if nick else ""
+        cfg["avatar_id"] = self._pick_aid
+        cfg["eye_color_id"] = self._pick_pal
+        cfg["profile_revision"] = int(cfg.get("profile_revision", 0) or 0) + 1
+        save_config(cfg)
+        self.be.host_name = cfg["nickname"] or socket.gethostname()
+        self.be.discovery.set_profile({
+            "avatar_id": cfg["avatar_id"], "eye_color_id": cfg["eye_color_id"],
+            "profile_revision": cfg["profile_revision"]})
+        self.win.toast("资料已保存")
+        self.win.msg_page.refresh_list()
+
+    # ==================================================================
+    # 接收与传输
+    # ==================================================================
+    def _build_transfer(self):
+        l = self._page()
+        c, cl = card("接收", "同事向你发送文件时的策略")
+        l.addWidget(c)
+        r = SettingRow("接收策略", "")
+        self.policy_group = QButtonGroup(self)
+        cur = self.be.cfg.get("receive_mode", POLICY_OPEN)
+        for mode in POLICY_MODES:
+            rb = QRadioButton(POLICY_LABELS[mode])
+            rb.setChecked(mode == cur)
+            self.policy_group.addButton(rb)
+            rb.setProperty("mode", mode)
+            r.add(rb)
+        cl.addWidget(r)
+        r = SettingRow("接收目录", "文件默认保存位置")
+        self.share_edit = QLineEdit(self.be.cfg.get("share_dir", ""))
+        self.share_edit.setFixedHeight(32)
+        self.share_edit.setMinimumWidth(320)
+        r.add(self.share_edit)
+        browse = button("浏览", "default", fixed_width=64)
+        browse.clicked.connect(self.pick_share_dir)
+        r.add(browse)
+        cl.addWidget(r)
+        r = SettingRow("单文件上限", "超过此大小的文件将被拒绝接收")
+        self.max_spin = QDoubleSpinBox()
+        self.max_spin.setRange(0.1, 100.0)
+        self.max_spin.setSuffix(" GB")
+        self.max_spin.setValue(float(self.be.cfg.get("single_file_max_gb", 4)))
+        self.max_spin.setFixedHeight(32)
+        r.add(self.max_spin)
+        cl.addWidget(r)
+        r = SettingRow("按类别归档", "自动按 图片 / 文档 / 视频 等子目录存放")
+        self.archive_sw = Switch(bool(self.be.cfg.get("archive_by_category", True)))
+        r.add(self.archive_sw)
+        cl.addWidget(r)
+        r = SettingRow("临时网页分享", "允许局域网内通过浏览器链接下载（30 分钟有效）")
+        self.web_sw = Switch(bool(self.be.cfg.get("web_share_enabled", True)))
+        r.add(self.web_sw)
+        cl.addWidget(r)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        save = button("保存设置", "primary", fixed_width=110)
+        save.clicked.connect(self.save_transfer)
+        row.addWidget(save)
+        cl.addLayout(row)
+        l.addStretch(1)
+
+    def pick_share_dir(self):
+        d = QFileDialog.getExistingDirectory(self, "选择接收目录", self.share_edit.text())
+        if d:
+            self.share_edit.setText(d)
+
+    def save_transfer(self):
+        cfg = self.be.cfg
+        btn = self.policy_group.checkedButton()
+        if btn:
+            cfg["receive_mode"] = btn.property("mode")
+        cfg["share_dir"] = self.share_edit.text().strip() or cfg["share_dir"]
+        cfg["single_file_max_gb"] = self.max_spin.value()
+        cfg["archive_by_category"] = self.archive_sw.isChecked()
+        cfg["web_share_enabled"] = self.web_sw.isChecked()
+        save_config(cfg)
+        self.be.discovery.update_policy(cfg["receive_mode"])
+        Path(cfg["share_dir"]).mkdir(parents=True, exist_ok=True)
+        self.win.toast("设置已保存")
+
+    # ==================================================================
+    # 局域网设备
+    # ==================================================================
+    def _build_devices(self):
+        l = self._page()
+        c, cl = card("已发现的设备", "同一局域网内运行 JDrop 的电脑")
+        l.addWidget(c)
+        self.member_view = member_view(self)
+        self.member_view.setFixedHeight(260)
+        cl.addWidget(self.member_view)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        rb = button("刷新", "default", icon="refresh", fixed_width=84)
+        rb.clicked.connect(lambda: (self.be.discovery.refresh_now(),
+                                    QTimer.singleShot(1500, self.refresh_devices)))
+        row.addWidget(rb)
+        cl.addLayout(row)
+        c2, cl2 = card("手动连接", "对方未出现在列表时，按 IP 直接连接")
+        l.addWidget(c2)
+        r = SettingRow("地址", "")
+        self.manual_ip = QLineEdit()
+        self.manual_ip.setPlaceholderText("192.168.x.x")
+        self.manual_ip.setFixedHeight(32)
+        self.manual_ip.setMinimumWidth(200)
+        r.add(self.manual_ip)
+        self.manual_port = QSpinBox()
+        self.manual_port.setRange(1, 65535)
+        self.manual_port.setValue(8765)
+        self.manual_port.setFixedHeight(32)
+        r.add(self.manual_port)
+        cb = button("连接", "primary", fixed_width=72)
+        cb.clicked.connect(self.manual_connect)
+        r.add(cb)
+        cl2.addWidget(r)
+        r = SettingRow("纳入虚拟网卡", "虚拟机 / VPN 网段通常不需要")
+        self.virtual_sw = Switch(bool(self.be.cfg.get("include_virtual_interfaces", False)))
+        self.virtual_sw.toggled.connect(self._toggle_virtual)
+        r.add(self.virtual_sw)
+        cl2.addWidget(r)
+        l.addStretch(1)
+
+    def _toggle_virtual(self, on: bool):
+        self.be.cfg["include_virtual_interfaces"] = on
+        save_config(self.be.cfg)
+        self.be.discovery.include_virtual = on
+        self.be.discovery.refresh_now()
+        QTimer.singleShot(1500, self.refresh_devices)
+
+    def refresh_devices(self):
+        peers = self.be.discovery.snapshot()
+        rows = [dict(peer_id=p["id"], name=self.be.peer_display(p), peer=p, ip=p["ip"], port=p["port"],
+                     manual=p["id"].startswith("manual:")) for p in peers]
+        self.member_view.model().set_rows(rows)
+
+    def manual_connect(self):
+        ip = self.manual_ip.text().strip()
+        if not ip:
+            return
+        self.be.probe_manual_async(ip, self.manual_port.value())
+
+    # ==================================================================
+    # 本机信息
+    # ==================================================================
+    def _build_hardware(self):
+        l = self._page()
+        c, cl = card("本机信息")
+        l.addWidget(c)
+        self.hw_text = QTextEdit()
+        self.hw_text.setReadOnly(True)
+        self.hw_text.setMinimumHeight(320)
+        self.hw_text.setPlainText("正在读取本机信息…")
+        cl.addWidget(self.hw_text)
+        l.addStretch(1)
+
+    def update_hardware(self):
+        data = self.be.hardware
+        if not data:
+            return
+        info, disk, address = data
+        info = info or {}
+        rows = [("设备名", self.be.host_name), ("本机 IP", address),
+                ("接收目录剩余空间", disk), ("服务端口", str(self.be.http_port or "未启动"))]
+        keymap = [("os_name", "操作系统"), ("os_version", "系统版本"), ("arch", "系统架构"),
+                  ("cpu_model", "处理器"), ("memory_total", "内存"), ("uptime_seconds", "已运行")]
+        for key, label in keymap:
+            v = info.get(key)
+            if v in (None, ""):
+                continue
+            if key == "memory_total":
+                try:
+                    v = f"{int(v) / 1024 ** 3:.1f} GB"
+                except (TypeError, ValueError):
+                    pass
+            elif key == "uptime_seconds":
+                try:
+                    sec = int(v)
+                    d, rem = divmod(sec, 86400)
+                    h, rem = divmod(rem, 3600)
+                    m = rem // 60
+                    v = (f"{d} 天 " if d else "") + (f"{h} 小时 " if h or d else "") + f"{m} 分钟"
+                except (TypeError, ValueError):
+                    pass
+            rows.append((label, str(v)))
+        for k, v in info.items():
+            if k not in dict(keymap) and k != "hostname" and v not in (None, ""):
+                rows.append((k, str(v)))
+        width = max(len(a) for a, _ in rows) * 2
+        self.hw_text.setPlainText("\n".join(f"{a.ljust(width, '\u3000')} {b}" for a, b in rows))
+
+    # ==================================================================
+    # 网络诊断
+    # ==================================================================
+    def _build_diagnostic(self):
+        l = self._page()
+        c, cl = card("网络诊断与修复", "检测网卡、UDP 广播、TCP 监听、防火墙规则；诊断不修改系统设置")
+        l.addWidget(c)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.detect_btn = button("开始检测", "primary", fixed_width=100)
+        self.detect_btn.clicked.connect(lambda: (self.be.diagnose(False), self.update_diagnostic()))
+        self.repair_btn = button("一键修复", "default", fixed_width=100)
+        self.repair_btn.clicked.connect(lambda: (self.be.diagnose(True), self.update_diagnostic()))
+        row.addWidget(self.detect_btn)
+        row.addWidget(self.repair_btn)
+        cl.addLayout(row)
+        self.diag_text = QTextEdit()
+        self.diag_text.setReadOnly(True)
+        self.diag_text.setMinimumHeight(340)
+        self.diag_text.setPlainText(self.be.diagnostic_text)
+        cl.addWidget(self.diag_text)
+        l.addStretch(1)
+
+    def update_diagnostic(self):
+        self.diag_text.setPlainText(self.be.diagnostic_text)
+        running = self.be.diagnostic_running
+        self.detect_btn.setEnabled(not running)
+        self.repair_btn.setEnabled(not running)
+
+    # ==================================================================
+    # 消息与通知
+    # ==================================================================
+    def _build_notify(self):
+        l = self._page()
+        c, cl = card("消息与通知")
+        l.addWidget(c)
+        r = SettingRow("提示音", "收到消息 / 文件时播放")
+        self.sound_sw = Switch(bool(self.be.cfg.get("message_sound", True)))
+        self.sound_sw.toggled.connect(lambda _: self._save_notify())
+        r.add(self.sound_sw)
+        cl.addWidget(r)
+        r = SettingRow("勿扰模式", "不弹系统通知、不响铃，未读仍会计数")
+        self.mute_sw = Switch(bool(self.be.cfg.get("message_mute", False)))
+        self.mute_sw.toggled.connect(lambda _: self._save_notify())
+        r.add(self.mute_sw)
+        cl.addWidget(r)
+        r = SettingRow("关闭窗口时最小化到托盘", "关闭按钮不退出程序，双击托盘图标恢复")
+        self.tray_sw = Switch(bool(self.be.cfg.get("tray_on_close", True)))
+        self.tray_sw.toggled.connect(lambda _: self._save_notify())
+        r.add(self.tray_sw)
+        cl.addWidget(r)
+        l.addStretch(1)
+
+    def _save_notify(self):
+        cfg = self.be.cfg
+        cfg["message_sound"] = self.sound_sw.isChecked()
+        cfg["message_mute"] = self.mute_sw.isChecked()
+        cfg["tray_on_close"] = self.tray_sw.isChecked()
+        save_config(cfg)
+
+    # ==================================================================
+    # 外观与常规
+    # ==================================================================
+    def _build_appearance(self):
+        l = self._page()
+        c, cl = card("外观")
+        l.addWidget(c)
+        r = SettingRow("主题", "")
+        self.theme_combo = QComboBox()
+        self.theme_combo.setFixedHeight(32)
+        for val, lab in [("light", "浅色"), ("dark", "深色"), ("system", "跟随系统")]:
+            self.theme_combo.addItem(lab, val)
+        idx = self.theme_combo.findData(self.be.cfg.get("theme_mode", "light"))
+        if idx >= 0:
+            self.theme_combo.setCurrentIndex(idx)
+        self.theme_combo.currentIndexChanged.connect(self._apply_theme)
+        r.add(self.theme_combo)
+        cl.addWidget(r)
+        r = SettingRow("高 DPI", "由 Qt 自动按系统缩放比例渲染，无需额外设置")
+        lab = QLabel("已启用")
+        lab.setObjectName("pill_ok")
+        r.add(lab)
+        cl.addWidget(r)
+        l.addStretch(1)
+
+    def _apply_theme(self):
+        mode = self.theme_combo.currentData()
+        self.be.cfg["theme_mode"] = mode
+        save_config(self.be.cfg)
+        self.win.apply_theme(mode)
+
+    # ==================================================================
+    # 关于
+    # ==================================================================
+    def _build_about(self):
+        l = self._page()
+        c, cl = card()
+        l.addWidget(c)
+        logo = QLabel()
+        logo.setAlignment(Qt.AlignCenter)
+        self._logo_lbl = logo
+        cl.addWidget(logo)
+        nm = QLabel(APP_NAME)
+        nm.setObjectName("h2")
+        nm.setAlignment(Qt.AlignCenter)
+        cl.addWidget(nm)
+        ver = QLabel(f"版本 {APP_VERSION} · PySide6 界面")
+        ver.setObjectName("muted")
+        ver.setAlignment(Qt.AlignCenter)
+        cl.addWidget(ver)
+        cr = QLabel("© 2026 小囧同学 · 局域网文件与消息传输")
+        cr.setObjectName("tiny")
+        cr.setAlignment(Qt.AlignCenter)
+        cl.addWidget(cr)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        bl = button("更新日志", "default", icon="history", fixed_width=110)
+        bl.clicked.connect(self.win.open_changelog)
+        bc = button("复制版本信息", "ghost", fixed_width=120)
+        bc.clicked.connect(self._copy_version)
+        row.addWidget(bl)
+        row.addWidget(bc)
+        row.addStretch(1)
+        cl.addLayout(row)
+        l.addStretch(1)
+        self._render_about_logo()
+
+    def _copy_version(self):
+        from PySide6.QtGui import QGuiApplication
+        QGuiApplication.clipboard().setText(f"{APP_NAME} {APP_VERSION} (PySide6) · © 2026 小囧同学")
+        self.win.toast("版本信息已复制")
+
+    def _render_about_logo(self):
+        pm = app_logo_pixmap(72, self.devicePixelRatioF())
+        self._logo_lbl.setPixmap(pm)

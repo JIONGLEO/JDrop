@@ -1,0 +1,451 @@
+# -*- coding: utf-8 -*-
+"""qt_backend —— V4.8.0 后端编排 + 线程安全事件适配层。
+
+架构约束（规范）：
+- Backend 为纯 Python（无 Qt 依赖），在主线程创建，内部服务各自跑后台线程；
+- 所有后台线程只向 event_queue 投递事件，**绝不**直接操作 UI；
+- EventBridge 为 QObject，在主线程用 QTimer 以 120ms 节拍泵队列，经 Signal 投递给 UI；
+  Signal 跨线程自动排队（Qt::QueuedConnection），UI 更新永远发生在主线程。
+署名：小囧同学
+"""
+from __future__ import annotations
+
+import queue
+import socket
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QTimer, Signal
+
+import lan_core as core
+from lan_core import (load_config, save_config, human_size, now_str, sha256_file,
+                      scan_folder, DiscoveryService, QuotaManager, TaskManager,
+                      SenderEngine, MessageManager, start_http_server, http_post_json,
+                      create_grant, load_requests, save_requests, load_json,
+                      save_json_atomic, play_alert, clamp_display_name,
+                      POLICY_OPEN, POLICY_ASK, POLICY_CONDITIONAL, POLICY_LABELS, POLICY_MODES,
+                      MSG_MAX_CHARS, MSG_MAX_BYTES, MSG_RECALL_WINDOW, PEER_TIMEOUT,
+                      APP_NAME, APP_VERSION, RECV_RECORDS_PATH, SENT_RECORDS_PATH,
+                      app_dir, resource_path, get_local_ips)
+
+import network_tools
+import user_data
+import system_info
+try:
+    import system_notify
+except Exception:
+    system_notify = None
+try:
+    import single_instance
+except Exception:
+    single_instance = None
+
+
+class Backend:
+    """提供与旧 ctx 相同的表面，驱动 lan_core 全部服务。纯 Python，无 Qt。"""
+
+    def __init__(self):
+        self.cfg = load_config()
+        self.host_name = self.cfg.get("nickname") or socket.gethostname()
+        self.event_queue: queue.Queue = queue.Queue()
+        self.tasks = TaskManager(self.event_queue)
+        self.quota = QuotaManager(self.cfg)
+        self.engine = SenderEngine(self, self.tasks)
+        self.messages = MessageManager(self)
+        self.http_error = ""
+        try:
+            self.http_server, self.http_port = start_http_server(self)
+        except OSError as e:
+            self.http_server, self.http_port = None, 0
+            self.http_error = str(e)
+        self.discovery = DiscoveryService(
+            self.cfg["device_id"], self.host_name, self.http_port,
+            self.cfg.get("receive_mode", POLICY_OPEN))
+        self.discovery.include_virtual = bool(self.cfg.get("include_virtual_interfaces", False))
+        self.discovery.set_profile({
+            "avatar_id": self.cfg.get("avatar_id", ""),
+            "eye_color_id": self.cfg.get("eye_color_id", ""),
+            "profile_revision": int(self.cfg.get("profile_revision", 0) or 0),
+        })
+        if self.http_port:
+            self.discovery.start()
+        self.incoming_views: dict = {}
+        self.diagnostic_running = False
+        self.diagnostic_text = "尚未检测"
+        self.hardware = None
+        self.hardware_pending = False
+        self._attachment_retry: dict = {}
+
+    # ------------------------------------------------------------------
+    # 发送（后台线程准备 → 事件回主线程提交）
+    # ------------------------------------------------------------------
+    def build_and_start_async(self, files, targets, message="", conversation=None):
+        threading.Thread(target=self.build_and_start,
+                         args=(files, targets, message, conversation), daemon=True).start()
+
+    def build_and_start(self, files, targets, message="", conversation=None):
+        prepared, dirs = [], []
+        for fp in files:
+            p = Path(fp)
+            try:
+                if p.is_dir():
+                    manifest = scan_folder(p)
+                    base = p.name
+                    dirs.extend(f"{base}/{d}" for d in manifest["dirs"])
+                    for ff in manifest["files"]:
+                        prepared.append({"file_id": str(uuid.uuid4()),
+                                         "name": Path(ff["rel"]).name, "path": str(p / ff["rel"]),
+                                         "rel": f"{base}/{ff['rel']}", "size": ff["size"],
+                                         "sha256": ff["sha256"], "done_bytes": 0, "status": "排队"})
+                else:
+                    size = p.stat().st_size
+                    prepared.append({"file_id": str(uuid.uuid4()), "name": p.name,
+                                     "path": str(p), "rel": p.name, "size": size,
+                                     "sha256": sha256_file(p), "done_bytes": 0, "status": "排队"})
+            except Exception as e:
+                self.event_queue.put({"type": "send_prepared", "error": str(e)})
+                return
+        self.event_queue.put({"type": "send_prepared", "files": files, "prepared": prepared,
+                              "dirs": dirs, "targets": targets or {}, "message": message,
+                              "conversation": conversation})
+
+    def submit_prepared(self, ev):
+        if "error" in ev:
+            return f"读取文件失败：{ev['error']}"
+        submitted = set()
+        for pid, selected in ev["targets"].items():
+            peer = self.discovery.resolve_target(pid)
+            if peer is None:
+                continue
+            task = self.tasks.create_task("send", pid, self.peer_display(selected),
+                                          peer["ip"], peer["port"],
+                                          [dict(f) for f in ev["prepared"]], ev["message"])
+            task["dirs"] = ev["dirs"]
+            self.engine.start_task(task)
+            self.add_file_msg(pid, "out", ev["prepared"], task["task_id"], "sending")
+            submitted.add(pid)
+        conv = ev["conversation"]
+        if submitted and len(submitted) < len(ev["targets"]):
+            self._attachment_retry[conv] = (tuple(ev["files"]), set(ev["targets"]) - submitted)
+        elif submitted:
+            self._attachment_retry.pop(conv, None)
+        return f"已提交 {len(submitted)}/{len(ev['targets'])} 位成员"
+
+    def peer_display(self, p: dict) -> str:
+        notes = self.cfg.get("notes", {})
+        return notes.get(p.get("ip")) or notes.get(p.get("id")) or p.get("name", "同事")
+
+    # ------------------------------------------------------------------
+    # 会话内文件消息（本地记录，不上协议）
+    # ------------------------------------------------------------------
+    def add_file_msg(self, pid, direction, files, task_id, status):
+        entry = {
+            "message_id": str(uuid.uuid4()), "kind": "file", "direction": direction,
+            "from_id": self.cfg["device_id"] if direction == "out" else pid,
+            "to_id": pid if direction == "out" else self.cfg["device_id"],
+            "text": "", "ts": time.time(), "status": status, "task_id": task_id,
+            "files": [{"name": f.get("name", ""), "size": f.get("size", 0),
+                       "path": f.get("path", "")} for f in files],
+            "done": 0, "total": sum(f.get("size", 0) for f in files),
+            "recalled": False,
+        }
+        with self.messages.lock:
+            conv = self.messages._conv(pid)
+            conv["messages"].append(entry)
+            self.messages._persist()
+        return entry
+
+    def update_file_msg(self, task_id, status=None, done=None, path=None, name=None):
+        changed = False
+        with self.messages.lock:
+            for conv in self.messages.store["conversations"].values():
+                for m in conv.get("messages", []):
+                    if m.get("kind") != "file":
+                        continue
+                    hit = (task_id and m.get("task_id") == task_id)
+                    if not hit and name and m.get("direction") == "in" and \
+                            m.get("status") in ("receiving", "sending") and \
+                            any(f.get("name") == name for f in m.get("files", [])):
+                        hit = True
+                    if not hit:
+                        continue
+                    if status is not None:
+                        m["status"] = status
+                    if done is not None:
+                        m["done"] = done
+                    if path:
+                        for f in m.get("files", []):
+                            if not name or f.get("name") == name:
+                                f["path"] = path
+                    changed = True
+            if changed:
+                self.messages._persist()
+        return changed
+
+    # ------------------------------------------------------------------
+    # 事件泵（主线程调用；返回 refresh 集合 / 通知 / 状态文案）
+    # ------------------------------------------------------------------
+    def process_events(self):
+        refresh, notes, statuses = set(), [], []
+        for _ in range(400):
+            try:
+                ev = self.event_queue.get_nowait()
+            except queue.Empty:
+                break
+            t = ev["type"]
+            if t == "incoming_start":
+                self.incoming_views[ev["key"]] = {
+                    "task_id": "recv:" + ev["task_id"], "target_id": ev["peer_id"],
+                    "target_name": ev["peer"], "direction": "receive", "status": "传输中",
+                    "files": [{"file_id": "recv:" + ev["file_id"], "name": ev["name"],
+                               "size": ev["size"], "done_bytes": ev["offset"], "status": "传输中"}]}
+                self.add_file_msg(ev["peer_id"], "in",
+                                  [{"name": ev["name"], "size": ev["size"], "path": ""}],
+                                  "recv:" + ev["task_id"], "receiving")
+                refresh.update(("transfer", "messages"))
+            elif t == "incoming_progress":
+                v = self.incoming_views.get(ev["key"])
+                if v:
+                    f = v["files"][0]
+                    f.update(done_bytes=ev["done_bytes"], speed=ev["speed"])
+                    self.update_file_msg(v["task_id"], done=ev["done_bytes"])
+                refresh.update(("transfer", "messages"))
+            elif t == "incoming_end":
+                v = self.incoming_views.pop(ev["key"], None)
+                if v:
+                    self.update_file_msg(v["task_id"], status="done")
+                refresh.update(("transfer", "messages"))
+            elif t == "received":
+                if self.cfg.get("message_sound", True):
+                    play_alert()
+                path = ""
+                for rec in load_json(RECV_RECORDS_PATH, {}).values():
+                    if rec.get("name") == ev["name"] and rec.get("path"):
+                        path = rec["path"]
+                self.update_file_msg(None, status="done", path=path, name=ev["name"])
+                conv = ("file:" + path) if path and Path(path).exists() else ("dir:" + self.cfg["share_dir"])
+                notes.append((f"收到 {ev['from']} 的文件",
+                              f"{ev['name']}（{human_size(ev['size'])}）已保存，点击打开",
+                              "recv", conv))
+                refresh.update(("receive", "messages"))
+            elif t == "request_in":
+                if not self.cfg.get("message_mute", False):
+                    play_alert()
+                refresh.add("receive")
+            elif t == "message_in":
+                if not self.cfg.get("message_mute", False):
+                    if self.cfg.get("message_sound", True):
+                        play_alert()
+                    notes.append((f"{ev.get('peer_name') or '同事'} 发来消息",
+                                  ev.get("text", "收到新消息").replace("\n", " ")[:100],
+                                  "msg:" + ev["peer_id"], ev["peer_id"]))
+                refresh.add("messages")
+            elif t in ("message_status", "message_recalled"):
+                refresh.add("messages")
+            elif t in ("progress", "task_update"):
+                task = self.tasks.get(ev.get("task_id", ""))
+                if task and task.get("direction") == "send":
+                    done = sum(f.get("done_bytes", 0) for f in task.get("files", []))
+                    self.update_file_msg(task["task_id"], status=task.get("status"), done=done)
+                    refresh.add("messages")
+                refresh.add("transfer")
+            elif t == "send_prepared":
+                msg = self.submit_prepared(ev)
+                if msg:
+                    statuses.append(msg)
+                refresh.update(("transfer", "messages"))
+            elif t == "network_report":
+                self.diagnostic_running = False
+                self.diagnostic_text = ev["text"]
+                refresh.add("diagnostic")
+            elif t == "hardware":
+                self.hardware_pending = False
+                self.hardware = ev["data"]
+                refresh.add("hardware")
+            elif t == "recalled":
+                notes.append(("文件被撤回", f"{ev['from']} 撤回了 {ev['name']}，文件已移入回收站",
+                              "recall", None))
+            elif t == "recall_failed":
+                statuses.append(f"撤回失败：{ev.get('name', '')} 文件已不在原位置")
+            elif t == "manual_probe":
+                if ev["error"]:
+                    statuses.append(f"无法连接 {ev['ip']}:{ev['port']} · {ev['error']}")
+                else:
+                    self.discovery.add_manual(ev["ip"], ev["port"])
+                    statuses.append(f"地址已添加，端口可达 · {ev['ip']}:{ev['port']}")
+                    refresh.add("members")
+            elif t == "firewall_result":
+                statuses.append(ev["text"])
+        return refresh, notes, statuses
+
+    # ------------------------------------------------------------------
+    # 诊断 / 硬件信息 / 手动连接（均后台线程）
+    # ------------------------------------------------------------------
+    def diagnose(self, repair=False):
+        if self.diagnostic_running:
+            return
+        self.diagnostic_running = True
+        self.diagnostic_text = "正在后台检测…"
+        self.event_queue.put({"type": "network_report", "text": self.diagnostic_text})
+        threading.Thread(target=self._diag_worker, args=(repair,), daemon=True).start()
+
+    def _diag_worker(self, repair):
+        from tempfile import TemporaryDirectory
+        service = self.discovery
+        generation = service.broadcast_generation
+        lines = [f"{APP_NAME} {APP_VERSION} · {now_str()}", f"程序位置：{app_dir()}"]
+        try:
+            if repair and self.http_port:
+                service.restart()
+                lines.append("修复：已重启本程序发现线程")
+            generation = service.broadcast_generation
+            service.refresh_now()
+            deadline = time.monotonic() + 8
+            while self.http_port and generation == service.broadcast_generation and time.monotonic() < deadline:
+                time.sleep(.1)
+        except (OSError, RuntimeError) as e:
+            lines.append(f"修复失败：{e}")
+        lines.append(f"网卡：{len(service.interfaces)} 个 · {service.interface_error or '枚举完成'}")
+        for card in service.interfaces:
+            lines.append(f"  {card['IP']}/{card['Prefix']} → {card['Broadcast']} · "
+                         f"{card.get('Profile') or '配置未知'} · 网关 {card.get('Gateway') or '无'}")
+        lines.append(f"UDP 监听 {core.DISCOVERY_PORT}：{service.listen_error or ('正常' if service.listen_ready else '未启动')}")
+        sent = service.broadcast_generation > generation
+        lines.append(f"UDP 广播：{service.broadcast_error or ('已发送' if sent else '未确认')} · 已接收 {service.announcements_received} 次")
+        lines.append(f"TCP 服务：{self.http_error or (f'监听 0.0.0.0:{self.http_port}' if self.http_port else '未启动')}")
+        peers = [p for p in service.snapshot_groups() if not p["id"].startswith("manual:")]
+        if peers:
+            peer = peers[0]
+            try:
+                with socket.create_connection((peer["ip"], peer["port"]), timeout=2):
+                    pass
+                lines.append(f"到 {peer['ip']}:{peer['port']} 的 TCP：可达。请对端验证本机入站。")
+            except OSError as e:
+                lines.append(f"到 {peer['ip']}:{peer['port']} 的 TCP：不可达（{e}）")
+        else:
+            lines.append("跨设备 TCP：未检测，暂未发现在线设备。")
+        try:
+            with TemporaryDirectory(prefix=".probe-", dir=user_data.data_dir()) as probe:
+                path = Path(probe) / "test"
+                path.write_bytes(b"ok")
+                assert path.read_bytes() == b"ok"
+            lines.append("数据目录读写：正常")
+        except (OSError, AssertionError):
+            lines.append("数据目录读写：失败")
+        try:
+            firewall = network_tools.firewall_summary(sys.executable)
+            profiles = ", ".join(f"{i['Name']}={i['Enabled']}" for i in firewall.get("Profiles", []))
+            rules = firewall.get("Rules", [])
+            lines.append(f"防火墙配置：{profiles or '未知'}")
+            lines.append(f"当前应用的入站规则：{len(rules)} 条")
+        except Exception:
+            lines.append("防火墙规则：未能读取，请由网络管理员核对。")
+        lines.append("诊断未修改系统规则。公用网络的入站权限请由管理员核对。")
+        self.event_queue.put({"type": "network_report", "text": "\n".join(lines)})
+
+    def request_hardware(self):
+        if self.hardware_pending:
+            return
+        self.hardware_pending = True
+        threading.Thread(target=self._read_hw, args=(self.cfg["share_dir"],), daemon=True).start()
+
+    def _read_hw(self, directory):
+        import shutil
+        try:
+            info = system_info.computer_info() if system_info else {}
+        except Exception:
+            info = {}
+        try:
+            disk = human_size(shutil.disk_usage(directory).free)
+        except OSError:
+            disk = "无法读取"
+        try:
+            address = ", ".join(get_local_ips()) or "未发现可用 IPv4"
+        except OSError:
+            address = "无法读取"
+        self.event_queue.put({"type": "hardware", "directory": directory,
+                              "data": (info, disk, address)})
+
+    def probe_manual_async(self, ip, port):
+        def probe():
+            try:
+                with socket.create_connection((ip, port), timeout=2.0):
+                    err = ""
+            except OSError as e:
+                err = str(e)
+            self.event_queue.put({"type": "manual_probe", "ip": ip, "port": port, "error": err})
+        threading.Thread(target=probe, daemon=True).start()
+
+    def firewall_fix_async(self):
+        def run():
+            try:
+                text = network_tools.ensure_firewall_rule(sys.executable)
+            except Exception as e:
+                text = f"防火墙规则添加失败：{e}"
+            self.event_queue.put({"type": "firewall_result", "text": text})
+        threading.Thread(target=run, daemon=True).start()
+
+    def shutdown(self):
+        try:
+            self.discovery.stop()
+        except Exception:
+            pass
+        try:
+            if self.http_server:
+                self.http_server.shutdown()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# 线程安全事件桥：主线程 QTimer 泵队列 → Signal → UI Slot
+# ---------------------------------------------------------------------------
+class EventBridge(QObject):
+    """后台线程 → 主线程的唯一通道。后台线程只允许调用 post(fn) / be.event_queue.put()。"""
+    refresh = Signal(set)                   # {'messages','transfer','receive','members','diagnostic','hardware'}
+    notify = Signal(str, str, str, object)   # title, body, tag, conv
+    status = Signal(str)                     # toast 文案
+    call = Signal(object)                    # 任意可调用 → 主线程执行
+
+    def __init__(self, be: Backend, parent=None):
+        super().__init__(parent)
+        self.be = be
+        self._timer = QTimer(self)
+        self._timer.setInterval(120)
+        self._timer.timeout.connect(self.pump)
+        self._last_members = None
+        # Signal 默认 AutoConnection：跨线程 emit 自动走 Queued，fn 在主线程执行
+        self.call.connect(self._run_main)
+
+    @staticmethod
+    def _run_main(fn):
+        try:
+            fn()
+        except Exception:
+            pass
+
+    def start(self):
+        self._timer.start()
+
+    def stop(self):
+        self._timer.stop()
+
+    def pump(self):
+        refresh, notes, statuses = self.be.process_events()
+        members = tuple(sorted(p["id"] for p in self.be.discovery.snapshot()))
+        if members != self._last_members:
+            self._last_members = members
+            refresh.add("members")
+        for title, body, tag, conv in notes:
+            self.notify.emit(title, body, tag, conv)
+        for s in statuses:
+            self.status.emit(s)
+        if refresh:
+            self.refresh.emit(refresh)
+
+    def post(self, fn):
+        """任意线程调用：把可调用投递到主线程执行。"""
+        self.call.emit(fn)

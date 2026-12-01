@@ -1,0 +1,2 @@
+PASS: directed broadcast math, endpoint/identity separation, migration and invalid-input protection
+PASS: real local UDP receives a remote-style announce, real TCP listener accepts loopback

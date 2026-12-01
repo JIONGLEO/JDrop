@@ -1,0 +1,559 @@
+# -*- coding: utf-8 -*-
+"""qt_widgets —— V4.8.0 现代化自定义组件库。
+
+全部组件遵循统一令牌（qt_theme），自绘关键视觉（头像 / 开关 / 分段控件 / 徽标 / 提示），
+不直接暴露任何默认 Qt 控件外观。
+署名：小囧同学
+"""
+from __future__ import annotations
+
+import time
+from typing import Optional
+
+from PySide6.QtCore import (Qt, QSize, QRectF, QPointF, Signal, QTimer, QPropertyAnimation,
+                            QEasingCurve, Property, QRect)
+from PySide6.QtGui import (QPainter, QPixmap, QColor, QPen, QBrush, QPainterPath, QFont,
+                           QFontMetrics, QIcon, QCursor, QImage)
+from PySide6.QtWidgets import (QWidget, QLabel, QPushButton, QToolButton, QLineEdit, QFrame,
+                               QVBoxLayout, QHBoxLayout, QSizePolicy, QGraphicsOpacityEffect,
+                               QLayout, QScrollArea, QStyleOption, QStyle)
+
+import qt_icons
+import avatar_library
+import app_icon
+from qt_theme import palette
+
+
+# ---------------------------------------------------------------------------
+# 头像（自绘圆形裁切 + 在线状态点）
+# ---------------------------------------------------------------------------
+_AVATAR_CACHE: dict = {}
+
+
+def _pil_to_pixmap(img) -> QPixmap:
+    """PIL RGBA → QPixmap（零拷贝行转换，避免逐像素 setPixel）。"""
+    if img.mode != "RGBA":
+        img = img.convert("RGBA")
+    w, h = img.size
+    data = img.tobytes()
+    qimg = QImage(data, w, h, w * 4, QImage.Format_RGBA8888)
+    return QPixmap.fromImage(qimg.copy())
+
+
+def avatar_pixmap(peer: dict, size: int, theme: str, dpr: float = 1.0) -> QPixmap:
+    """按 (avatar_id, palette, size, theme, dpr) 缓存。圆形裁切。"""
+    aid = peer.get("avatar_id") or avatar_library.DEFAULT_AVATAR_ID
+    if not avatar_library.is_valid_avatar(aid):
+        aid = avatar_library.DEFAULT_AVATAR_ID
+    pal = peer.get("eye_color_id") or avatar_library.DEFAULT_EYE_COLOR_ID
+    if not avatar_library.is_valid_eye_color(pal):
+        pal = avatar_library.DEFAULT_EYE_COLOR_ID
+    key = (aid, pal, int(size), theme, round(dpr, 2))
+    pm = _AVATAR_CACHE.get(key)
+    if pm is not None:
+        return pm
+    px = int(size * dpr)
+    img = avatar_library.render(aid, px, pal)
+    pm = _pil_to_pixmap(img)
+    # 圆形遮罩
+    mask = QPixmap(pm.size())
+    mask.fill(Qt.transparent)
+    q = QPainter(mask)
+    q.setRenderHint(QPainter.Antialiasing, True)
+    q.setBrush(QBrush(QColor("#FFFFFF")))
+    q.setPen(Qt.NoPen)
+    q.drawEllipse(QRectF(0, 0, pm.width(), pm.height()))
+    q.end()
+    out = QPixmap(pm.size())
+    out.fill(Qt.transparent)
+    q = QPainter(out)
+    q.setRenderHint(QPainter.Antialiasing, True)
+    q.setClipPath(_ellipse_path(QRectF(0, 0, pm.width(), pm.height())))
+    q.drawPixmap(0, 0, pm)
+    q.end()
+    out.setDevicePixelRatio(dpr)
+    _AVATAR_CACHE[key] = out
+    return out
+
+
+def _ellipse_path(rect: QRectF) -> QPainterPath:
+    p = QPainterPath()
+    p.addEllipse(rect)
+    return p
+
+
+def app_logo_pixmap(size: int, dpr: float = 1.0) -> QPixmap:
+    img = app_icon.render(int(size * dpr))
+    pm = _pil_to_pixmap(img)
+    pm.setDevicePixelRatio(dpr)
+    return pm
+
+
+def clear_avatar_cache():
+    _AVATAR_CACHE.clear()
+
+
+class Avatar(QWidget):
+    """圆形头像 + 右下在线状态点。全自绘，无 QLabel 背景残留。"""
+
+    def __init__(self, size: int = 36, show_status: bool = False, parent=None):
+        super().__init__(parent)
+        self._size = size
+        self._show_status = show_status
+        self._online = False
+        self._peer: dict = {}
+        self._theme = "light"
+        self._pm: QPixmap | None = None
+        pad = 4 if show_status else 0
+        self.setFixedSize(size + pad, size + pad)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+
+    def set_peer(self, peer: dict, theme: str, online: bool | None = None):
+        self._peer = peer or {}
+        self._theme = theme
+        if online is not None:
+            self._online = online
+        dpr = self.devicePixelRatioF() if self.screen() else 1.0
+        self._pm = avatar_pixmap(self._peer, self._size, self._theme, dpr)
+        self.update()
+
+    def paintEvent(self, e):
+        if self._pm is None:
+            return
+        q = QPainter(self)
+        q.setRenderHint(QPainter.Antialiasing, True)
+        q.drawPixmap(0, 0, self._pm)
+        if self._show_status:
+            p = palette(self._theme)
+            dpr = self.devicePixelRatioF() if self.screen() else 1.0
+            r = 5
+            cx, cy = self._size - 2, self._size - 2
+            q.setBrush(QBrush(QColor(p["CARD"])))
+            q.setPen(Qt.NoPen)
+            q.drawEllipse(QPointF(cx, cy), r + 1.5, r + 1.5)
+            q.setBrush(QBrush(QColor(p["SUCCESS"] if self._online else p["TEXT_3"])))
+            q.drawEllipse(QPointF(cx, cy), r, r)
+        q.end()
+
+
+# ---------------------------------------------------------------------------
+# 按钮
+# ---------------------------------------------------------------------------
+def button(text: str, kind: str = "default", icon: Optional[str] = None,
+           icon_color: Optional[str] = None, fixed_width: Optional[int] = None) -> QPushButton:
+    b = QPushButton(text)
+    b.setProperty("kind", kind)
+    b.setCursor(Qt.PointingHandCursor)
+    b.setFixedHeight(32)
+    if fixed_width:
+        b.setFixedWidth(fixed_width)
+    if icon:
+        b.setIcon(QIcon(qt_icons.icon_pixmap(icon, icon_color or "#646A73", 16,
+                                             b.devicePixelRatioF() if b.screen() else 1.0)))
+        b.setIconSize(QSize(16, 16))
+    return b
+
+
+def icon_button(icon: str, tip: str = "", size: int = 16) -> QToolButton:
+    b = QToolButton()
+    b.setObjectName("icon_btn")
+    b.setCursor(Qt.PointingHandCursor)
+    b.setFixedSize(32, 32)
+    b.setToolTip(tip)
+    b._icon_name = icon
+    return b
+
+
+def set_tool_icon(btn: QToolButton, icon: str, color: str, size: int = 16):
+    dpr = btn.devicePixelRatioF() if btn.screen() else 1.0
+    btn.setIcon(QIcon(qt_icons.icon_pixmap(icon, color, size, dpr)))
+    btn.setIconSize(QSize(size, size))
+
+
+# ---------------------------------------------------------------------------
+# 搜索框（内嵌放大镜图标）
+# ---------------------------------------------------------------------------
+class SearchBox(QLineEdit):
+    def __init__(self, placeholder: str = "搜索", parent=None):
+        super().__init__(parent)
+        self.setObjectName("search")
+        self.setPlaceholderText(placeholder)
+        self.setFixedHeight(32)
+        self._theme = "light"
+
+    def set_theme(self, theme: str):
+        self._theme = theme
+        self.update()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        p = palette(self._theme)
+        dpr = self.devicePixelRatioF() if self.screen() else 1.0
+        pm = qt_icons.icon_pixmap("search", p["TEXT_3"], 14, dpr)
+        q = QPainter(self)
+        q.drawPixmap(10, (self.height() - 14) // 2, pm)
+        q.end()
+
+
+# ---------------------------------------------------------------------------
+# 徽标
+# ---------------------------------------------------------------------------
+def badge_label(text: str = "", kind: str = "badge") -> QLabel:
+    lbl = QLabel(text)
+    lbl.setObjectName(kind)
+    lbl.setAlignment(Qt.AlignCenter)
+    lbl.setFixedHeight(18)
+    if kind == "badge":
+        lbl.setMinimumWidth(18)
+    return lbl
+
+
+def status_pill(text: str) -> QLabel:
+    from qt_theme import status_pill as _sp
+    lbl = QLabel(text)
+    lbl.setObjectName(_sp(text, None))
+    lbl.setAlignment(Qt.AlignCenter)
+    lbl.setFixedHeight(20)
+    return lbl
+
+
+# ---------------------------------------------------------------------------
+# 开关（替代 QCheckBox 的场景化开关）
+# ---------------------------------------------------------------------------
+class Switch(QWidget):
+    toggled = Signal(bool)
+
+    def __init__(self, checked: bool = False, parent=None):
+        super().__init__(parent)
+        self._checked = checked
+        self._theme = "light"
+        self.setFixedSize(40, 22)
+        self.setCursor(Qt.PointingHandCursor)
+        self._pos = 1.0 if checked else 0.0
+        self._anim = QPropertyAnimation(self, b"knob", self)
+        self._anim.setDuration(140)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+
+    def _get_knob(self):
+        return self._pos
+
+    def _set_knob(self, v):
+        self._pos = v
+        self.update()
+
+    knob = Property(float, _get_knob, _set_knob)
+
+    def isChecked(self) -> bool:
+        return self._checked
+
+    def setChecked(self, on: bool, emit: bool = False):
+        if on == self._checked:
+            return
+        self._checked = on
+        self._anim.stop()
+        self._anim.setStartValue(self._pos)
+        self._anim.setEndValue(1.0 if on else 0.0)
+        self._anim.start()
+        if emit:
+            self.toggled.emit(on)
+
+    def set_theme(self, theme: str):
+        self._theme = theme
+        self.update()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.setChecked(not self._checked, emit=True)
+            e.accept()
+            return
+        super().mousePressEvent(e)
+
+    def paintEvent(self, e):
+        p = palette(self._theme)
+        q = QPainter(self)
+        q.setRenderHint(QPainter.Antialiasing, True)
+        on = self._checked
+        track = QColor(p["PRIMARY"]) if on else QColor(p["BORDER_STRONG"])
+        q.setBrush(QBrush(track))
+        q.setPen(Qt.NoPen)
+        q.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1),
+                          self.height() / 2, self.height() / 2)
+        r = (self.height() - 6) / 2
+        x = 3 + r + self._pos * (self.width() - 6 - 2 * r)
+        q.setBrush(QBrush(QColor("#FFFFFF")))
+        q.drawEllipse(QPointF(x, self.height() / 2), r, r)
+        q.end()
+
+
+# ---------------------------------------------------------------------------
+# 分段控件（胶囊页签）
+# ---------------------------------------------------------------------------
+class Segmented(QFrame):
+    changed = Signal(str)
+
+    def __init__(self, items, current: str = "", parent=None):
+        super().__init__(parent)
+        self._items = list(items)
+        self._current = current or (self._items[0][0] if self._items else "")
+        self._theme = "light"
+        self.setFixedHeight(34)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(3, 3, 3, 3)
+        lay.setSpacing(2)
+        self._btns: dict = {}
+        for key, label in self._items:
+            b = QPushButton(label)
+            b.setProperty("kind", "tab")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedHeight(28)
+            b.clicked.connect(lambda _, k=key: self.set_current(k, emit=True))
+            lay.addWidget(b)
+            self._btns[key] = b
+        lay.addStretch(1)
+        self._sync()
+
+    def set_theme(self, theme: str):
+        self._theme = theme
+        self.update()
+
+    def current(self) -> str:
+        return self._current
+
+    def set_current(self, key: str, emit: bool = False):
+        self._current = key
+        self._sync()
+        if emit:
+            self.changed.emit(key)
+
+    def _sync(self):
+        for k, b in self._btns.items():
+            b.setChecked(k == self._current)
+
+    def paintEvent(self, e):
+        p = palette(self._theme)
+        q = QPainter(self)
+        q.setRenderHint(QPainter.Antialiasing, True)
+        q.setBrush(QBrush(QColor(p["SIDEBAR_ACTIVE"])))
+        q.setPen(Qt.NoPen)
+        q.drawRoundedRect(QRectF(0, 0, self.width(), self.height()), 17, 17)
+        q.end()
+
+
+# ---------------------------------------------------------------------------
+# 导航导轨按钮（图标 + 文字 + 可选徽标）
+# ---------------------------------------------------------------------------
+class NavButton(QToolButton):
+    def __init__(self, icon: str, label: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("nav")
+        self._icon = icon
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        self.setText(label)
+        self.setIconSize(QSize(22, 22))
+        self.setFixedSize(60, 56)
+        self._badge = 0
+        self._theme = "light"
+
+    def set_theme(self, theme: str):
+        self._theme = theme
+        self._recolor()
+
+    def _recolor(self):
+        p = palette(self._theme)
+        color = p["PRIMARY"] if self.isChecked() else p["TEXT_2"]
+        set_tool_icon(self, self._icon, color, 22)
+
+    def set_badge(self, n: int):
+        self._badge = int(n)
+        self.update()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self._badge > 0:
+            q = QPainter(self)
+            q.setRenderHint(QPainter.Antialiasing, True)
+            p = palette(self._theme)
+            txt = str(self._badge) if self._badge < 100 else "99+"
+            f = QFont("Microsoft YaHei UI", 8)
+            f.setWeight(QFont.DemiBold)
+            q.setFont(f)
+            fm = QFontMetrics(f)
+            w = max(16, fm.horizontalAdvance(txt) + 10)
+            x = self.width() - w - 8
+            q.setBrush(QBrush(QColor(p["BADGE"])))
+            q.setPen(Qt.NoPen)
+            q.drawRoundedRect(QRectF(x, 6, w, 16), 8, 8)
+            q.setPen(QPen(QColor("#FFFFFF")))
+            q.drawText(QRectF(x, 6, w, 16), Qt.AlignCenter, txt)
+            q.end()
+
+
+# ---------------------------------------------------------------------------
+# Toast（主窗口内浮动提示）
+# ---------------------------------------------------------------------------
+class Toast(QLabel):
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setObjectName("toast")
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.hide()
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._fade_out)
+        self._eff = QGraphicsOpacityEffect(self)
+        self.setGraphicsEffect(self._eff)
+        self._anim = QPropertyAnimation(self._eff, b"opacity", self)
+        self._anim.setDuration(160)
+        self._anim.finished.connect(self._after_fade)
+
+    def show_text(self, text: str, ms: int = 2400):
+        self.setText(text)
+        self.adjustSize()
+        host = self.parentWidget()
+        if host:
+            self.move((host.width() - self.width()) // 2, host.height() - self.height() - 28)
+        self._anim.stop()
+        self._eff.setOpacity(1.0)
+        self.show()
+        self.raise_()
+        self._timer.start(ms)
+
+    def _fade_out(self):
+        self._anim.stop()
+        self._anim.setStartValue(1.0)
+        self._anim.setEndValue(0.0)
+        self._anim.start()
+
+    def _after_fade(self):
+        if self._eff.opacity() < 0.05:
+            self.hide()
+
+    def dismiss(self):
+        self._timer.stop()
+        self._anim.stop()
+        self.hide()
+
+
+# ---------------------------------------------------------------------------
+# 空状态
+# ---------------------------------------------------------------------------
+class EmptyState(QWidget):
+    def __init__(self, icon: str, title: str, subtitle: str = "", parent=None):
+        super().__init__(parent)
+        self._icon = icon
+        self._title = title
+        self._sub = subtitle
+        self._theme = "light"
+        self.setMinimumHeight(160)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+    def set_theme(self, theme: str):
+        self._theme = theme
+        self.update()
+
+    def paintEvent(self, e):
+        p = palette(self._theme)
+        q = QPainter(self)
+        q.setRenderHint(QPainter.Antialiasing, True)
+        dpr = self.devicePixelRatioF() if self.screen() else 1.0
+        pm = qt_icons.icon_pixmap(self._icon, p["TEXT_DISABLED"], 44, dpr)
+        cx = self.width() / 2
+        q.drawPixmap(int(cx - 22), int(self.height() / 2 - 54), pm)
+        f1 = QFont("Microsoft YaHei UI", 11)
+        f1.setWeight(QFont.DemiBold)
+        q.setFont(f1)
+        q.setPen(QPen(QColor(p["TEXT_2"])))
+        q.drawText(QRectF(0, self.height() / 2 + 2, self.width(), 22), Qt.AlignCenter, self._title)
+        if self._sub:
+            f2 = QFont("Microsoft YaHei UI", 9)
+            q.setFont(f2)
+            q.setPen(QPen(QColor(p["TEXT_3"])))
+            q.drawText(QRectF(0, self.height() / 2 + 26, self.width(), 20), Qt.AlignCenter, self._sub)
+        q.end()
+
+
+# ---------------------------------------------------------------------------
+# 分隔线
+# ---------------------------------------------------------------------------
+def hline() -> QFrame:
+    f = QFrame()
+    f.setObjectName("divider")
+    f.setFixedHeight(1)
+    return f
+
+
+# ---------------------------------------------------------------------------
+# 设置行（标签 + 控件 + 说明）
+# ---------------------------------------------------------------------------
+class SettingRow(QWidget):
+    def __init__(self, title: str, desc: str = "", parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 10, 0, 10)
+        lay.setSpacing(16)
+        col = QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(2)
+        t = QLabel(title)
+        t.setStyleSheet("font-weight: 600;")
+        col.addWidget(t)
+        if desc:
+            d = QLabel(desc)
+            d.setObjectName("muted")
+            d.setWordWrap(True)
+            col.addWidget(d)
+        lay.addLayout(col, 1)
+        self.body = QHBoxLayout()
+        self.body.setSpacing(8)
+        lay.addLayout(self.body)
+
+    def add(self, w):
+        self.body.addWidget(w)
+        return w
+
+
+# ---------------------------------------------------------------------------
+# 滚动区域（透明背景）
+# ---------------------------------------------------------------------------
+def scroll_area(widget: QWidget) -> QScrollArea:
+    sa = QScrollArea()
+    sa.setWidgetResizable(True)
+    sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    sa.setFrameShape(QFrame.NoFrame)
+    widget.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
+    sa.setWidget(widget)
+    return sa
+
+
+def clear_layout(lay: QLayout):
+    while lay.count():
+        item = lay.takeAt(0)
+        w = item.widget()
+        if w is not None:
+            w.setParent(None)
+            w.deleteLater()
+        else:
+            sub = item.layout()
+            if sub is not None:
+                clear_layout(sub)
+
+
+def elide(text: str, width: int, font: Optional[QFont] = None) -> str:
+    fm = QFontMetrics(font or QFont("Microsoft YaHei UI", 9))
+    return fm.elidedText(text or "", Qt.ElideRight, max(10, width))
+
+
+def fmt_time(ts: float) -> str:
+    if not ts:
+        return ""
+    t = time.localtime(ts)
+    now = time.time()
+    if now - ts < 86400 and time.strftime("%Y-%m-%d", t) == time.strftime("%Y-%m-%d"):
+        return time.strftime("%H:%M", t)
+    if now - ts < 86400 * 7:
+        return ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][t.tm_wday]
+    return time.strftime("%m/%d", t)

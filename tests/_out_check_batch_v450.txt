@@ -1,0 +1,1 @@
+PASS: partial retry only failed recipient, stable message ID, persist failure rollback

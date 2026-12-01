@@ -1,0 +1,14 @@
+pages: ['message', 'transfer', 'settings']
+saved 70_通信页_V472.png page= message
+saved 72_任务页_V472.png page= transfer
+saved 73_设置页_V472.png page= settings
+settings groups: ['个人资料', '接收与传输', '局域网设备', '本机信息', '网络诊断与修复', '消息与通知', '外观与常规', '关于软件']
+saved settings group 个人资料
+saved settings group 接收与传输
+saved settings group 局域网设备
+saved settings group 本机信息
+saved settings group 网络诊断与修复
+saved settings group 消息与通知
+saved settings group 外观与常规
+saved settings group 关于软件
+PASS 补充页面截图

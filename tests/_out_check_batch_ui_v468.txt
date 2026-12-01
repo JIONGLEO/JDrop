@@ -1,0 +1,1 @@
+PASS: flat batch multi-select panel, selection + select-all work, no tk errors

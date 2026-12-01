@@ -1,0 +1,23 @@
+# 构建产物
+build/work/
+dist/
+*.spec.bak
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 运行时临时文件
+*.part
+*.meta
+*.log
+
+# 本地调试残留（含本机路径）
+src/rec_trace.txt
+
+# 系统文件
+Thumbs.db
+.DS_Store

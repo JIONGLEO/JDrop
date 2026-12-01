@@ -1,0 +1,10 @@
+# JDrop（原局域网传输助手）V4.8.0 运行依赖
+# Python 3.13 x64 ｜ 仅 Windows ｜ PySide6 + Qt Widgets
+PySide6==6.12.0
+pillow==13.0.0
+
+# 打包工具（非运行时依赖）
+pyinstaller==6.22.3
+
+# 显式移除（V4.8.0 规范：彻底去 Tk，不允许新旧 GUI 框架混合）
+#   tkinter / _tkinter / tkinterdnd2 / pystray —— 已从源码与打包清单剔除

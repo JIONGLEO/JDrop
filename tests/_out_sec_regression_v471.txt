@@ -1,0 +1,29 @@
+share_dir: E:\chuanshu
+OK   baseline service alive  200
+OK   resume rejects file_id '../../../evil'  400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe6\x96\x87\xe4\xbb\xb6\xe6\xa0\x87\xe8\xaf\x86\xe9\x9d\x9e\xe6\xb3\x95", "data": {}}'
+OK   resume rejects file_id 'a/../../b'  400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe6\x96\x87\xe4\xbb\xb6\xe6\xa0\x87\xe8\xaf\x86\xe9\x9d\x9e\xe6\xb3\x95", "data": {}}'
+OK   resume rejects file_id '..%2F..%2Fevil'  400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe6\x96\x87\xe4\xbb\xb6\xe6\xa0\x87\xe8\xaf\x86\xe9\x9d\x9e\xe6\xb3\x95", "data": {}}'
+OK   resume rejects file_id 'x\\y'  400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe6\x96\x87\xe4\xbb\xb6\xe6\xa0\x87\xe8\xaf\x86\xe9\x9d\x9e\xe6\xb3\x95", "data": {}}'
+OK   resume rejects file_id 'a\x00b'  400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe6\x96\x87\xe4\xbb\xb6\xe6\xa0\x87\xe8\xaf\x86\xe9\x9d\x9e\xe6\xb3\x95", "data": {}}'
+OK   resume rejects file_id 'xxxxxxxxxxxxxxxxxxxxxxxx'  400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe6\x96\x87\xe4\xbb\xb6\xe6\xa0\x87\xe8\xaf\x86\xe9\x9d\x9e\xe6\xb3\x95", "data": {}}'
+OK   resume accepts legal file_id  200
+OK   upload rejects file_id '../_v471_outside_probe/evil'  400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe6\x96\x87\xe4\xbb\xb6\xe6\xa0\x87\xe8\xaf\x86\xe9\x9d\x9e\xe6\xb3\x95", "data": {}}'
+OK   upload rejects file_id '../../_v471_outside_probe/evil'  400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe6\x96\x87\xe4\xbb\xb6\xe6\xa0\x87\xe8\xaf\x86\xe9\x9d\x9e\xe6\xb3\x95", "data": {}}'
+OK   upload rejects file_id 'a/../../b'  400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe6\x96\x87\xe4\xbb\xb6\xe6\xa0\x87\xe8\xaf\x86\xe9\x9d\x9e\xe6\xb3\x95", "data": {}}'
+OK   no .part written outside share_dir
+OK   no traversal .part in share_dir
+OK   /api/request huge body rejected fast  0.00s code=400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe7\x94\xb3\xe8\xaf\xb7\xe5\x86\x85\xe5\xae\xb9\xe4\xb8\x8d\xe6\x98\xaf\xe5\x90\x88\xe6\xb3\x95 '
+OK   /api/request/callback huge body rejected fast  0.00s code=400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe5\x9b\x9e\xe8\xb0\x83\xe5\x86\x85\xe5\xae\xb9\xe4\xb8\x8d\xe6\x98\xaf\xe5\x90\x88\xe6\xb3\x95 '
+OK   /recall huge body rejected fast  0.00s code=400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe6\x92\xa4\xe5\x9b\x9e\xe8\xaf\xb7\xe6\xb1\x82\xe4\xb8\x8d\xe6\x98\xaf\xe5\x90\x88\xe6\xb3\x95 '
+OK   /api/recall/confirm huge body rejected fast  0.00s code=400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe7\xa1\xae\xe8\xae\xa4\xe5\x86\x85\xe5\xae\xb9\xe4\xb8\x8d\xe6\x98\xaf\xe5\x90\x88\xe6\xb3\x95 '
+OK   /api/message huge body rejected fast  0.00s code=400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe6\xb6\x88\xe6\x81\xaf\xe4\xb8\x8d\xe6\x98\xaf\xe5\x90\x88\xe6\xb3\x95 JSON",'
+OK   /api/message/receipt huge body rejected fast  0.00s code=400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe5\x9b\x9e\xe6\x89\xa7\xe4\xb8\x8d\xe6\x98\xaf\xe5\x90\x88\xe6\xb3\x95 JSON",'
+OK   /api/message/recall huge body rejected fast  0.00s code=400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe6\x92\xa4\xe5\x9b\x9e\xe8\xaf\xb7\xe6\xb1\x82\xe4\xb8\x8d\xe6\x98\xaf\xe5\x90\x88\xe6\xb3\x95 '
+OK   /api/folder-manifest huge body rejected fast  0.00s code=400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe6\xb8\x85\xe5\x8d\x95\xe4\xb8\x8d\xe6\x98\xaf\xe5\x90\x88\xe6\xb3\x95 JSON",'
+OK   legal small JSON still parsed  400 b'{"ok": false, "code": "BAD_REQUEST", "msg": "\xe7\xbc\xba\xe5\xb0\x91\xe5\x8f\x91\xe9\x80\x81\xe8\xae\xbe\xe5\xa4\x87\xe6\xa0\x87\xe8\xaf\x86", "data": {}}'
+OK   over-limit JSON rejected  400 b'<body truncated by server close>'
+OK   quota rejects 30GB single file  BAD_REQUEST 单个文件超过接收上限（20 GB）
+OK   quota accepts 1KB  OK 已预留
+OK   service alive after all probes  200
+
+FAILURES: 0 []

@@ -1,0 +1,6 @@
+PASS backspace clusters
+PASS delete clusters
+PASS arrow move clusters
+PASS ctrl-backspace words
+PASS selection delete
+ALL PASS

@@ -1,0 +1,505 @@
+# -*- coding: utf-8 -*-
+"""qt_models —— V4.8.0 列表层：QAbstractListModel + QStyledItemDelegate。
+
+规范要求：消息列表 / 成员列表 / 文件任务列表优先使用 Model/View + Delegate，
+避免大量 QWidget 堆叠。本模块提供：
+- ConversationModel / ConversationDelegate：会话列表（头像 / 名称 / 预览 / 时间 / 未读 / 在线点 / 多选态）
+- MemberModel    / MemberDelegate：成员列表（设置页）
+- TaskModel      / TaskDelegate：文件任务（正在传输 / 历史 / 失败）
+- HeaderModel：胶囊页签的计数由页面层维护
+
+Delegate 全部 QPainter 自绘，按 theme 调色板取色，支持 devicePixelRatio。
+署名：小囧同学
+"""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtCore import (Qt, QAbstractListModel, QModelIndex, QSize, QRectF, QPointF,
+                            Signal, QEvent)
+from PySide6.QtGui import (QPainter, QColor, QPen, QBrush, QFont, QFontMetrics, QPixmap,
+                           QIcon, QPainterPath)
+from PySide6.QtWidgets import (QStyledItemDelegate, QStyleOptionViewItem, QListView,
+                               QAbstractItemView, QStyle, QWidget, QSizePolicy)
+
+import qt_icons
+import qt_theme
+from qt_widgets import avatar_pixmap, fmt_time, elide
+from qt_backend import human_size, RECV_RECORDS_PATH, SENT_RECORDS_PATH, load_json
+
+
+def _dpr(opt: QStyleOptionViewItem) -> float:
+    w = opt.widget
+    return w.devicePixelRatioF() if w and w.screen() else 1.0
+
+
+def _theme(opt: QStyleOptionViewItem) -> dict:
+    w = opt.widget
+    name = getattr(w, "_theme_name", "light") if w else "light"
+    return qt_theme.palette(name)
+
+
+# ---------------------------------------------------------------------------
+# 会话列表
+# ---------------------------------------------------------------------------
+class ConversationModel(QAbstractListModel):
+    """row dict: peer_id, name, preview, ts, unread, online, peer(dict), selected, multi, checked"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._rows: list = []
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._rows)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        r = self._rows[index.row()]
+        if role == Qt.UserRole:
+            return r
+        return None
+
+    def rows(self):
+        return list(self._rows)
+
+    def set_rows(self, rows: list):
+        """增量：按 peer_id 对齐，尽量用 dataChanged 而非 reset，避免滚动跳回。"""
+        old = {r["peer_id"]: i for i, r in enumerate(self._rows)}
+        new_ids = [r["peer_id"] for r in rows]
+        if list(old.keys()) == new_ids:
+            self._rows = rows
+            if rows:
+                self.dataChanged.emit(self.index(0, 0), self.index(len(rows) - 1, 0))
+            return
+        self.beginResetModel()
+        self._rows = rows
+        self.endResetModel()
+
+    def update_states(self, selected: str, multi: bool, checked: set):
+        changed = False
+        for i, r in enumerate(self._rows):
+            sel = (r["peer_id"] == selected) and not multi
+            chk = r["peer_id"] in checked
+            if r.get("selected") != sel or r.get("multi") != multi or r.get("checked") != chk:
+                r["selected"], r["multi"], r["checked"] = sel, multi, chk
+                changed = True
+        if changed and self._rows:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self._rows) - 1, 0))
+
+
+class ConversationDelegate(QStyledItemDelegate):
+    ROW_H = 64
+    PAD = 12
+    AVATAR = 40
+
+    def sizeHint(self, opt, idx):
+        return QSize(260, self.ROW_H)
+
+    def paint(self, q: QPainter, opt: QStyleOptionViewItem, idx: QModelIndex):
+        r = idx.data(Qt.UserRole)
+        if not r:
+            return
+        p = _theme(opt)
+        dpr = _dpr(opt)
+        q.save()
+        q.setRenderHint(QPainter.Antialiasing, True)
+        rect = opt.rect.adjusted(6, 3, -6, -3)
+        # 背景
+        on = r.get("checked") if r.get("multi") else r.get("selected")
+        if on:
+            q.setBrush(QBrush(QColor(p["PRIMARY_SOFT"])))
+        elif opt.state & QStyle.State_MouseOver:
+            q.setBrush(QBrush(QColor(p["SIDEBAR_ACTIVE"])))
+        else:
+            q.setBrush(Qt.NoBrush)
+        q.setPen(Qt.NoPen)
+        q.drawRoundedRect(QRectF(rect), 10, 10)
+
+        x = rect.left() + self.PAD
+        cy = rect.center().y()
+        # 多选圆圈
+        if r.get("multi"):
+            rr = 9
+            cx = x + rr
+            q.setBrush(QBrush(QColor(p["PRIMARY"] if r.get("checked") else p["CARD"])))
+            q.setPen(Qt.NoPen if r.get("checked") else QPen(QColor(p["BORDER_STRONG"]), 1.5))
+            q.drawEllipse(QPointF(cx, cy), rr, rr)
+            if r.get("checked"):
+                pm = qt_icons.icon_pixmap("check", "#FFFFFF", 12, dpr)
+                q.drawPixmap(int(cx - 6), int(cy - 6), pm)
+            x += rr * 2 + 10
+        # 头像
+        av = avatar_pixmap(r.get("peer") or {}, self.AVATAR, p["NAME"], dpr)
+        q.drawPixmap(x, int(cy - self.AVATAR / 2), av)
+        # 在线点
+        q.setBrush(QBrush(QColor(p["CARD"])))
+        q.setPen(Qt.NoPen)
+        q.drawEllipse(QPointF(x + self.AVATAR - 2, cy + self.AVATAR / 2 - 2), 6, 6)
+        q.setBrush(QBrush(QColor(p["SUCCESS"] if r.get("online") else p["TEXT_3"])))
+        q.drawEllipse(QPointF(x + self.AVATAR - 2, cy + self.AVATAR / 2 - 2), 4.5, 4.5)
+        x += self.AVATAR + 12
+        # 右列：时间 / 未读
+        right_w = 44
+        right_x = rect.right() - right_w
+        f_t = QFont("Microsoft YaHei UI", 8)
+        q.setFont(f_t)
+        q.setPen(QPen(QColor(p["TEXT_3"])))
+        ts = fmt_time(float(r.get("ts") or 0))
+        q.drawText(QRectF(right_x, rect.top() + 14, right_w - 4, 16), Qt.AlignRight | Qt.AlignVCenter, ts)
+        unread = int(r.get("unread") or 0)
+        if unread > 0:
+            txt = str(unread) if unread < 100 else "99+"
+            f_b = QFont("Microsoft YaHei UI", 8)
+            f_b.setWeight(QFont.DemiBold)
+            q.setFont(f_b)
+            fm = QFontMetrics(f_b)
+            w = max(18, fm.horizontalAdvance(txt) + 10)
+            bx = rect.right() - w
+            q.setBrush(QBrush(QColor(p["BADGE"])))
+            q.setPen(Qt.NoPen)
+            q.drawRoundedRect(QRectF(bx, cy - 2, w, 18), 9, 9)
+            q.setPen(QPen(QColor("#FFFFFF")))
+            q.drawText(QRectF(bx, cy - 2, w, 18), Qt.AlignCenter, txt)
+        # 名称 / 预览（按剩余宽度省略）
+        text_w = int(right_x - x - 8)
+        f_n = QFont("Microsoft YaHei UI", 9)
+        f_n.setWeight(QFont.DemiBold)
+        q.setFont(f_n)
+        q.setPen(QPen(QColor(p["TEXT"])))
+        q.drawText(QRectF(x, cy - 21, text_w, 20), Qt.AlignLeft | Qt.AlignVCenter,
+                   elide(r.get("name", ""), text_w, f_n))
+        f_p = QFont("Microsoft YaHei UI", 8)
+        q.setFont(f_p)
+        q.setPen(QPen(QColor(p["TEXT_3"])))
+        preview = r.get("preview", "")
+        if r.get("multi"):
+            preview = "勾选以加入群发"
+        q.drawText(QRectF(x, cy + 1, text_w, 20), Qt.AlignLeft | Qt.AlignVCenter,
+                   elide(preview, text_w, f_p))
+        q.restore()
+
+
+def conversation_view(parent=None) -> QListView:
+    v = QListView(parent)
+    v.setModel(ConversationModel(parent))
+    v.setItemDelegate(ConversationDelegate(parent))
+    v.setUniformItemSizes(True)
+    v.setMouseTracking(True)
+    v.setSelectionMode(QAbstractItemView.NoSelection)
+    v.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+    v.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    v.setFrameShape(QListView.NoFrame)
+    v.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+    v._theme_name = "light"
+    return v
+
+
+# ---------------------------------------------------------------------------
+# 成员列表（设置页）
+# ---------------------------------------------------------------------------
+class MemberModel(QAbstractListModel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._rows: list = []
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._rows)
+
+    def data(self, index, role=Qt.UserRole):
+        if not index.isValid():
+            return None
+        return self._rows[index.row()] if role == Qt.UserRole else None
+
+    def set_rows(self, rows):
+        self.beginResetModel()
+        self._rows = rows
+        self.endResetModel()
+
+
+class MemberDelegate(QStyledItemDelegate):
+    ROW_H = 56
+
+    def sizeHint(self, opt, idx):
+        return QSize(200, self.ROW_H)
+
+    def paint(self, q, opt, idx):
+        r = idx.data(Qt.UserRole)
+        if not r:
+            return
+        p = _theme(opt)
+        dpr = _dpr(opt)
+        q.save()
+        q.setRenderHint(QPainter.Antialiasing, True)
+        rect = opt.rect.adjusted(0, 3, 0, -3)
+        q.setBrush(QBrush(QColor(p["CARD"])))
+        q.setPen(QPen(QColor(p["BORDER"]), 1))
+        q.drawRoundedRect(QRectF(rect), 10, 10)
+        cy = rect.center().y()
+        av = avatar_pixmap(r.get("peer") or {}, 32, p["NAME"], dpr)
+        q.drawPixmap(rect.left() + 14, int(cy - 16), av)
+        x = rect.left() + 14 + 32 + 12
+        f_n = QFont("Microsoft YaHei UI", 9)
+        f_n.setWeight(QFont.DemiBold)
+        q.setFont(f_n)
+        q.setPen(QPen(QColor(p["TEXT"])))
+        q.drawText(QRectF(x, cy - 18, 200, 18), Qt.AlignLeft | Qt.AlignVCenter, r.get("name", ""))
+        f_s = QFont("Microsoft YaHei UI", 8)
+        q.setFont(f_s)
+        q.setPen(QPen(QColor(p["TEXT_3"])))
+        sub = f"{r.get('ip', '')}:{r.get('port', '')}" + ("  ·  手动" if r.get("manual") else "")
+        q.drawText(QRectF(x, cy + 1, 260, 16), Qt.AlignLeft | Qt.AlignVCenter, sub)
+        # 右侧状态 + 操作区由页面的按钮覆盖（通过 index 定位），此处只画状态点
+        q.restore()
+
+
+# ---------------------------------------------------------------------------
+# 文件任务列表
+# ---------------------------------------------------------------------------
+class TaskModel(QAbstractListModel):
+    """row dict 统一形态：
+    kind: 'active'|'received'|'sent'|'failed'
+    title, subtitle, status, progress(0-100), path, size_text, time_text, unread, rid, task_id, direction
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._rows: list = []
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._rows)
+
+    def data(self, index, role=Qt.UserRole):
+        if not index.isValid():
+            return None
+        return self._rows[index.row()] if role == Qt.UserRole else None
+
+    def set_rows(self, rows):
+        # 按 key 对齐增量更新
+        def key(r):
+            return r.get("task_id") or r.get("path") or r.get("title")
+        old_keys = [key(r) for r in self._rows]
+        new_keys = [key(r) for r in rows]
+        if old_keys == new_keys:
+            self._rows = rows
+            if rows:
+                self.dataChanged.emit(self.index(0, 0), self.index(len(rows) - 1, 0))
+            return
+        self.beginResetModel()
+        self._rows = rows
+        self.endResetModel()
+
+
+class TaskDelegate(QStyledItemDelegate):
+    """行内操作按钮（打开 / 目录 / 暂停 / 取消 / 重试）由 Delegate 自绘并处理点击，
+    点击通过 Signal 回传 row 与 action。"""
+    ROW_H = 72
+    action = Signal(object, str)
+
+    # 按钮区域定义：每个按钮宽 56，高 28，右侧内边距 16，间距 6
+    BTN_W, BTN_H, BTN_GAP = 58, 28, 6
+
+    def sizeHint(self, opt, idx):
+        return QSize(600, self.ROW_H)
+
+    def _buttons_for(self, r) -> list:
+        kind = r.get("kind")
+        if kind == "active":
+            btns = []
+            if r.get("direction") == "send":
+                paused = r.get("status") == "已暂停"
+                btns.append(("pause", "继续" if paused else "暂停"))
+                btns.append(("cancel", "取消"))
+            return btns
+        if kind in ("received", "sent"):
+            btns = []
+            if r.get("path") and not r.get("missing"):
+                btns.append(("open", "打开"))
+                btns.append(("dir", "目录"))
+            if r.get("path"):
+                btns.append(("copy", "复制路径"))
+            if r.get("unread") and r.get("rid"):
+                btns.append(("read", "标为已读"))
+            return btns
+        if kind == "failed":
+            return [("retry", "重试")] if r.get("direction") == "send" and r.get("status") == "失败" else []
+        return []
+
+    def _hit_button(self, r, pos, rect):
+        btns = self._buttons_for(r)
+        if not btns:
+            return None
+        x = rect.right() - 16
+        for key, _ in reversed(btns):
+            x -= self.BTN_W
+            if QRectF(x, rect.center().y() - self.BTN_H / 2, self.BTN_W, self.BTN_H).contains(pos):
+                return key
+            x -= self.BTN_GAP
+        return None
+
+    def editorEvent(self, event, model, opt, idx):
+        r = idx.data(Qt.UserRole)
+        if not r:
+            return False
+        if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            key = self._hit_button(r, event.position(), opt.rect)
+            if key:
+                self.action.emit(r, key)
+                return True
+            # 整行左键：打开（仅历史类）
+            if r.get("kind") in ("received", "sent") and r.get("path") and not r.get("missing"):
+                self.action.emit(r, "open")
+                return True
+        elif event.type() == QEvent.MouseButtonPress and event.button() == Qt.RightButton:
+            key = self._hit_button(r, event.position(), opt.rect)
+            if key is None:
+                self.action.emit(r, "menu")
+                return True
+        return False
+
+    def paint(self, q, opt, idx):
+        r = idx.data(Qt.UserRole)
+        if not r:
+            return
+        p = _theme(opt)
+        dpr = _dpr(opt)
+        q.save()
+        q.setRenderHint(QPainter.Antialiasing, True)
+        rect = opt.rect.adjusted(0, 4, 0, -4)
+        q.setBrush(QBrush(QColor(p["CARD"])))
+        q.setPen(QPen(QColor(p["BORDER"]), 1))
+        q.drawRoundedRect(QRectF(rect), 10, 10)
+        # 图标
+        ic_name = qt_icons.file_icon_name(r.get("title", "")) if r.get("kind") != "active" else (
+            "upload" if r.get("direction") == "send" else "download")
+        ic = qt_icons.icon_pixmap(ic_name, p["PRIMARY"] if r.get("kind") == "active" else p["TEXT_2"], 20, dpr)
+        ix, iy = rect.left() + 16, rect.top() + 16
+        q.drawPixmap(ix, iy, ic)
+        # 标题
+        tx = ix + 20 + 10
+        f_t = QFont("Microsoft YaHei UI", 9)
+        f_t.setWeight(QFont.DemiBold)
+        q.setFont(f_t)
+        q.setPen(QPen(QColor(p["TEXT"] if not r.get("missing") else p["TEXT_3"])))
+        title = r.get("title", "") + ("（文件已缺失）" if r.get("missing") else "")
+        q.drawText(QRectF(tx, rect.top() + 14, 420, 20), Qt.AlignLeft | Qt.AlignVCenter,
+                   elide(title, 420, f_t))
+        # 未读点
+        if r.get("unread"):
+            q.setBrush(QBrush(QColor(p["BADGE"])))
+            q.setPen(Qt.NoPen)
+            q.drawEllipse(QPointF(tx - 6, rect.top() + 24), 3, 3)
+        # 副标题
+        f_s = QFont("Microsoft YaHei UI", 8)
+        q.setFont(f_s)
+        q.setPen(QPen(QColor(p["TEXT_3"])))
+        q.drawText(QRectF(tx, rect.top() + 36, 520, 18), Qt.AlignLeft | Qt.AlignVCenter,
+                   elide(r.get("subtitle", ""), 520, f_s))
+        # 进度条（active）
+        if r.get("kind") == "active":
+            bar_rect = QRectF(tx, rect.bottom() - 18, 300, 4)
+            q.setBrush(QBrush(QColor(p["HOVER"])))
+            q.setPen(Qt.NoPen)
+            q.drawRoundedRect(bar_rect, 2, 2)
+            pct = max(0, min(100, int(r.get("progress") or 0)))
+            if pct > 0:
+                q.setBrush(QBrush(QColor(p["PRIMARY"])))
+                q.drawRoundedRect(QRectF(bar_rect.x(), bar_rect.y(), bar_rect.width() * pct / 100, 4), 2, 2)
+        # 状态 pill
+        st = r.get("status", "")
+        if st:
+            pill = qt_theme.status_pill(st, p)
+            color = {"pill_ok": p["SUCCESS"], "pill_err": p["DANGER"], "pill_warn": p["WARNING"],
+                     "pill_info": p["PRIMARY"]}.get(pill, p["TEXT_2"])
+            bg = {"pill_ok": p["SUCCESS_SOFT"], "pill_err": p["DANGER_SOFT"],
+                  "pill_warn": p["WARNING_SOFT"], "pill_info": p["PRIMARY_SOFT"]}.get(pill, p["HOVER"])
+            f_st = QFont("Microsoft YaHei UI", 8)
+            q.setFont(f_st)
+            fm = QFontMetrics(f_st)
+            w = fm.horizontalAdvance(st) + 14
+            px = rect.right() - 16 - w
+            q.setBrush(QBrush(QColor(bg)))
+            q.setPen(Qt.NoPen)
+            q.drawRoundedRect(QRectF(px, rect.top() + 14, w, 20), 4, 4)
+            q.setPen(QPen(QColor(color)))
+            q.drawText(QRectF(px, rect.top() + 14, w, 20), Qt.AlignCenter, st)
+        # 操作按钮
+        btns = self._buttons_for(r)
+        if btns:
+            x = rect.right() - 16
+            f_b = QFont("Microsoft YaHei UI", 8)
+            q.setFont(f_b)
+            for key, label in reversed(btns):
+                x -= self.BTN_W
+                br = QRectF(x, rect.center().y() - self.BTN_H / 2 + 10, self.BTN_W, self.BTN_H)
+                primary = key in ("open", "retry")
+                hover = getattr(self, "_hover_key", None) == (idx.row(), key)
+                q.setBrush(QBrush(QColor(
+                    (p["PRIMARY_HOVER"] if hover else p["PRIMARY"]) if primary else
+                    (p["HOVER"] if hover else p["CARD"]))))
+                q.setPen(Qt.NoPen if primary else QPen(QColor(p["BORDER_STRONG"]), 1))
+                q.drawRoundedRect(br, 6, 6)
+                q.setPen(QPen(QColor(p["TEXT_ON_PRIMARY"] if primary else p["TEXT"])))
+                q.drawText(br, Qt.AlignCenter, label)
+                x -= self.BTN_GAP
+        q.restore()
+
+
+def task_view(parent=None) -> QListView:
+    v = QListView(parent)
+    v.setModel(TaskModel(parent))
+    v.setItemDelegate(TaskDelegate(parent))
+    v.setUniformItemSizes(True)
+    v.setSelectionMode(QAbstractItemView.NoSelection)
+    v.setMouseTracking(True)
+    v.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+    v.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    v.setFrameShape(QListView.NoFrame)
+    v.setSpacing(2)
+    v._theme_name = "light"
+    return v
+
+
+def member_view(parent=None) -> QListView:
+    v = QListView(parent)
+    v.setModel(MemberModel(parent))
+    v.setItemDelegate(MemberDelegate(parent))
+    v.setUniformItemSizes(True)
+    v.setSelectionMode(QAbstractItemView.NoSelection)
+    v.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+    v.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    v.setFrameShape(QListView.NoFrame)
+    v._theme_name = "light"
+    return v
+
+
+# ---------------------------------------------------------------------------
+# 行数据构造辅助
+# ---------------------------------------------------------------------------
+def build_received_rows() -> list:
+    rows = []
+    for rid, r in load_json(RECV_RECORDS_PATH, {}).items():
+        path = r.get("path", "")
+        missing = (not path) or (not Path(path).exists())
+        rows.append({
+            "kind": "received", "rid": rid, "title": r.get("name", ""),
+            "subtitle": f"来自 {r.get('from', '')} · {r.get('time', '')} · {human_size(r.get('size', 0))}",
+            "status": "", "path": path, "missing": missing,
+            "unread": bool(r.get("unread")), "time": r.get("time", ""),
+        })
+    rows.sort(key=lambda x: x["time"], reverse=True)
+    return rows[:500]
+
+
+def build_sent_rows() -> list:
+    rows = []
+    for r in load_json(SENT_RECORDS_PATH, []):
+        rows.append({
+            "kind": "sent", "title": r.get("name", ""),
+            "subtitle": f"发给 {r.get('target_name', '')} · {r.get('time', '')} · {human_size(r.get('size', 0))}",
+            "status": "", "path": "", "time": r.get("time", ""),
+        })
+    rows.sort(key=lambda x: x["time"], reverse=True)
+    return rows[:500]

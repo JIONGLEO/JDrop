@@ -1,0 +1,70 @@
+# -*- coding: utf-8 -*-
+"""V4.8.0 架构合规检查：
+1. 打包入口 qt_app 加载后，sys.modules 不得含 tkinter/_tkinter/tkinterdnd2/pystray/flat_widgets/ui_components/ui_icons；
+2. 所有 qt_*.py 源码不得含任何 Tk 符号引用；
+3. lan_core 不得含 GUI import；
+4. 列表必须使用 QAbstractListModel（Model/View）；
+5. 后台线程 → UI 只能经 Signal（grep 检查无 after()/直接 UI 调用模式）。
+"""
+import os, sys, re, io
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, "src")
+sys.path.insert(0, SRC)
+
+from PySide6.QtWidgets import QApplication, QListView
+app = QApplication(sys.argv)
+
+import qt_app
+import qt_backend
+
+BANNED = ("tkinter", "_tkinter", "tkinterdnd2", "pystray", "flat_widgets", "ui_components", "ui_icons")
+leaked = [m for m in sys.modules if m.split(".")[0] in BANNED]
+assert not leaked, f"GUI leak: {leaked}"
+print("[1] runtime: zero Tk modules loaded  OK")
+
+# 源码静态扫描
+pat = re.compile(r"\b(tkinter|TkinterDnD|tkdnd|\bttk\b|pystray|Canvas\(|\.after\(|messagebox|filedialog)\b")
+bad = []
+for fn in sorted(os.listdir(SRC)):
+    if not (fn.startswith("qt_") or fn == "lan_core.py"):
+        continue
+    txt = io.open(os.path.join(SRC, fn), encoding="utf-8").read()
+    for i, line in enumerate(txt.splitlines(), 1):
+        if line.strip().startswith("#") or line.strip().startswith('"'):
+            continue
+        if pat.search(line) and "changelog" not in line.lower() and "pystray 后台线程" not in line:
+            bad.append(f"{fn}:{i}: {line.strip()[:90]}")
+assert not bad, "Tk refs:\n" + "\n".join(bad)
+print("[2] static: zero Tk references in qt_*/lan_core  OK")
+
+# lan_core 不得 import GUI
+txt = io.open(os.path.join(SRC, "lan_core.py"), encoding="utf-8").read()
+for m in re.finditer(r"^(?:import|from)\s+(\w+)", txt, re.M):
+    assert m.group(1) not in BANNED + ("PySide6",), f"lan_core imports GUI: {m.group(1)}"
+print("[3] lan_core: pure backend, no GUI imports  OK")
+
+# Model/View
+from qt_models import ConversationModel, TaskModel, MemberModel
+from qt_chat_model import ChatModel
+for cls in (ConversationModel, TaskModel, MemberModel, ChatModel):
+    assert issubclass(cls, qt_models_QAbstract := __import__("PySide6.QtCore", fromlist=["QAbstractListModel"]).QAbstractListModel)
+print("[4] lists: Conversation/Task/Member/Chat all QAbstractListModel  OK")
+
+# Backend 纯 Python 无 Qt（排除注释与文档字符串）
+import inspect, ast
+src = inspect.getsource(qt_backend.Backend)
+tree = ast.parse(src)
+qt_refs = []
+for node in ast.walk(tree):
+    if isinstance(node, ast.Name) and node.id.startswith("Q") and len(node.id) > 1 and node.id[1].isupper():
+        qt_refs.append(node.id)
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in ("Qt", "QtCore", "QtGui", "QtWidgets"):
+        qt_refs.append(f"{node.value.id}.{node.attr}")
+assert not qt_refs, f"Backend references Qt: {qt_refs}"
+print("[5] Backend: pure Python (no Qt symbols)  OK")
+
+# EventBridge 用 Signal
+assert hasattr(qt_backend.EventBridge, "refresh") and hasattr(qt_backend.EventBridge, "call")
+print("[6] EventBridge: Signal-based  OK")
+print("ARCH_OK")

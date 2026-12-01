@@ -1,0 +1,58 @@
+工作目录 C:\Users\abgji\AppData\Local\Temp\jdrop-e2e-oyvnm09p
+实例端口 Alice=59937, Bob=59938, C0=59939, C1=59940, C2=59941
+
+--- E1 双向发现 ---
+OK   E1 Alice → Bob 解析出成员
+OK   E1 Alice 名称/端口正确   Alice:59937
+OK   E1 Bob → Alice 解析出成员
+OK   E1 Bob 名称/端口正确   Bob:59938
+OK   E1 自身报文被忽略
+OK   E1 非法端口报文被丢弃
+
+--- E2 私聊消息送达 + 幂等 ---
+OK   E2 消息送达 200   200 {'ok': True, 'code': 'OK', 'msg': '已接收', 'data': {}}
+OK   E2 重复投递不产生第二条   count=1 code2=200
+OK   E2 消息内容一致
+OK   E2 超长发送者名被截断到 32   len=32
+
+--- E3 多选群发不漏发 ---
+OK   E3 4 个目标全部收到
+OK   E3 Bob 恰好一份（不重不漏）   count=1
+OK   E3 C0 恰好一份（不重不漏）   count=1
+OK   E3 C1 恰好一份（不重不漏）   count=1
+OK   E3 C2 恰好一份（不重不漏）   count=1
+
+测试文件 payload_64MiB.bin 64 MiB
+
+--- E4 大文件完整传输 ---
+OK   E4 上传返回 200   200 {'ok': True, 'code': 'OK', 'msg': '接收成功', 'data': {'name': 'payload_64MiB.bin'}}
+OK   E4 目标文件存在   C:\Users\abgji\AppData\Local\Temp\jdrop-e2e-oyvnm09p\bob\share\payload_64MiB.bin
+OK   E4 大小一致   67108864 vs 67108864
+OK   E4 SHA256 端到端一致
+     吞吐 64.0 MiB / 1.09s = 58.9 MiB/s
+OK   E4 完成后无 .part 残留
+
+--- E5 断点续传 ---
+OK   E5 中断后保留 .part   C:\Users\abgji\AppData\Local\Temp\jdrop-e2e-oyvnm09p\bob\share\. 7d956225aac94d4a9eae9ccf0c8f24d2.part
+OK   E5 已落盘约一半   4194304/8388608
+OK   E5 服务端返回已落盘偏移   code=200 offset=4194304 landed=4194304
+OK   E5 续传返回 200   200 {'ok': True, 'code': 'OK', 'msg': '接收成功', 'data': {'name': 'resume_payload.bin'}}
+OK   E5 续传后文件完整
+OK   E5 续传后无 .part 残留
+
+--- E6 失败任务可恢复 ---
+OK   E6 摘要不符被拒绝   500 {'ok': False, 'code': 'HASH_MISMATCH', 'msg': '文件摘要校验失败，临时文件已清理', 'data': {}}
+OK   E6 摘要不符后清理 .part
+OK   E6 摘要不符不产生成品文件
+OK   E6 修正后重发成功   200 {'ok': True, 'code': 'OK', 'msg': '接收成功', 'data': {'name': 'failure_payload.bin'}}
+
+--- E7 退出无残留 ---
+OK   E7 端口 59937 已释放
+OK   E7 端口 59938 已释放
+OK   E7 端口 59939 已释放
+OK   E7 端口 59940 已释放
+OK   E7 端口 59941 已释放
+OK   E7 线程数收敛   11 → 1
+OK   E7 无 .part 泄漏
+
+===== E2E 结果：37/37 通过 =====

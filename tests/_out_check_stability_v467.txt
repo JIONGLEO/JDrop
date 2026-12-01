@@ -1,0 +1,10 @@
+PASS: UDP 监听 bind 失败后自动重连并恢复收包
+PASS: discovery 线程 3 秒内可回收
+PASS: 广播循环在 payload 异常下持续存活并重试
+PASS: 消息调度循环在投递异常下持续存活
+PASS: HTTP 单请求异常回 500，服务继续响应
+PASS: _poll_events 异常后 after 链保持
+PASS: threading.excepthook 捕获后台线程异常并写 crash.log
+PASS: Tk report_callback_exception 已挂载
+
+ALL PASS: 8 items

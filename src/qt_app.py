@@ -1,0 +1,484 @@
+# -*- coding: utf-8 -*-
+"""qt_app —— V4.8.0 应用入口 + 主窗口。
+
+职责：导航导轨 / 三页堆栈 / 托盘 / 单实例 IPC / 系统通知桥接 / 拖拽 / 主题切换 / 高 DPI。
+线程规则：所有 UI 更新在主线程；后台线程只能经 EventBridge.post(fn) 或 event_queue 投递。
+署名：小囧同学
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sys
+import threading
+
+from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QSize, QRectF, QTranslator
+from PySide6.QtGui import (QIcon, QFont, QGuiApplication, QCursor, QAction,
+                           QPixmap, QColor, QPainter, QBrush, QPen)
+from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+                               QLabel, QStackedWidget, QFrame, QMenu, QSystemTrayIcon)
+
+import qt_theme
+from qt_theme import palette, build_qss
+import qt_icons
+from qt_widgets import (NavButton, Toast, button, set_tool_icon, app_logo_pixmap, avatar_pixmap)
+from qt_backend import (Backend, EventBridge, system_notify, single_instance, load_requests,
+                        user_data, network_tools, RECV_RECORDS_PATH, load_json)
+from qt_pages_message import MessagePage
+from qt_pages_transfer import TransferPage
+from qt_pages_settings import SettingsPage
+from qt_dialogs import ChangelogDialog
+import lan_core as core
+from lan_core import APP_NAME, APP_VERSION, resource_path
+
+
+class MainWindow(QMainWindow):
+    NAV = [("message", "通信", "chat"), ("transfer", "文件", "folder"), ("settings", "设置", "settings")]
+
+    def __init__(self, be: Backend, bridge: EventBridge):
+        super().__init__()
+        self.be = be
+        self.bridge = bridge
+        self.theme_mode: str = be.cfg.get("theme_mode", "light")
+        self.theme_name: str = self._resolve(self.theme_mode)
+        self.p = palette(self.theme_name)
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(QIcon(app_logo_pixmap(64, self.devicePixelRatioF())))
+        self.resize(1120, 760)
+        self.setMinimumSize(920, 600)
+        self.setAcceptDrops(True)
+        self._changelog = None
+        self.tray = None
+        self._tray_pm = {}
+        self._build_ui()
+        self._setup_tray()
+        self.apply_theme(self.theme_mode, save=False)
+        # 事件桥接
+        self.bridge.refresh.connect(self._on_refresh)
+        self.msg_page.unread_changed.connect(self._on_unread_changed)
+        self.bridge.notify.connect(self._notify)
+        self.bridge.status.connect(self.toast)
+        self.bridge.start()
+        # 低频：托盘 / 导航徽标
+        self._slow = QTimer(self)
+        self._slow.setInterval(1500)
+        self._slow.timeout.connect(self._slow_tick)
+        self._slow.start()
+        self.msg_page.refresh_list()
+        self.transfer_page.refresh()
+
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _resolve(mode: str) -> str:
+        if mode == "system":
+            return core.detect_system_theme()
+        return mode
+
+    def _build_ui(self):
+        root = QWidget()
+        root.setObjectName("root")
+        lay = QHBoxLayout(root)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        # 导轨
+        rail = QFrame()
+        rail.setObjectName("navrail")
+        rail.setFixedWidth(76)
+        rl = QVBoxLayout(rail)
+        rl.setContentsMargins(8, 16, 8, 12)
+        rl.setSpacing(6)
+        logo = QLabel()
+        logo.setAlignment(Qt.AlignCenter)
+        logo.setFixedHeight(48)
+        self._logo = logo
+        rl.addWidget(logo)
+        rl.addSpacing(12)
+        self.nav_btns: dict = {}
+        for key, label, icon in self.NAV:
+            b = NavButton(icon, label)
+            b.clicked.connect(lambda _, k=key: self.switch(k))
+            rl.addWidget(b)
+            self.nav_btns[key] = b
+        rl.addStretch(1)
+        self.avatar_me = QLabel()
+        self.avatar_me.setAlignment(Qt.AlignCenter)
+        self.avatar_me.setFixedHeight(44)
+        self.avatar_me.setCursor(Qt.PointingHandCursor)
+        self.avatar_me.setToolTip("我 · 点击打开个人资料")
+        self.avatar_me.mousePressEvent = lambda e: (self.switch("settings"), self.settings_page.switch(0)) \
+            if e.button() == Qt.LeftButton else None
+        rl.addWidget(self.avatar_me)
+        lay.addWidget(rail)
+        # 页面
+        self.stack = QStackedWidget()
+        self.msg_page = MessagePage(self)
+        self.transfer_page = TransferPage(self)
+        self.settings_page = SettingsPage(self)
+        self.stack.addWidget(self.msg_page)
+        self.stack.addWidget(self.transfer_page)
+        self.stack.addWidget(self.settings_page)
+        lay.addWidget(self.stack, 1)
+        self.setCentralWidget(root)
+        self.toast_lbl = Toast(root)
+        self.switch("message")
+
+    # ------------------------------------------------------------------
+    def switch(self, key: str):
+        idx = {"message": 0, "transfer": 1, "settings": 2}[key]
+        self.stack.setCurrentIndex(idx)
+        for k, b in self.nav_btns.items():
+            b.setChecked(k == key)
+        if key == "transfer":
+            self.transfer_page.refresh()
+        if key == "settings":
+            self.settings_page.switch(self.settings_page.stack.currentIndex())
+
+    def goto_chat(self, pid: str):
+        self.switch("message")
+        self.msg_page.select(pid)
+
+    def apply_theme(self, mode: str, save: bool = False):
+        self.theme_mode = mode
+        self.theme_name = self._resolve(mode)
+        self.p = palette(self.theme_name)
+        QApplication.instance().setStyleSheet(build_qss(self.p))
+        qt_icons.clear_cache()
+        p = self.p
+        for k, b in self.nav_btns.items():
+            b.set_theme(self.theme_name)
+            b._recolor()
+        self.msg_page.set_theme(self.theme_name)
+        self.transfer_page.set_theme(self.theme_name)
+        self.settings_page.set_theme(self.theme_name)
+        self._logo.setPixmap(app_logo_pixmap(36, self.devicePixelRatioF()))
+        self._render_me_avatar()
+        self.settings_page._render_about_logo()
+        if self._changelog:
+            self._changelog.set_theme(self.theme_name)
+        if save:
+            self.be.cfg["theme_mode"] = mode
+            from qt_backend import save_config
+            save_config(self.be.cfg)
+        self._update_tray()
+
+    def _render_me_avatar(self):
+        me = {"avatar_id": self.be.cfg.get("avatar_id", ""), "eye_color_id": self.be.cfg.get("eye_color_id", "")}
+        self.avatar_me.setPixmap(avatar_pixmap(me, 32, self.theme_name, self.devicePixelRatioF()))
+
+    # ------------------------------------------------------------------
+    def _on_unread_changed(self, unread: int):
+        self.nav_btns["message"].set_badge(unread)
+        self._update_tray()
+
+    def _on_refresh(self, keys: set):
+        if "messages" in keys:
+            self.msg_page.refresh_list()
+            if self.isActiveWindow() and self.msg_page.selected:
+                self.msg_page.refresh_chat()
+        if keys & {"transfer", "receive"}:
+            if self.stack.currentIndex() == 1:
+                self.transfer_page.refresh()
+        if "members" in keys:
+            if self.stack.currentIndex() == 2 and self.settings_page.stack.currentIndex() == 2:
+                self.settings_page.refresh_devices()
+        if "diagnostic" in keys:
+            self.settings_page.update_diagnostic()
+        if "hardware" in keys:
+            self.settings_page.update_hardware()
+
+    def _slow_tick(self):
+        self._update_tray()
+        unread = self.be.messages.unread_total()
+        self.nav_btns["message"].set_badge(unread)
+
+    def _notify(self, title, body, tag, conv):
+        if self.be.cfg.get("message_mute", False):
+            return
+        if system_notify:
+            try:
+                system_notify.notify_async(title, body, tag=tag or "info", conv=conv,
+                                           on_fail=lambda: self.bridge.post(lambda: self.toast(title)))
+                return
+            except Exception:
+                pass
+        if self.tray:
+            self.tray.showMessage(title, body, QSystemTrayIcon.Information, 4000)
+
+    def open_external(self, conv):
+        self.show_front()
+        if not conv:
+            return
+        if conv.startswith("file:"):
+            self.open_path(conv[5:])
+        elif conv.startswith("dir:"):
+            self.open_path(conv[4:])
+        else:
+            self.goto_chat(conv)
+
+    def open_path(self, path):
+        self.transfer_page.open_path(path)
+
+    def toast(self, text: str):
+        self.toast_lbl.show_text(text)
+
+    def open_changelog(self):
+        if self._changelog is None:
+            self._changelog = ChangelogDialog(self.theme_name, self)
+        else:
+            self._changelog.set_theme(self.theme_name)
+        self._changelog.show()
+        self._changelog.raise_()
+        self._changelog.activateWindow()
+
+    # ------------------------------------------------------------------
+    # 托盘
+    # ------------------------------------------------------------------
+    def _setup_tray(self):
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray = None
+            return
+        self.tray = QSystemTrayIcon(self)
+        self._tray_pm = {"normal": app_logo_pixmap(32, self.devicePixelRatioF())}
+        for name in ("ask", "transfer", "unread"):
+            try:
+                pm = QPixmap(str(resource_path(f"tray_{name}.png")))
+                if not pm.isNull():
+                    self._tray_pm[name] = pm
+            except Exception:
+                pass
+        self.tray.setIcon(QIcon(self._tray_pm["normal"]))
+        self.tray.setToolTip(APP_NAME)
+        menu = QMenu()
+        menu.addAction("打开主界面", self.show_front)
+        menu.addAction("打开接收目录", lambda: self.open_path(self.be.cfg["share_dir"]))
+        menu.addSeparator()
+        menu.addAction("退出", self.quit_app)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self._tray_activated)
+        self.tray.show()
+
+    def _tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self.show_front()
+
+    def _update_tray(self):
+        if not self.tray:
+            return
+        unread = self.be.messages.unread_total()
+        pending = any(r.get("state") == "等待确认" for r in load_requests())
+        active = any(t["status"] in ("发送中", "传输中") for t in self.be.tasks.all_tasks())
+        if pending and "ask" in self._tray_pm:
+            key = "ask"
+        elif active and "transfer" in self._tray_pm:
+            key = "transfer"
+        elif unread and "unread" in self._tray_pm:
+            key = "unread"
+        else:
+            key = "normal"
+        self.tray.setIcon(QIcon(self._tray_pm[key]))
+        self.tray.setToolTip(f"{APP_NAME} · 未读 {unread}")
+
+    def show_front(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    # ------------------------------------------------------------------
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        files = [u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile()]
+        if files:
+            self.switch("message")
+            self.msg_page.add_dropped(files)
+
+    def closeEvent(self, e):
+        if self.be.cfg.get("tray_on_close", True) and self.tray:
+            e.ignore()
+            self.hide()
+            self.tray.showMessage(APP_NAME, "已最小化到托盘，双击图标可恢复",
+                                  QSystemTrayIcon.Information, 2500)
+        else:
+            self.quit_app()
+
+    def quit_app(self):
+        self.bridge.stop()
+        self._slow.stop()
+        self.toast_lbl.dismiss()
+        self.be.shutdown()
+        if self.tray:
+            self.tray.hide()
+        QApplication.instance().quit()
+
+
+# ---------------------------------------------------------------------------
+# 单实例 IPC（服务端线程 → bridge.post 投递主线程）
+# ---------------------------------------------------------------------------
+def start_ipc_server(win: MainWindow):
+    if not single_instance:
+        return
+
+    def serve():
+        try:
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind(("127.0.0.1", core._IPC_PORT))
+            srv.listen(4)
+            srv.settimeout(1.0)
+        except Exception as exc:  # 端口被占 / 绑定失败：记日志而非静默退出线程
+            try:
+                print(f"[ipc] server bind failed: {exc!r}", file=sys.stderr)
+            except Exception:
+                pass
+            return
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                data = conn.recv(4096).decode("utf-8", "ignore")
+                payload = json.loads(data) if data else {}
+                cmd = payload.get("cmd")
+                conv = payload.get("conv")
+                win.bridge.post(lambda c=conv, k=cmd: _ipc_handle(win, k, c))
+                conn.sendall(b"ok")
+            except Exception:
+                pass
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    threading.Thread(target=serve, daemon=True).start()
+
+
+def _ipc_wake(cmd: str, conv: str | None = None) -> bool:
+    """向已运行的同版实例发送 IPC 指令（front / open）。成功返回 True。"""
+    try:
+        return core._ipc_send({"cmd": cmd, "conv": conv})
+    except Exception:
+        return False
+
+
+def _ipc_handle(win: MainWindow, cmd, conv):
+    win.show_front()
+    if cmd == "open" and conv:
+        win.open_external(conv)
+
+
+def _install_qt_translator(app: QApplication) -> bool:
+    """加载 Qt 官方简体中文翻译：使输入框右键标准菜单（撤销/重做/剪切/复制/粘贴/全选）、
+    QFileDialog / QMessageBox 等内置文案显示中文。源码运行取 site-packages，
+    打包版取 _MEIPASS/PySide6/translations（spec 仅保留 qtbase_zh_CN.qm）。"""
+    import importlib.util
+    cands = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        cands.append(os.path.join(meipass, "PySide6", "translations"))
+        # macOS .app（PyInstaller 6 BUNDLE）：Qt 数据落在 Contents/Resources/PySide6/Qt/translations
+        cands.append(os.path.join(meipass, "PySide6", "Qt", "translations"))
+    if sys.platform == "darwin" and getattr(sys, "frozen", False):
+        # 冗余：按可执行文件反推 .app/Resources
+        exe_dir = os.path.dirname(sys.executable)
+        for up in (exe_dir, os.path.dirname(exe_dir)):
+            cands.append(os.path.join(up, "Resources", "PySide6", "Qt", "translations"))
+            cands.append(os.path.join(up, "Resources", "PySide6", "translations"))
+    try:
+        spec = importlib.util.find_spec("PySide6")
+        if spec and spec.submodule_search_locations:
+            cands.append(os.path.join(list(spec.submodule_search_locations)[0], "translations"))
+    except Exception:
+        pass
+    for d in cands:
+        p = os.path.join(d, "qtbase_zh_CN.qm")
+        if os.path.isfile(p):
+            tr = QTranslator(app)
+            if tr.load(p):
+                app.installTranslator(tr)
+                app._qt_translator = tr  # 持有引用，防止被回收
+                return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# 入口
+# ---------------------------------------------------------------------------
+def main() -> int:
+    # 高 DPI：Qt6 默认启用 PerMonitorV2；显式声明以防万一
+    os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
+    os.environ.setdefault("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough")
+    user_data.data_dir().mkdir(parents=True, exist_ok=True)
+    network_tools.init_log(user_data.data_dir())
+    core.install_exception_hooks()
+    core.enable_dpi_awareness()
+    core._set_aumid()
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
+    _install_qt_translator(app)
+    # 打包级自检：--selftest-ctxmenu=<输出文件> 把输入框标准右键菜单项写入文件后退出（供验收脚本核对中文化）
+    for a in sys.argv:
+        if a.startswith("--selftest-ctxmenu"):
+            from PySide6.QtWidgets import QTextEdit
+            holder = QTextEdit()  # 须持引用：QMenu 归属 QTextEdit，宿主被回收则菜单随之销毁
+            m = holder.createStandardContextMenu()
+            out = a.split("=", 1)[1] if "=" in a else None
+            line = "|".join(x.text() for x in m.actions() if x.text())
+            if out:
+                with open(out, "w", encoding="utf-8") as fh:
+                    fh.write(line)
+            return 0
+    app.setQuitOnLastWindowClosed(False)
+    app.setFont(QFont("Microsoft YaHei UI", 9))
+    # 单实例
+    mutex_handle = None
+    if single_instance:
+        olds = single_instance.find_old_instances()
+        if olds:
+            single_instance.close_old_instances(olds)
+        mutex_handle = single_instance.acquire_mutex()
+        if mutex_handle is None:
+            # 已有同版实例在运行：经 IPC 唤起其窗口后本进程退出
+            _ipc_wake("front")
+            return 0
+    # 数据迁移（多候选目录时弹 Qt 目录选择）
+    try:
+        core.migrate_legacy_if_needed(
+            [user_data.legacy_dir()] if hasattr(user_data, "legacy_dir") else [],
+            pick_dir=_pick_legacy_dir)
+    except Exception:
+        pass
+    core._write_install_manifest()
+    be = Backend()
+    bridge = EventBridge(be)
+    win = MainWindow(be, bridge)
+    if system_notify:
+        system_notify.set_activation_handler(
+            lambda conv: bridge.post(lambda c=conv: win.open_external(c)))
+        system_notify.set_main_dispatch(lambda fn: bridge.post(fn))
+    start_ipc_server(win)
+    win.show()
+    if be.http_error:
+        win.toast(f"HTTP 服务启动失败：{be.http_error}")
+    code = app.exec()
+    if single_instance and mutex_handle is not None:
+        single_instance.release_mutex(mutex_handle)
+    return code
+
+
+def _pick_legacy_dir(candidates):
+    from PySide6.QtWidgets import QInputDialog
+    items = [str(c) for c in candidates]
+    chosen, ok = QInputDialog.getItem(None, "选择旧版数据目录",
+                                      "发现多个旧版数据目录，请选择要保留的：", items, 0, False)
+    return chosen if ok else None
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,10 @@
+title ok: JDrop（原局域网传输助手）  V4.7.2
+header white ratio: 0/352
+white-edge fix ok
+E:\JDrop_V4.7.2\tests\check_v47.py:52: DeprecationWarning: Image.Image.getdata is deprecated and will be removed in Pillow 14 (2027-10-15). Use get_flattened_data instead.
+  mid = sum(1 for v in alpha.getdata() if 8 < v < 248)
+button mid-alpha edge px: 28
+button AA ok
+nav has _aa_tile: True
+ICON_BIG: (256, 256) ICON_SMALL: (16, 16)
+PASS V4.7 source check: rename / white-edge / button AA / taskbar icon
