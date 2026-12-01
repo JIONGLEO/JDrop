@@ -31,9 +31,10 @@ import uuid
 from pathlib import Path
 
 import lan_core as core
+import device_registry
 
 PAIR_TTL = 300                    # 接入码有效期 5 分钟
-SESSION_IDLE_MAX = 7 * 86400      # 会话 7 天无活动过期
+SESSION_IDLE_MAX = 7 * 86400      # 会话 7 天无活动视为离线（不删除设备身份）
 MOBILE_CHUNK = 4 * 1024 * 1024    # 前端分片 4 MiB
 UPLOAD_STALE = 6 * 3600           # 未完成上传 6 小时后可清理
 
@@ -61,6 +62,10 @@ class MobileWebManager:
         self.sessions: dict = core.load_json(SESSIONS_PATH, {})
         if not isinstance(self.sessions, dict):
             self.sessions = {}
+        # V4.9：长期设备身份 + 旧 sessions 可重入迁移（备份在 registry 内完成）
+        self.registry = device_registry.get_registry()
+        if self.registry.migrate_sessions(self.sessions, SESSIONS_PATH):
+            self._persist()
         self.pair_code = ""
         self.pair_expires = 0.0
         self.uploads: dict = {}     # upload_id -> 状态（内存 + .part.meta 落盘）
@@ -86,46 +91,109 @@ class MobileWebManager:
         bucket[0] += 1
         return bucket[0] <= 10          # 每 IP 每分钟最多 10 次兑换尝试
 
-    def exchange(self, code: str, device_name: str, ip: str, ua: str) -> tuple:
-        """接入码 → 会话凭证。返回 (ok, code, data)。"""
+    def exchange(self, code: str, device_name: str, ip: str, ua: str,
+                 credential: str = "") -> tuple:
+        """接入码 / 长期凭证 → 会话。返回 (ok, code, data)。
+
+        V4.9：已有有效长期凭证时走「恢复原设备」分支，绝不创建新设备；
+        仅无凭证或凭证失效时才消费一次性接入码创建新设备。
+        兑换成功后接入码自动轮换（事件驱动，非定时重绘）。
+        """
         with self.lock:
             if not self._pair_rate_ok(ip):
                 return False, "RATE_LIMITED", {}
-            if (not self.pair_code or time.time() >= self.pair_expires
-                    or not secrets.compare_digest(str(code), self.pair_code)):
-                return False, "UNTRUSTED", {}
-            self.pair_code = ""          # 单次使用，兑换即作废
-            sid = uuid.uuid4().hex[:12]
-            token = secrets.token_urlsafe(32)
-            name = core.clamp_display_name(device_name, "手机")
-            self.sessions[sid] = {
-                "id": sid, "name": name, "ip": ip,
-                "ua": str(ua)[:200], "token_sha": _sha256_text(token),
-                "created": time.time(), "last_seen": time.time(),
-                "outbox": [],            # 桌面明确推送给该会话的文件
-            }
+            dev = self.registry.by_credential(credential) if credential else None
+            if dev is not None:
+                # 重扫 / 恢复：同一 device_id，刷新连接，不新建身份
+                sess = self._ensure_session(dev, ip, ua)
+                token = credential
+                reused = True
+            else:
+                if (not self.pair_code or time.time() >= self.pair_expires
+                        or not secrets.compare_digest(str(code), self.pair_code)):
+                    return False, "UNTRUSTED", {}
+                self.pair_code = ""          # 单次使用，兑换即作废
+                token = secrets.token_urlsafe(32)
+                name = core.clamp_display_name(device_name, "手机")
+                dev = self.registry.create(name, _sha256_text(token),
+                                           gateway_id=self.ctx.device_id)
+                sess = self._ensure_session(dev, ip, ua)
+                reused = False
+            self.registry.touch(dev["id"], self.ctx.device_id)
+            # 接入码自动轮换：过期 / 兑换后无需手动刷新
+            self.pair_code = secrets.token_urlsafe(18)
+            self.pair_expires = time.time() + PAIR_TTL
             self._persist()
-        self.ctx.event_queue.put({"type": "mobile_session", "action": "new",
-                                  "sid": sid, "name": name, "ip": ip})
-        return True, "OK", {"token": token, "session_id": sid, "name": name}
+            data = {"token": token, "session_id": sess["id"],
+                    "device_id": dev["id"], "name": dev["name"],
+                    "reused": reused}
+        self.ctx.event_queue.put({"type": "mobile_session",
+                                  "action": "resume" if reused else "new",
+                                  "sid": sess["id"], "device_id": dev["id"],
+                                  "name": dev["name"], "ip": ip})
+        return True, "OK", data
+
+    def _ensure_session(self, dev: dict, ip: str, ua: str) -> dict:
+        """一个设备一条活跃会话（sid 稳定），多标签共享身份不重复列表。"""
+        for s in self.sessions.values():
+            if s.get("device_id") == dev["id"]:
+                s["last_seen"] = time.time()
+                s["ip"] = ip
+                s["ua"] = str(ua)[:200] or s.get("ua", "")
+                s["name"] = dev["name"]
+                return s
+        sid = uuid.uuid4().hex[:12]
+        sess = {"id": sid, "device_id": dev["id"], "name": dev["name"],
+                "ip": ip, "ua": str(ua)[:200],
+                "token_sha": dev.get("credential_hash", ""),
+                "created": dev.get("created_at", time.time()),
+                "last_seen": time.time(), "outbox": []}
+        self.sessions[sid] = sess
+        return sess
+
+    def resume_session(self, credential: str, ip: str, ua: str) -> tuple:
+        """网页启动优先路径：长期凭证恢复原 device_id，无需接入码。"""
+        with self.lock:
+            dev = self.registry.by_credential(credential)
+            if dev is None:
+                return False, "UNTRUSTED", {}
+            sess = self._ensure_session(dev, ip, ua)
+            self.registry.touch(dev["id"], self.ctx.device_id)
+            self._persist()
+            data = {"token": credential, "session_id": sess["id"],
+                    "device_id": dev["id"], "name": dev["name"], "reused": True}
+        self.ctx.event_queue.put({"type": "mobile_session", "action": "resume",
+                                  "sid": sess["id"], "device_id": dev["id"],
+                                  "name": dev["name"], "ip": ip})
+        return True, "OK", data
 
     # ---------------- 会话 ----------------
     def _persist(self):
         core.save_json_atomic(SESSIONS_PATH, self.sessions)
 
     def auth(self, token: str, ip: str) -> dict | None:
+        """V4.9：凭证不再绑定 IP（DHCP 变更不丢身份）；空闲只影响在线状态，
+        不删除设备。会话凭证未命中时回落到长期凭证恢复连接。"""
         if not token:
             return None
         digest = _sha256_text(str(token))
         with self.lock:
             for s in self.sessions.values():
-                if secrets.compare_digest(digest, s.get("token_sha", "")):
-                    if time.time() - s.get("last_seen", 0) > SESSION_IDLE_MAX:
-                        return None
-                    if s.get("ip") != ip:      # 凭证绑定接入 IP（DHCP 变更需重扫码）
-                        return None
+                dev = self.registry.get(s.get("device_id", ""))
+                if dev is None or dev.get("revoked"):
+                    continue
+                # 以设备当前凭证哈希为准：轮换后旧会话凭证立即失效
+                if secrets.compare_digest(digest, dev.get("credential_hash", "")):
                     s["last_seen"] = time.time()
+                    s["ip"] = ip
+                    s["token_sha"] = digest
+                    self.registry.touch(dev["id"])
                     return s
+            dev = self.registry.by_credential(token)
+            if dev is not None:
+                sess = self._ensure_session(dev, ip, "")
+                self._persist()
+                return sess
         return None
 
     def revoke(self, sid: str) -> bool:
@@ -133,13 +201,17 @@ class MobileWebManager:
             s = self.sessions.pop(sid, None)
             if s is None:
                 return False
+            did = s.get("device_id", "")
+            if did:
+                self.registry.revoke(did)   # 吊销长期凭证：立即拒绝所有新请求
             self._persist()
         # 清理该会话未完成上传的预留
         for uid, up in list(self.uploads.items()):
             if up.get("sid") == sid:
                 self._release_upload(uid)
         self.ctx.event_queue.put({"type": "mobile_session", "action": "revoked",
-                                  "sid": sid, "name": s.get("name", "")})
+                                  "sid": sid, "device_id": did,
+                                  "name": s.get("name", "")})
         return True
 
     def snapshot(self) -> list:
@@ -149,7 +221,9 @@ class MobileWebManager:
             for s in self.sessions.values():
                 active = any(u.get("sid") == s["id"] and u.get("state") == "receiving"
                              for u in self.uploads.values())
-                out.append({"id": s["id"], "name": s["name"], "ip": s["ip"],
+                out.append({"id": s["id"], "device_id": s.get("device_id", ""),
+                            "name": s["name"], "ip": s["ip"],
+                            "kind": "web",
                             "created": s.get("created", 0),
                             "last_seen": s.get("last_seen", 0),
                             "online": now - s.get("last_seen", 0) < 120,
@@ -484,7 +558,7 @@ def handle(handler, ctx, parsed):
         handler.send_error(405)
         return
 
-    # ---- 配对（无需凭证，接入码校验）----
+    # ---- 配对 / 身份恢复（无需会话凭证）----
     if path == "/api/m/pair" and handler.command == "POST":
         body = handler._read_json_body()
         if not isinstance(body, dict):
@@ -492,9 +566,24 @@ def handle(handler, ctx, parsed):
             return
         ok, code, data = mgr.exchange(str(body.get("code", "")),
                                       str(body.get("device_name", "")),
-                                      ip, handler.headers.get("User-Agent", ""))
+                                      ip, handler.headers.get("User-Agent", ""),
+                                      credential=str(body.get("credential", "")))
         if not ok:
             err(code, "接入码无效、已过期或已使用，请在桌面端刷新二维码", 429 if code == "RATE_LIMITED" else 403)
+            return
+        data["host"] = _host_info(ctx)
+        j(200, {"ok": True, "code": "OK", "data": data})
+        return
+
+    if path == "/api/m/resume_session" and handler.command == "POST":
+        body = handler._read_json_body()
+        if not isinstance(body, dict):
+            err("BAD_REQUEST", "请求非法", 400)
+            return
+        ok, code, data = mgr.resume_session(str(body.get("credential", "")),
+                                            ip, handler.headers.get("User-Agent", ""))
+        if not ok:
+            err("UNTRUSTED", "凭证已失效或被吊销，请重新扫码授权")
             return
         data["host"] = _host_info(ctx)
         j(200, {"ok": True, "code": "OK", "data": data})
@@ -783,7 +872,7 @@ input[type=text]{width:100%;font:inherit;padding:12px;border:1px solid var(--bor
 <!-- 配对页 -->
 <div id="pair" class="card">
   <h2>接入这台电脑</h2>
-  <p class="muted">在电脑端打开「手机互传」，用相机扫描二维码即可自动接入；若手动打开本页，请输入二维码下方显示的接入码。</p>
+  <p class="muted">在电脑端打开「手机互传」，用相机扫描二维码即可自动接入；若手动打开本页，请输入二维码下方显示的接入码。同一浏览器会自动恢复原设备；清除浏览器数据、无痕模式或换浏览器需重新扫码授权。</p>
   <div style="height:10px"></div>
   <input type="text" id="code" placeholder="接入码" autocomplete="off" autocapitalize="off">
   <div style="height:10px"></div>
@@ -827,14 +916,18 @@ input[type=text]{width:100%;font:inherit;padding:12px;border:1px solid var(--bor
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
-const S={token:localStorage.getItem('jdrop_token')||'',sid:localStorage.getItem('jdrop_sid')||'',chunk:4*1024*1024};
+// V4.9：长期身份优先。jdrop_cred/jdrop_dev 为长期凭证与设备 ID；旧 jdrop_token 自动升级。
+if(!localStorage.getItem('jdrop_cred')&&localStorage.getItem('jdrop_token')){localStorage.setItem('jdrop_cred',localStorage.getItem('jdrop_token'));localStorage.removeItem('jdrop_token');localStorage.removeItem('jdrop_sid');}
+const S={cred:localStorage.getItem('jdrop_cred')||'',dev:localStorage.getItem('jdrop_dev')||'',token:localStorage.getItem('jdrop_cred')||'',sid:localStorage.getItem('jdrop_sid')||'',chunk:4*1024*1024};
 function toast(t){const e=$('toast');e.textContent=t;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2600);}
 function fmt(n){if(n>=1<<30)return(n/(1<<30)).toFixed(2)+' GB';if(n>=1<<20)return(n/(1<<20)).toFixed(1)+' MB';if(n>=1024)return(n/1024).toFixed(1)+' KB';return n+' B';}
-async function api(path,opt={}){opt.headers=Object.assign({'X-M-Token':S.token},opt.headers||{});const r=await fetch(path,opt);let d={};try{d=await r.json();}catch(e){}if(r.status===403&&d.code==='UNTRUSTED'){logout();throw new Error(d.msg||'会话失效');}if(!r.ok)throw new Error(d.msg||('请求失败 '+r.status));return d.data;}
-function logout(){S.token='';S.sid='';localStorage.removeItem('jdrop_token');localStorage.removeItem('jdrop_sid');$('app').classList.add('hidden');$('pair').classList.remove('hidden');}
+async function api(path,opt={}){opt.headers=Object.assign({'X-M-Token':S.token},opt.headers||{});const r=await fetch(path,opt);let d={};try{d=await r.json();}catch(e){}if(r.status===403&&d.code==='UNTRUSTED'){clearAuth('凭证已失效或被吊销，请重新扫码授权');throw new Error(d.msg||'会话失效');}if(!r.ok)throw new Error(d.msg||('请求失败 '+r.status));return d.data;}
+function clearAuth(msg){S.token='';S.sid='';S.cred='';S.dev='';localStorage.removeItem('jdrop_cred');localStorage.removeItem('jdrop_dev');localStorage.removeItem('jdrop_sid');$('app').classList.add('hidden');$('pair').classList.remove('hidden');if(msg)toast(msg);}
 function guessName(){const ua=navigator.userAgent;if(/iPhone/.test(ua))return'iPhone';if(/iPad/.test(ua))return'iPad';if(/Android/.test(ua)){const m=ua.match(/;\s*([^;)]+?)\s*(Build|\))/);return m?m[1].slice(0,24):'Android 手机';}return'手机浏览器';}
-async function pair(code){const name=$('devname').value.trim()||guessName();try{const r=await fetch('/api/m/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,device_name:name})});const d=await r.json();if(!r.ok){toast(d.msg||'接入失败');return;}S.token=d.data.token;S.sid=d.data.session_id;localStorage.setItem('jdrop_token',S.token);localStorage.setItem('jdrop_sid',S.sid);enter(d.data);}catch(e){toast('网络错误：'+e.message);}}
-function enter(data){$('pair').classList.add('hidden');$('app').classList.remove('hidden');if(data&&data.host)$('hostline').textContent=data.host.name+' · '+data.host.platform_label+' · '+data.host.version;$('sessinfo').textContent='已接入 · 本机凭证仅存于本浏览器';refreshInfo();refreshFiles();restoreUploads();}
+function saveIdentity(d){S.token=d.token;S.sid=d.session_id;S.cred=d.token;S.dev=d.device_id||'';localStorage.setItem('jdrop_cred',S.cred);localStorage.setItem('jdrop_dev',S.dev);localStorage.setItem('jdrop_sid',S.sid);}
+async function pair(code){const name=$('devname').value.trim()||guessName();try{const r=await fetch('/api/m/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,device_name:name,credential:S.cred})});const d=await r.json();if(!r.ok){toast(d.msg||'接入失败');return;}saveIdentity(d.data);enter(d.data);}catch(e){toast('网络错误：'+e.message);}}
+async function resume(){const r=await fetch('/api/m/resume_session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:S.cred})});const d=await r.json();if(!r.ok){const e=new Error(d.msg||'恢复失败');e.code=d.code;throw e;}saveIdentity(d.data);enter(d.data);}
+function enter(data){$('pair').classList.add('hidden');$('app').classList.remove('hidden');if(data&&data.host)$('hostline').textContent=data.host.name+' · '+data.host.platform_label+' · '+data.host.version;$('sessinfo').textContent='已接入 · '+(data&&data.name?data.name+' · ':'')+'身份长期保存于本浏览器';refreshInfo();refreshFiles();restoreUploads();}
 async function refreshInfo(){try{const d=await api('/api/m/info');$('policy').textContent='接收策略：'+d.policy_label;$('hostline').textContent=d.host.name+' · '+d.host.platform_label+' · '+d.host.version;}catch(e){}}
 async function refreshFiles(){try{const d=await api('/api/m/files');const box=$('downloads');if(!d.files.length){box.innerHTML='<p class="muted">暂无文件。在电脑端「手机互传」窗口选择文件推送给本设备。</p>';return;}box.innerHTML='';for(const f of d.files){const div=document.createElement('div');div.className='file';const nm=document.createElement('span');nm.className='nm';nm.textContent=f.name;const sz=document.createElement('span');sz.className='sz';sz.textContent=fmt(f.size);div.append(nm,sz);if(f.exists){const a=document.createElement('a');a.textContent='下载';a.href='/api/m/download?id='+encodeURIComponent(f.id)+'&token='+encodeURIComponent(S.token);a.download=f.name;div.append(a);}else{const t=document.createElement('span');t.className='tag err';t.textContent='已失效';div.append(t);}box.append(div);}}catch(e){}}
 // ---- 上传队列（含断点续传）----
@@ -852,11 +945,11 @@ function handleFiles(list){for(const f of list){const dup=Object.values(UPS).fin
 $('fileinput').onchange=e=>{handleFiles(e.target.files);e.target.value='';};
 $('caminput').onchange=e=>{handleFiles(e.target.files);e.target.value='';};
 $('pairbtn').onclick=()=>{const c=$('code').value.trim();if(!c){toast('请输入接入码');return;}pair(c);};
-$('leave').onclick=()=>{logout();toast('已断开本设备连接');};
-// 扫码直达：#c=<接入码>
+$('leave').onclick=()=>{clearAuth();toast('已断开本设备连接');};
+// 扫码直达：#c=<接入码>；已有长期凭证时随码提交，服务端恢复原设备而非新建
 const m=location.hash.match(/c=([A-Za-z0-9_-]+)/);
 if(m){history.replaceState(null,'',location.pathname);pair(m[1]);}
-else if(S.token){api('/api/m/info').then(d=>enter(d)).catch(()=>{});}
+else if(S.cred){resume().catch(e=>{if(e.code==='UNTRUSTED'){clearAuth('凭证已失效，请重新扫码');}else{$('pair').classList.remove('hidden');toast('网络暂不可用：身份已保留，正在自动重试');const rt=()=>{if(!S.cred)return;resume().catch(()=>setTimeout(rt,4000));};setTimeout(rt,4000);}});}
 setInterval(()=>{if(S.token){refreshFiles();}},5000);
 if('serviceWorker'in navigator){navigator.serviceWorker.register('/m/sw.js').catch(()=>{});}
 </script>
