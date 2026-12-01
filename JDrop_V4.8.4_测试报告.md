@@ -28,7 +28,7 @@
 
 ### 3. 应用内更新
 - 版本比较 / 检测事件 / 下载校验 mock 套件通过（U1/U2）。
-- 真实 GitHub API 链路在 4.8.3 发版时已验证；4.8.4 Release 发布后安装版可完整走通软件内升级。
+- **真实链路实测（update_live484）**：从 GitHub Release v4.8.4 真实下载 JDrop.exe（29,893,122 字节），SHA256 与发布的 SHA256SUMS.txt 完全一致（aa87f594…309e3），UPDATE_LIVE_OK。
 
 ### 4. 双平台交付
 - macOS 包为「原生运行时 + 脚本启动器」组装：python-build-standalone 3.13.18（arm64/x86_64）+ PySide6-Essentials 6.12.0 universal2 官方轮子 + pillow 对应架构轮子 + segno。
