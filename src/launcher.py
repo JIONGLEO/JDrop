@@ -88,7 +88,7 @@ def _health_ok(timeout: float = HEALTH_MAX, expect_version: str = "") -> bool:
                             got = json.loads(raw.decode("utf-8", "ignore")).get("version", "")
                         except ValueError:
                             got = ""
-                        if got != expect_version:
+                        if got.lstrip("vV").lower() != expect_version.lstrip("vV").lower():
                             time.sleep(0.7)
                             continue
                     return True
