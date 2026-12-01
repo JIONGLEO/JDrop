@@ -79,6 +79,10 @@ class Ctl(http.server.BaseHTTPRequestHandler):
                 out["data"] = tr
             elif cmd == "all_transfers":
                 out["data"] = be.router.transfers
+            elif cmd == "sign":
+                body = req.get("body", "").encode()
+                out["data"] = {"headers": be.federation._signed_headers(
+                    req["gw"], req.get("method", "POST"), req["path"], body)}
             elif cmd == "stop":
                 threading.Thread(target=self._bye, daemon=True).start()
             else:

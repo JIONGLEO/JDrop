@@ -1,0 +1,31 @@
+{
+  "81c8f829-b52a-47a6-b9a0-e14f3f330364": {
+    "task_id": "81c8f829-b52a-47a6-b9a0-e14f3f330364",
+    "direction": "send",
+    "target_id": "f033b83f4d95",
+    "target_name": "f033b83f4d95",
+    "target_ip": "127.0.0.1",
+    "target_port": 8767,
+    "message": "",
+    "grant_id": "",
+    "request_state": "null",
+    "status": "已完成",
+    "created": "2026-12-01 17:42:17",
+    "updated": "2026-12-01 17:42:17",
+    "files": [
+      {
+        "file_id": "bbcf72b7-fdea-430b-829e-7010c5b270ae",
+        "name": "native_e2e2.bin",
+        "path": "E:\\JDrop\\V4.9\\tests\\tmp_sec49\\native_e2e2.bin",
+        "rel": "native_e2e2.bin",
+        "size": 262147,
+        "sha256": "5faaa48475cd018e3cb83757c17082d49fac56fdce092e6d9d0c6efbced37ef5",
+        "done_bytes": 262147,
+        "status": "已完成",
+        "speed": 0.0,
+        "eta": null
+      }
+    ],
+    "dirs": []
+  }
+}

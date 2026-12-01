@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import html
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel,
                                QTextBrowser, QProgressBar, QFrame)
@@ -108,9 +108,17 @@ class UpdateDialog(QDialog):
             u.download_async()
             self.refresh_state()
         elif u.state == "ready":
+            # V4.9：独立更新流程等待传输完成后再应用（规范 §7）
+            active = self._active_transfers()
+            if active:
+                self._wait_apply = True
+                self.action_btn.setEnabled(False)
+                self.action_btn.setText(f"等待 {len(active)} 项传输完成…")
+                QTimer.singleShot(1500, self._retry_apply)
+                return
             if not confirm(self, "立即更新",
                            "更新将关闭 JDrop、覆盖安装并自动重启。\n"
-                           "正在进行的传输会中断（可断点续传）。确定现在更新？",
+                           "旧版自动备份，新版启动健康检查失败会自动回滚。确定现在更新？",
                            ok_text="更新重启", theme=self._theme):
                 return
             ok, msg = u.apply_and_restart()
@@ -119,8 +127,30 @@ class UpdateDialog(QDialog):
                 self.close()
                 self.win.quit_app()
 
+    def _active_transfers(self) -> list:
+        states = ("排队", "等待同意", "等待接收", "发送中", "传输中", "校验中", "待发送")
+        return [t for t in self.be.tasks.all_tasks() if t["status"] in states] + \
+            list(self.be.incoming_views.values())
+
+    def _retry_apply(self):
+        if not getattr(self, "_wait_apply", False) or not self.isVisible():
+            return
+        active = self._active_transfers()
+        if active:
+            self.action_btn.setText(f"等待 {len(active)} 项传输完成…")
+            QTimer.singleShot(1500, self._retry_apply)
+            return
+        self._wait_apply = False
+        self.refresh_state()
+        self._action()
+
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape:
+            self._wait_apply = False
             self.close()
             return
         super().keyPressEvent(e)
+
+    def closeEvent(self, e):
+        self._wait_apply = False
+        super().closeEvent(e)

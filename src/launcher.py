@@ -69,8 +69,61 @@ def _launch(target: Path):
                      | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
 
 
+IPC_PORT = 39877          # 与 lan_core._IPC_PORT 一致（启动器不 import lan_core）
+HEALTH_MAX = 25.0
+
+
+def _health_ok(timeout: float = HEALTH_MAX, expect_version: str = "") -> bool:
+    """V4.9：启动健康验证——新实例单实例 IPC 应答即视为启动成功。"""
+    import socket
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", IPC_PORT), timeout=1.5) as s:
+                s.sendall(json.dumps({"cmd": "ping"}).encode())
+                raw = s.recv(256)
+                if raw:
+                    if expect_version:
+                        try:
+                            got = json.loads(raw.decode("utf-8", "ignore")).get("version", "")
+                        except ValueError:
+                            got = ""
+                        if got != expect_version:
+                            time.sleep(0.7)
+                            continue
+                    return True
+        except OSError:
+            pass
+        time.sleep(0.7)
+    return False
+
+
+def _finish_health(target: Path, backup: Path, relaunch: bool = True,
+                   expect_version: str = "") -> bool:
+    """覆盖后健康验证：通过则清理备份；失败回滚旧版并拉起。"""
+    if _health_ok(expect_version=expect_version):
+        try:
+            backup.unlink()
+        except OSError:
+            pass
+        return True
+    try:
+        if backup.exists():
+            os.replace(backup, target)
+    except OSError:
+        pass
+    _msg("新版启动健康检查失败，已回滚到旧版本。\n更新包保留在更新目录，可稍后重试。",
+         error=True)
+    if relaunch:
+        try:
+            _launch(target)
+        except Exception:
+            pass
+    return False
+
+
 def apply_update(staged: Path, target: Path, expect_sha: str = "",
-                 restart: bool = True) -> bool:
+                 restart: bool = True, expect_version: str = "") -> bool:
     if not staged.is_file():
         _msg(f"更新包不存在：\n{staged}", error=True)
         return False
@@ -99,10 +152,6 @@ def apply_update(staged: Path, target: Path, expect_sha: str = "",
                     pass
                 os.rename(target, backup)
             os.replace(staged, target)
-            try:
-                backup.unlink()
-            except OSError:
-                pass
             last_err = None
             break
         except OSError as e:
@@ -121,7 +170,14 @@ def apply_update(staged: Path, target: Path, expect_sha: str = "",
         try:
             _launch(target)
         except Exception as e:
-            _msg(f"更新完成，但启动失败：{e}\n请手动打开桌面快捷方式。", error=True)
+            _msg(f"更新完成，但启动失败：{e}\n已保留旧版备份，可手动回滚。", error=True)
+            try:
+                if backup.exists():
+                    os.replace(backup, target)
+            except OSError:
+                pass
+            return False
+        return _finish_health(target, backup, expect_version=expect_version)
     return True
 
 
@@ -139,13 +195,15 @@ def main() -> int:
             return 2
         pending = here / "pending.json"
         expect = ""
+        meta = {}
         try:
             meta = json.loads(pending.read_text("utf-8"))
             if Path(meta.get("dst", "")) == target:
                 expect = str(meta.get("sha256", ""))
         except Exception:
-            pass
-        ok = apply_update(staged, target, expect, restart="--restart" in args)
+            meta = {}
+        ok = apply_update(staged, target, expect, restart="--restart" in args,
+                          expect_version=str(meta.get("version", "")))
         if ok:
             try:
                 pending.unlink()
@@ -155,11 +213,13 @@ def main() -> int:
 
     # 快捷方式入口：先应用遗留更新，再启动
     pending = here / "pending.json"
+    pmeta = {}
     if pending.is_file():
         try:
-            meta = json.loads(pending.read_text("utf-8"))
-            staged, target = Path(meta["src"]), Path(meta["dst"])
-            if apply_update(staged, target, str(meta.get("sha256", "")), restart=False):
+            pmeta = json.loads(pending.read_text("utf-8"))
+            staged, target = Path(pmeta["src"]), Path(pmeta["dst"])
+            if apply_update(staged, target, str(pmeta.get("sha256", "")), restart=False,
+                            expect_version=str(pmeta.get("version", ""))):
                 pending.unlink()
         except Exception:
             pass
@@ -172,6 +232,10 @@ def main() -> int:
     except Exception as e:
         _msg(f"启动失败：{e}", error=True)
         return 1
+    # V4.9：遗留更新应用后的启动健康验证（备份在 apply 中保留）
+    backup = target.with_suffix(".exe.old")
+    if backup.exists():
+        _finish_health(target, backup, expect_version=str(pmeta.get("version", "")))
     return 0
 
 

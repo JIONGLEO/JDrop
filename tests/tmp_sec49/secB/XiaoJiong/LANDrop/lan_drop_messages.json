@@ -1,0 +1,33 @@
+{
+  "conversations": {
+    "326dd3f59db5": {
+      "peer_name": "",
+      "unread": 0,
+      "messages": [
+        {
+          "message_id": "024bd386-e7e9-4ba3-bf10-a4bd0ff43360",
+          "kind": "file",
+          "direction": "out",
+          "from_id": "f033b83f4d95",
+          "to_id": "326dd3f59db5",
+          "text": "",
+          "ts": 1796118136.5418396,
+          "status": "sending",
+          "task_id": "345ed356-884c-4c48-a7b7-1a052a39315b",
+          "files": [
+            {
+              "name": "native_e2e.bin",
+              "size": 524295,
+              "path": "E:\\JDrop\\V4.9\\tests\\tmp_sec49\\native_e2e.bin"
+            }
+          ],
+          "done": 0,
+          "total": 524295,
+          "recalled": false
+        }
+      ]
+    }
+  },
+  "outbox": [],
+  "batches": {}
+}

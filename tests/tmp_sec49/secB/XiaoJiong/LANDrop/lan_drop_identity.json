@@ -1,0 +1,11 @@
+{
+  "secret": "dpapi:AQAAANCMnd8BFdERjHoAwE/Cl+sBAAAA5sx42qJPSkWoaD/MUsdfRwAAAAACAAAAAAAQZgAAAAEAACAAAAAVjyzVjACQxf+NErV23sCfXne4aRX33c4BUYrrc9iu9gAAAAAOgAAAAAIAACAAAACu1n4viTYNNjIj7fQi3JNdU3yMK1UsyJtq2+UEXRGNhjAAAADZ/xLXwU+cebJcq7fSd0tAixEgUrDvCC2JG6/fYZTdqU5kbqGpq3P+XIrO8bADmUxAAAAA8X6XuXlCm2a410kqDE7NZdcV0i2Rv6MmGlMeJ7Py9WkesS/g7h+4gSyhyUgUR8OAdMoa9BCsx6ryN33hC4OjjQ==",
+  "created": "2026-12-01 17:42:11",
+  "peers": {
+    "326dd3f59db5": {
+      "fp": "ac1b0981f2ea7f73",
+      "first_seen": "2026-12-01 17:42:15",
+      "mismatch": false
+    }
+  }
+}

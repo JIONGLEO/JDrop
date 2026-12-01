@@ -1915,8 +1915,54 @@ def make_handler(ctx):
             self._json(code_map.get(code, 403),
                        {"ok": False, "code": code, "msg": msg, "data": {}})
 
+        # ---------- V4.9：Host / Origin 校验（防 DNS rebinding / 跨站，规范 §6） ----------
+        def _allowed_hosts(self) -> set:
+            hosts = {"127.0.0.1", "localhost", "::1", "[::1]",
+                     socket.gethostname().lower()}
+            for card in getattr(ctx.discovery, "interfaces", ()) or ():
+                ip = str(card.get("IP", "")).lower()
+                if ip:
+                    hosts.add(ip)
+            for extra in (ctx.cfg.get("qr_bind_ip", ""), get_default_ip() or ""):
+                if extra:
+                    hosts.add(str(extra).lower())
+            hosts.discard("")
+            return hosts
+
+        @staticmethod
+        def _host_only(value: str) -> str:
+            v = value.strip().lower()
+            if v.startswith("["):
+                return v[1:v.index("]")] if "]" in v else v
+            if v.count(":") == 1:
+                return v.split(":", 1)[0]
+            return v
+
+        def _guard(self) -> bool:
+            host = self._host_only(self.headers.get("Host") or "")
+            if not host or host not in self._allowed_hosts():
+                self._json(403, {"ok": False, "code": "BAD_HOST",
+                                 "msg": "Host 不在本机允许入口内", "data": {}})
+                return False
+            origin = self.headers.get("Origin")
+            if origin:
+                try:
+                    pu = urllib.parse.urlparse(origin)
+                    oh = self._host_only(pu.netloc)
+                    port = pu.port or (80 if pu.scheme == "http" else 443)
+                    listen = self.server.server_address[1]
+                    if pu.scheme != "http" or oh not in self._allowed_hosts() or port != listen:
+                        raise ValueError(origin)
+                except Exception:
+                    self._json(403, {"ok": False, "code": "BAD_ORIGIN",
+                                     "msg": "跨站请求被拒绝", "data": {}})
+                    return False
+            return True
+
         # ---------- GET ----------
         def do_GET(self):
+            if not self._guard():
+                return
             parsed = urllib.parse.urlparse(self.path)
             # V4.9：跨网关控制通道（HMAC 签名 + 信任记忆）
             if parsed.path.startswith("/api/gw/"):
@@ -2004,6 +2050,8 @@ def make_handler(ctx):
 
         # ---------- POST ----------
         def do_POST(self):
+            if not self._guard():
+                return
             path = urllib.parse.urlparse(self.path).path
             if path == "/api/whoami":
                 self._json(200, {"ok": True, "data": {

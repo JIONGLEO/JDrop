@@ -424,7 +424,7 @@ def start_ipc_server(win: MainWindow):
                 cmd = payload.get("cmd")
                 conv = payload.get("conv")
                 win.bridge.post(lambda c=conv, k=cmd: _ipc_handle(win, k, c))
-                conn.sendall(b"ok")
+                conn.sendall(json.dumps({"ok": True, "version": core.APP_VERSION}).encode())
             except Exception:
                 pass
             finally:
