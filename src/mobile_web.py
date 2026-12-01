@@ -147,9 +147,106 @@ class MobileWebManager:
                 "ip": ip, "ua": str(ua)[:200],
                 "token_sha": dev.get("credential_hash", ""),
                 "created": dev.get("created_at", time.time()),
-                "last_seen": time.time(), "outbox": []}
+                "last_seen": time.time(), "outbox": [], "inbox": []}
         self.sessions[sid] = sess
+        dev["gen"] = int(dev.get("gen", 1)) + 1   # 连接代次：跨网关路由去重
+        self.registry._persist()
         return sess
+
+    # ---------------- 文字 / 链接（次级入口，按授权路由） ----------------
+    def push_message(self, sid: str, msg: dict) -> bool:
+        with self.lock:
+            s = self.sessions.get(sid)
+            if s is None:
+                return False
+            s.setdefault("inbox", []).append(msg)
+            s["inbox"] = s["inbox"][-200:]
+            self._persist()
+        self.ctx.event_queue.put({"type": "mobile_inbox", "sid": sid})
+        return True
+
+    def inbox(self, sid: str) -> list:
+        with self.lock:
+            return list((self.sessions.get(sid) or {}).get("inbox", []))
+
+    # ---------------- 跨 origin 一次性恢复授权 ----------------
+    def new_recovery_code(self, sess: dict) -> tuple:
+        dev = self.registry.get(sess.get("device_id", ""))
+        if dev is None or dev.get("revoked"):
+            return False, "UNTRUSTED", {}
+        code = secrets.token_urlsafe(12)
+        with self.lock:
+            dev["recovery_hash"] = _sha256_text(code)
+            dev["recovery_expires"] = time.time() + 300
+            self.registry._persist()
+        return True, "OK", {"code": code, "expires": dev["recovery_expires"]}
+
+    def recover(self, code: str, device_name: str, ip: str, ua: str) -> tuple:
+        """恢复已有设备：device_id 不变，轮换凭证并吊销旧凭证，代次+1。"""
+        digest = _sha256_text(str(code))
+        dev = None
+        with self.lock:
+            for d in self.registry.devices.values():
+                if d.get("revoked"):
+                    continue
+                if d.get("recovery_hash") and \
+                        time.time() < d.get("recovery_expires", 0) and \
+                        secrets.compare_digest(digest, d["recovery_hash"]):
+                    dev = d
+                    break
+        if dev is None:
+            # 跨网关：由持有该设备的网关执行恢复授权（原子轮换 + 路由迁移）
+            fed = getattr(self.ctx, "federation", None)
+            if fed is not None:
+                for peer in self.ctx.discovery.snapshot():
+                    if not fed.trusted(peer["id"]):
+                        continue
+                    try:
+                        st, res = fed._post(peer["id"], peer, "/api/gw/recover_exec",
+                                            json.dumps({
+                                                "code_hash": digest,
+                                                "new_gateway": self.ctx.cfg["device_id"],
+                                                "name": device_name}).encode())
+                    except Exception:
+                        continue
+                    if st == 200 and res.get("ok"):
+                        d = res["data"]
+                        with self.lock:
+                            self.registry.adopt(d["device_id"], d["name"],
+                                                _sha256_text(d["token"]),
+                                                gen=int(d.get("gen", 2)))
+                            dev = self.registry.get(d["device_id"])
+                            sess = self._ensure_session(dev, ip, ua)
+                            self._persist()
+                        self.ctx.event_queue.put({
+                            "type": "mobile_session", "action": "resume",
+                            "sid": sess["id"], "device_id": dev["id"],
+                            "name": dev["name"], "ip": ip})
+                        return True, "OK", {"token": d["token"],
+                                            "session_id": sess["id"],
+                                            "device_id": dev["id"],
+                                            "name": dev["name"], "reused": True,
+                                            "old_gateway_files": True}
+            return False, "UNTRUSTED", {}
+        token = secrets.token_urlsafe(32)
+        with self.lock:
+            old_gateway = dev.get("last_gateway", "")
+            dev["recovery_hash"] = ""
+            dev["recovery_expires"] = 0
+            self.registry.rotate_credential(dev["id"], _sha256_text(token))
+            dev["gen"] = int(dev.get("gen", 1)) + 1
+            if device_name:
+                dev["name"] = core.clamp_display_name(device_name, dev["name"])
+            sess = self._ensure_session(dev, ip, ua)
+            self._persist()
+        self.ctx.event_queue.put({"type": "mobile_session", "action": "resume",
+                                  "sid": sess["id"], "device_id": dev["id"],
+                                  "name": dev["name"], "ip": ip})
+        return True, "OK", {"token": token, "session_id": sess["id"],
+                            "device_id": dev["id"], "name": dev["name"],
+                            "reused": True,
+                            "old_gateway_files": bool(old_gateway and
+                                                      old_gateway != self.ctx.cfg["device_id"])}
 
     def resume_session(self, credential: str, ip: str, ua: str) -> tuple:
         """网页启动优先路径：长期凭证恢复原 device_id，无需接入码。"""
@@ -232,8 +329,9 @@ class MobileWebManager:
             return sorted(out, key=lambda x: -x["created"])
 
     # ---------------- 会话发件箱（桌面 → 手机） ----------------
-    def push_files(self, sid: str, paths: list) -> tuple:
-        """桌面端明确推送文件给会话。返回 (ok, msg, count)。"""
+    def push_files(self, sid: str, paths: list, transfer_id: str = "",
+                   target_device_id: str = "") -> tuple:
+        """桌面端 / 路由明确推送文件给会话。返回 (ok, msg, count)。"""
         prepared = []
         for fp in paths:
             p = Path(fp)
@@ -241,7 +339,9 @@ class MobileWebManager:
                 continue
             prepared.append({"id": uuid.uuid4().hex[:16], "name": p.name,
                              "path": str(p), "size": p.stat().st_size,
-                             "added": time.time()})
+                             "added": time.time(),
+                             "transfer_id": transfer_id,
+                             "target_device_id": target_device_id})
         if not prepared:
             return False, "没有可发送的文件（暂不支持文件夹）", 0
         with self.lock:
@@ -279,7 +379,7 @@ class MobileWebManager:
             return len(s["outbox"]) < before
 
     # ---------------- 上传（手机 → 桌面） ----------------
-    def upload_init(self, sess: dict, name: str, size: int) -> tuple:
+    def upload_init(self, sess: dict, name: str, size: int, targets=None) -> tuple:
         ok_name, safe_name, reason = core.sanitize_received_name(name)
         if not ok_name:
             return False, "BAD_REQUEST", {"msg": reason}
@@ -287,6 +387,7 @@ class MobileWebManager:
             return False, "BAD_REQUEST", {"msg": "文件大小非法"}
         if size > core.single_file_limit(self.ctx.cfg):
             return False, "BAD_REQUEST", {"msg": "超过单文件容量上限"}
+        targets = [str(t) for t in (targets or []) if t]
         uid = uuid.uuid4().hex[:16]
         from_id = "web:" + sess["id"]
         meta = {"name": safe_name, "size": size, "sha256": "", "file_id": uid}
@@ -307,7 +408,8 @@ class MobileWebManager:
         up = {"uid": uid, "sid": sess["id"], "name": safe_name, "size": size,
               "from_id": from_id, "state": state, "grant_id": grant_id,
               "received": 0, "created": time.time(), "reserved": False,
-              "view_key": ""}
+              "view_key": "", "targets": targets,
+              "device_id": sess.get("device_id", "")}
         with self.lock:
             self.uploads[uid] = up
         return True, "OK", {"upload_id": uid, "offset": 0, "state": state,
@@ -448,6 +550,38 @@ class MobileWebManager:
         if not part.exists() or part.stat().st_size != up["size"]:
             return False, "BAD_REQUEST", {"msg": "文件未传完",
                                           "offset": part.stat().st_size if part.exists() else 0}
+        sha = core.sha256_file(part)
+        # V4.9：带目标列表 → 网关暂存 + 统一路由（上传至网关 ≠ 接收完成）
+        if up.get("targets"):
+            router = getattr(self.ctx, "router", None)
+            if router is None:
+                return False, "INTERNAL", {"msg": "路由服务未启用"}
+            # 多目标：不可达目标由路由逐子任务标记失败，不阻断其他目标（规范 §6）
+            staged = router.ingest_file(uid, up["name"], part, sha, up["size"])
+            try:
+                part.unlink()
+                self._meta_path(uid).unlink()
+            except OSError:
+                pass
+            if up["reserved"] and self.ctx.quota is not None:
+                self.ctx.quota.release(uid)   # 暂存配额由 router 接管
+                up["reserved"] = False
+            if up["grant_id"]:
+                core.consume_grant_file(up["grant_id"], up["name"])
+            tr = router.create(up.get("device_id", ""), "web",
+                               [{"name": up["name"], "size": up["size"],
+                                 "sha256": sha, "path": str(staged)}],
+                               up["targets"], tid=uid)
+            if tr.get("error"):
+                return False, "BAD_REQUEST", {"msg": tr["error"]}
+            router.dispatch(uid)
+            if up["view_key"]:
+                self.ctx.event_queue.put({"type": "incoming_end", "key": up["view_key"]})
+            with self.lock:
+                self.uploads.pop(uid, None)
+            return True, "OK", {"name": up["name"], "sha256": sha,
+                                "transfer_id": uid, "routed": True,
+                                "state": tr.get("state", "排队")}
         share = Path(self.ctx.cfg["share_dir"])
         # 分类归档（与桌面接收一致）
         dest_dir = share
@@ -456,7 +590,6 @@ class MobileWebManager:
             dest_dir = share / core.file_categories.CATEGORY_NAMES.get(cat, "其他")
             dest_dir.mkdir(parents=True, exist_ok=True)
         final = self._unique_dest(up["name"], dest_dir)
-        sha = core.sha256_file(part)
         try:
             os.replace(part, final)
         except Exception as e:
@@ -589,6 +722,21 @@ def handle(handler, ctx, parsed):
         j(200, {"ok": True, "code": "OK", "data": data})
         return
 
+    if path == "/api/m/recover" and handler.command == "POST":
+        body = handler._read_json_body()
+        if not isinstance(body, dict):
+            err("BAD_REQUEST", "请求非法", 400)
+            return
+        ok, code, data = mgr.recover(str(body.get("code", "")),
+                                     str(body.get("device_name", "")),
+                                     ip, handler.headers.get("User-Agent", ""))
+        if not ok:
+            err("UNTRUSTED", "恢复码无效、过期或已使用")
+            return
+        data["host"] = _host_info(ctx)
+        j(200, {"ok": True, "code": "OK", "data": data})
+        return
+
     # ---- 以下全部需要会话凭证 ----
     token = handler.headers.get("X-M-Token", "") or \
         urllib.parse.parse_qs(parsed.query).get("token", [""])[0]
@@ -597,9 +745,85 @@ def handle(handler, ctx, parsed):
         err("UNTRUSTED", "会话无效或已断开，请重新扫码")
         return
 
+    if path == "/api/m/devices" and handler.command == "GET":
+        me = sess.get("device_id", "")
+        devs = [d for d in ctx.device_directory() if d["id"] != me]
+        # 网页视角：所属网关本身也是一台可达原生设备
+        if ctx.cfg["device_id"] != me:
+            devs.append({"id": ctx.cfg["device_id"], "name": ctx.host_name,
+                         "kind": "native", "online": True,
+                         "gateway_id": ctx.cfg["device_id"],
+                         "ip": handler.client_address[0], "port": ctx.http_port,
+                         "version": core.APP_VERSION, "platform": core.APP_PLATFORM})
+        j(200, {"ok": True, "code": "OK", "data": {"devices": devs}})
+        return
+
+    if path == "/api/m/message/send" and handler.command == "POST":
+        body = handler._read_json_body()
+        if not isinstance(body, dict):
+            err("BAD_REQUEST", "请求非法", 400)
+            return
+        text = str(body.get("text", "")).strip()
+        targets = [str(t) for t in body.get("targets", []) if t]
+        if not text or not targets:
+            err("BAD_REQUEST", "消息或目标为空", 400)
+            return
+        if len(text) > core.MSG_MAX_CHARS or len(text.encode("utf-8")) > core.MSG_MAX_BYTES:
+            err("BAD_REQUEST", "消息超过上限", 400)
+            return
+        ok, msg = ctx.send_text_to(sess.get("device_id", ""), sess["name"],
+                                   targets, text)
+        j(200 if ok else 403, {"ok": ok, "code": "OK" if ok else "ROUTE",
+                               "msg": msg, "data": {}})
+        return
+
+    if path == "/api/m/message/inbox" and handler.command == "GET":
+        j(200, {"ok": True, "code": "OK",
+                "data": {"messages": mgr.inbox(sess["id"])}})
+        return
+
+    if path == "/api/m/recovery_code" and handler.command == "POST":
+        ok, code, data = mgr.new_recovery_code(sess)
+        if not ok:
+            err(code, "设备已吊销")
+            return
+        j(200, {"ok": True, "code": "OK", "data": data})
+        return
+
+    if path == "/api/m/transfer/status" and handler.command == "GET":
+        qs = urllib.parse.parse_qs(parsed.query)
+        tid = qs.get("transfer_id", [""])[0]
+        tr = ctx.router.get(tid) if getattr(ctx, "router", None) else None
+        if tr is None:
+            err("BAD_REQUEST", "任务不存在", 404)
+            return
+        if sess.get("device_id") not in (tr["sender_id"], *tr["targets"]):
+            err("UNTRUSTED", "无权查看该任务")
+            return
+        j(200, {"ok": True, "code": "OK", "data": {
+            "transfer_id": tid, "state": tr["state"],
+            "targets": {k: {"state": v["state"], "msg": v["msg"]}
+                        for k, v in tr["targets"].items()}}})
+        return
+
+    if path == "/api/m/transfer/cancel" and handler.command == "POST":
+        body = handler._read_json_body() or {}
+        tid = str(body.get("transfer_id", ""))
+        tr = ctx.router.get(tid) if getattr(ctx, "router", None) else None
+        if tr is None:
+            err("BAD_REQUEST", "任务不存在", 404)
+            return
+        if sess.get("device_id") not in (tr["sender_id"], *tr["targets"]):
+            err("UNTRUSTED", "无权取消该任务")
+            return
+        ctx.router.cancel(tid)
+        j(200, {"ok": True, "code": "OK", "data": {}})
+        return
+
     if path == "/api/m/info" and handler.command == "GET":
         j(200, {"ok": True, "code": "OK", "data": {
-            "host": _host_info(ctx), "session": {"id": sess["id"], "name": sess["name"]},
+            "host": _host_info(ctx), "session": {"id": sess["id"], "name": sess["name"],
+                                                 "device_id": sess.get("device_id", "")},
             "policy": ctx.cfg.get("receive_mode", "open"),
             "policy_label": core.POLICY_LABELS.get(ctx.cfg.get("receive_mode", "open"), ""),
             "chunk_size": MOBILE_CHUNK}})
@@ -624,6 +848,11 @@ def handle(handler, ctx, parsed):
             err("BAD_REQUEST", "文件已被移动或删除", 404)
             return
         _serve_file_range(handler, p)
+        # V4.9：下载成功完成 = 可靠确认 → 路由子任务标记完成
+        if f.get("transfer_id") and getattr(ctx, "router", None):
+            ctx.router.mark_fetched(f["transfer_id"],
+                                    f.get("target_device_id", "") or sess.get("device_id", ""),
+                                    fid)
         return
 
     if path == "/api/m/upload/init" and handler.command == "POST":
@@ -635,7 +864,8 @@ def handle(handler, ctx, parsed):
             size = int(body.get("size", 0))
         except (TypeError, ValueError):
             size = 0
-        ok, code, data = mgr.upload_init(sess, str(body.get("name", "")), size)
+        ok, code, data = mgr.upload_init(sess, str(body.get("name", "")), size,
+                                         targets=body.get("targets"))
         if not ok:
             err(code, data.get("msg", "初始化失败"), 400 if code == "BAD_REQUEST" else 403)
             return

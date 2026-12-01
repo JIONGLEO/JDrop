@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import json
 import queue
 import socket
 import sys
@@ -35,6 +36,8 @@ import network_tools
 import user_data
 import system_info
 import mobile_web
+import transfer_router
+import gateway_link
 import update_checker
 try:
     import system_notify
@@ -51,6 +54,7 @@ class Backend:
 
     def __init__(self):
         self.cfg = load_config()
+        self.device_id = self.cfg["device_id"]
         self.host_name = self.cfg.get("nickname") or socket.gethostname()
         self.event_queue: queue.Queue = queue.Queue()
         self.tasks = TaskManager(self.event_queue)
@@ -59,6 +63,9 @@ class Backend:
         self.messages = MessageManager(self)
         # V4.8.3：手机网页接入管理器（会话/配对/上传/发件箱）
         self.mobile = mobile_web.get_manager(self)
+        # V4.9：统一传输路由 + 跨网关目录同步
+        self.router = transfer_router.TransferRouter(self)
+        self.federation = gateway_link.GatewayLink(self)
         # V4.8.3：GitHub 更新检查器
         self.updater = update_checker.UpdateChecker(self)
         self.http_error = ""
@@ -84,6 +91,82 @@ class Backend:
         self.hardware = None
         self.hardware_pending = False
         self._attachment_retry: dict = {}
+
+    # ------------------------------------------------------------------
+    # V4.9：统一设备目录与路由解析（桌面 / 网页同一语义）
+    # ------------------------------------------------------------------
+    def device_directory(self) -> list:
+        out = []
+        for p in self.discovery.snapshot():
+            if p["id"] == self.cfg["device_id"]:
+                continue
+            out.append({"id": p["id"], "name": self.peer_display(p), "kind": "native",
+                        "online": True, "gateway_id": self.cfg["device_id"],
+                        "ip": p.get("ip", ""), "port": p.get("port", 0),
+                        "version": p.get("version", ""), "platform": p.get("platform", "")})
+        for s in self.mobile.snapshot():
+            out.append({"id": s["device_id"], "name": s["name"], "kind": "web",
+                        "online": s["online"], "gateway_id": self.cfg["device_id"],
+                        "sid": s["id"], "transferring": s.get("transferring", False)})
+        for d in self.federation.remote_devices():
+            if any(x["id"] == d["id"] for x in out):
+                continue
+            out.append(d)
+        return out
+
+    def resolve_route(self, target: str) -> dict | None:
+        if target == self.cfg["device_id"]:
+            return {"kind": "native-local", "online": True, "name": self.host_name}
+        peer = self.discovery.resolve_target(target)
+        if peer:
+            return {"kind": "native", "online": True, "ip": peer["ip"],
+                    "port": peer["port"], "name": self.peer_display(peer)}
+        for s in self.mobile.sessions.values():
+            if s.get("device_id") == target:
+                dev = self.mobile.registry.get(target) or {}
+                if dev.get("revoked"):
+                    return None
+                return {"kind": "web", "gateway_id": self.cfg["device_id"],
+                        "sid": s["id"], "name": s["name"],
+                        "online": time.time() - s.get("last_seen", 0) < 120}
+        for d in self.federation.remote_devices():
+            if d["id"] == target:
+                return {"kind": "web", "gateway_id": d["gateway_id"],
+                        "name": d["name"], "online": d["online"]}
+        return None
+
+    def send_text_to(self, sender_id: str, sender_name: str, targets: list,
+                     text: str) -> tuple:
+        """文字/链接按授权路由：原生走 MessageManager，网页走 inbox / 网关中继。"""
+        native, failed = [], []
+        msg = {"message_id": str(uuid.uuid4()), "from_id": sender_id,
+               "from_name": sender_name, "text": text, "ts": time.time()}
+        for t in targets:
+            route = self.resolve_route(t)
+            if route is None or not route.get("online"):
+                failed.append(t)
+                continue
+            if route["kind"] == "native":
+                native.append(t)
+            elif route["gateway_id"] == self.cfg["device_id"]:
+                self.mobile.push_message(route["sid"], dict(msg))
+            else:
+                peer = self.discovery.get_peer(route["gateway_id"])
+                if not peer:
+                    failed.append(t)
+                    continue
+                try:
+                    st, res = self.federation._post(
+                        route["gateway_id"], peer, "/api/gw/message",
+                        json.dumps({"target_device_id": t, "msg": msg}).encode())
+                    if st != 200 or not res.get("ok"):
+                        failed.append(t)
+                except Exception:
+                    failed.append(t)
+        if native:
+            self.messages.compose_out(native, text)
+        ok = not failed
+        return ok, ("已发送" if ok else f"部分目标不可达：{len(failed)} 台")
 
     # ------------------------------------------------------------------
     # 发送（后台线程准备 → 事件回主线程提交）
@@ -122,7 +205,14 @@ class Backend:
         if "error" in ev:
             return f"读取文件失败：{ev['error']}"
         submitted = set()
+        web_targets = []
         for pid, selected in ev["targets"].items():
+            route = self.resolve_route(pid)
+            if route is None:
+                continue
+            if route["kind"] == "web":
+                web_targets.append(pid)
+                continue
             peer = self.discovery.resolve_target(pid)
             if peer is None:
                 continue
@@ -133,6 +223,16 @@ class Backend:
             self.engine.start_task(task)
             self.add_file_msg(pid, "out", ev["prepared"], task["task_id"], "sending")
             submitted.add(pid)
+        if web_targets:
+            # V4.9：网页目标走统一路由（暂存 / 领取 / 跨网关中继）
+            tr = self.router.create(self.cfg["device_id"], "native",
+                                    [dict(f) for f in ev["prepared"]], web_targets)
+            if not tr.get("error"):
+                self.router.dispatch(tr["transfer_id"])
+                for pid in web_targets:
+                    self.add_file_msg(pid, "out", ev["prepared"],
+                                      tr["transfer_id"], "sending")
+                submitted.update(web_targets)
         conv = ev["conversation"]
         if submitted and len(submitted) < len(ev["targets"]):
             self._attachment_retry[conv] = (tuple(ev["files"]), set(ev["targets"]) - submitted)
@@ -260,21 +360,34 @@ class Backend:
                 refresh.add("receive")
                 refresh.add("messages")   # V4.8.3：手机网页申请也走消息页审批横幅
             elif t == "mobile_session":
-                # V4.8.3：网页设备接入/断开——建立会话条目供聊天列表与审批使用
-                pid = "web:" + ev["sid"]
+                # V4.9：会话条目以长期 device_id 为键（旧 web:sid 会话原子改名）
+                did = ev.get("device_id", "")
+                pid = did or ("web:" + ev["sid"])
                 with self.messages.lock:
+                    old_key = "web:" + ev["sid"]
+                    convs = self.messages.store.get("conversations", {})
+                    if did and old_key in convs and did not in convs:
+                        convs[did] = convs.pop(old_key)
                     conv = self.messages._conv(pid, ev.get("name", "手机") + "（手机）")
                     conv["peer_platform"] = "web"
                     conv["peer_version"] = ""
                     self.messages._persist()
                 if ev.get("action") == "new":
                     statuses.append(f"手机 {ev.get('name', '')} 已扫码接入（{ev.get('ip', '')}）")
-                    # V4.8.4：记录新接入会话，UI 自动跳转选中
                     self.last_mobile_sid = ev["sid"]
                     refresh.add("mobile_new")
+                elif ev.get("action") == "resume":
+                    statuses.append(f"设备 {ev.get('name', '')} 已恢复原身份接入")
                 else:
                     statuses.append(f"网页设备 {ev.get('name', '')} 已断开")
-                refresh.update(("messages", "members", "webdevices"))
+                refresh.update(("messages", "members", "webdevices", "devices"))
+            elif t == "mobile_inbox":
+                refresh.update(("messages", "webdevices"))
+            elif t == "transfer_update":
+                refresh.update(("transfer", "records", "devices"))
+            elif t == "gw_trust_request":
+                refresh.add("gwtrust")
+                statuses.append(f"网关 {ev.get('name', '')} 请求建立信任，请在设置中确认")
             elif t == "message_in":
                 if not self.cfg.get("message_mute", False):
                     if self.cfg.get("message_sound", True):
@@ -442,6 +555,11 @@ class Backend:
         except Exception:
             pass
         try:
+            self.router.stop()
+            self.federation.stop()
+        except Exception:
+            pass
+        try:
             if self.http_server:
                 self.http_server.shutdown()
         except Exception:
@@ -488,6 +606,11 @@ class EventBridge(QObject):
             self._last_members = members
             refresh.add("members")
             self.be.cache_peer_meta()   # V4.8.3：缓存对端版本/平台供离线显示
+        directory = tuple(sorted((d["id"], bool(d["online"]))
+                                 for d in self.be.device_directory()))
+        if directory != getattr(self, "_last_directory", None):
+            self._last_directory = directory
+            refresh.add("devices")
         for title, body, tag, conv in notes:
             self.notify.emit(title, body, tag, conv)
         for s in statuses:

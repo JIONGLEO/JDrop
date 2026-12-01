@@ -66,6 +66,25 @@ class DeviceRegistry:
             self._persist()
             return dev
 
+    def adopt(self, device_id: str, name: str, credential_hash: str, gen: int = 2) -> dict:
+        """跨网关恢复迁移：保留原 device_id 落入本网关目录（原子写入）。"""
+        with self.lock:
+            dev = self.devices.get(device_id)
+            if dev is None:
+                dev = {"id": device_id, "name": core.clamp_display_name(name, "手机"),
+                       "alias": "", "kind": "web", "created_at": time.time(),
+                       "last_seen": time.time(), "last_gateway": "",
+                       "credential_hash": credential_hash, "revoked": False,
+                       "legacy_sids": [], "gen": gen}
+                self.devices[device_id] = dev
+            else:
+                dev["credential_hash"] = credential_hash
+                dev["revoked"] = False
+                dev["gen"] = max(int(dev.get("gen", 1)), gen)
+                dev["last_seen"] = time.time()
+            self._persist()
+            return dev
+
     def get(self, device_id: str) -> dict | None:
         with self.lock:
             return self.devices.get(device_id)

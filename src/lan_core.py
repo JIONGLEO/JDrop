@@ -1141,11 +1141,21 @@ class DiscoveryService:
 
     def add_manual(self, ip: str, port: int):
         key = f"manual:{ip}"
+        pid, name, fp = key, "手动直连", ""
+        try:
+            status, res = http_post_json(ip, port, "/api/whoami", {}, timeout=2)
+            if status == 200 and res.get("ok"):
+                d = res.get("data", {})
+                pid = str(d.get("id") or key)
+                name = str(d.get("name") or name)
+                fp = str(d.get("fp") or "")
+        except Exception:
+            pass
         with self._lock:
             self.peers[key] = {
-                "id": key, "name": "手动直连", "ip": ip, "port": port,
+                "id": pid, "name": name, "ip": ip, "port": port,
                 "locked": False, "ask": False, "last": time.time(),
-                "manual": True, "version": "",
+                "manual": True, "version": "", "fp": fp,
             }
 
     def start(self):
@@ -1184,7 +1194,8 @@ class DiscoveryService:
     def snapshot(self) -> list:
         now = time.time()
         with self._lock:
-            dead = [k for k, p in self.peers.items() if now - p["last"] > PEER_TIMEOUT]
+            dead = [k for k, p in self.peers.items()
+                    if now - p["last"] > PEER_TIMEOUT and not p.get("manual")]
             for k in dead:
                 self.peers.pop(k, None)
                 self.reply_peers.pop(k, None)
@@ -1907,6 +1918,27 @@ def make_handler(ctx):
         # ---------- GET ----------
         def do_GET(self):
             parsed = urllib.parse.urlparse(self.path)
+            # V4.9：跨网关控制通道（HMAC 签名 + 信任记忆）
+            if parsed.path.startswith("/api/gw/"):
+                import gateway_link
+                ctx.federation.handle(self, ctx, parsed)
+                return
+            # V4.9：手动直连 / 网关发现的身份探针（仅私网）
+            if parsed.path == "/api/whoami":
+                import ipaddress
+                try:
+                    addr = ipaddress.ip_address(self.client_address[0])
+                    priv = addr.is_private or addr.is_loopback or addr.is_link_local
+                except ValueError:
+                    priv = False
+                if not priv:
+                    self._json(403, {"ok": False, "msg": "仅限局域网"})
+                    return
+                self._json(200, {"ok": True, "data": {
+                    "id": ctx.cfg["device_id"], "name": ctx.host_name,
+                    "fp": device_fingerprint(), "version": APP_VERSION,
+                    "platform": APP_PLATFORM}})
+                return
             # V4.8.3：手机网页接入（PWA）——独立模块处理，含私有网段/凭证校验
             if parsed.path == "/m" or parsed.path.startswith("/m/") \
                     or parsed.path.startswith("/api/m/"):
@@ -1973,6 +2005,17 @@ def make_handler(ctx):
         # ---------- POST ----------
         def do_POST(self):
             path = urllib.parse.urlparse(self.path).path
+            if path == "/api/whoami":
+                self._json(200, {"ok": True, "data": {
+                    "id": ctx.cfg["device_id"], "name": ctx.host_name,
+                    "fp": device_fingerprint(), "version": APP_VERSION,
+                    "platform": APP_PLATFORM}})
+                return
+            # V4.9：跨网关控制通道
+            if path.startswith("/api/gw/"):
+                import gateway_link
+                ctx.federation.handle(self, ctx, urllib.parse.urlparse(self.path))
+                return
             # V4.8.3：手机网页接入 API
             if path.startswith("/api/m/") or path == "/m" or path.startswith("/m/"):
                 import mobile_web
