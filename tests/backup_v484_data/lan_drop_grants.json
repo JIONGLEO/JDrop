@@ -1,0 +1,23 @@
+{
+  "246bf42445a34e83": {
+    "grant_id": "246bf42445a34e83",
+    "task_id": "c05e946c-3042-4e3d-9286-72f7e999daa4",
+    "from_id": "5093401b934e",
+    "to_id": "e0a539fce141",
+    "manifest_digest": "271cd3f36300c1b4fb7c503f766f129f",
+    "capacity": 6218555,
+    "files": {
+      "20230705-135234.jpg": {
+        "size": 6218555,
+        "sha256": "25ee91a94e9052dbff8f91e0fb12bffa1ef44d6203d18968dda1877e0c2eefb0"
+      }
+    },
+    "message": "",
+    "created": 1796030643.1468759,
+    "expires": 1796030943.1468759,
+    "consumed": [
+      "20230705-135234.jpg"
+    ],
+    "revoked": false
+  }
+}

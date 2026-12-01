@@ -1,0 +1,22 @@
+{
+  "5083eee003d0": {
+    "id": "5083eee003d0",
+    "name": "iPhone",
+    "ip": "192.168.121.199",
+    "ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Mobile/15E148 Safari/604.1",
+    "token_sha": "702605ace5789875d72ea593761a374ad3c8125a8f4d6006a913150be77d2aef",
+    "created": 1796105332.310222,
+    "last_seen": 1796105332.3974807,
+    "outbox": []
+  },
+  "b385d84bd07f": {
+    "id": "b385d84bd07f",
+    "name": "测试iPhone",
+    "ip": "127.0.0.1",
+    "ua": "test-ua",
+    "token_sha": "67c56b25a31f97233e6d1333221a26c2a36bc4e6ea1ce19459f595144d1f2c16",
+    "created": 1796106097.3512714,
+    "last_seen": 1796106097.3512716,
+    "outbox": []
+  }
+}

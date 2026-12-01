@@ -1,0 +1,1005 @@
+{
+  "conversations": {
+    "6422d1d9c3c5": {
+      "peer_name": "",
+      "unread": 0,
+      "messages": [
+        {
+          "message_id": "89400af9-04af-4d12-9ac6-1bf7808ff877",
+          "kind": "file",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "6422d1d9c3c5",
+          "text": "",
+          "ts": 1796097468.235141,
+          "status": "已完成",
+          "task_id": "fce7fc65-7496-4311-9b74-958e45506974",
+          "files": [
+            {
+              "name": "JDrop（原局域网传输助手）_V4.8.2.exe",
+              "size": 29721595,
+              "path": "E:\\JDrop\\V4.8.2\\dist\\JDrop（原局域网传输助手）_V4.8.2.exe"
+            }
+          ],
+          "done": 29721595,
+          "total": 29721595,
+          "recalled": false
+        },
+        {
+          "message_id": "585056be-3185-488b-a7f7-515819c59b7b",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "6422d1d9c3c5",
+          "batch_id": "a67e3814-b690-4f06-9dff-ef300f66fb86",
+          "text": "更新下，这个是最新的，原来的youbug",
+          "ts": 1796097476.0108566,
+          "status": "delivered",
+          "recalled": false
+        }
+      ],
+      "peer_version": "V4.8.2",
+      "peer_platform": ""
+    },
+    "d78465c5da2d": {
+      "peer_name": "",
+      "unread": 0,
+      "messages": [
+        {
+          "message_id": "9ad90a81-7b37-4ce8-98df-175e1ee8f56e",
+          "kind": "file",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "d78465c5da2d",
+          "text": "",
+          "ts": 1796097468.2499316,
+          "status": "已完成",
+          "task_id": "3ad8448d-77cb-495e-8566-24af8062190e",
+          "files": [
+            {
+              "name": "JDrop（原局域网传输助手）_V4.8.2.exe",
+              "size": 29721595,
+              "path": "E:\\JDrop\\V4.8.2\\dist\\JDrop（原局域网传输助手）_V4.8.2.exe"
+            }
+          ],
+          "done": 29721595,
+          "total": 29721595,
+          "recalled": false
+        },
+        {
+          "message_id": "0ba077ab-560c-4969-b27a-b201d5fa6118",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "d78465c5da2d",
+          "batch_id": "a67e3814-b690-4f06-9dff-ef300f66fb86",
+          "text": "更新下，这个是最新的，原来的youbug",
+          "ts": 1796097476.0108566,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "0e25046b-ee31-4f5a-b164-75dc41dd0aba",
+          "kind": "file",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "d78465c5da2d",
+          "text": "",
+          "ts": 1796107540.0569344,
+          "status": "已完成",
+          "task_id": "adf7e673-e21d-4b92-becb-087c48903d34",
+          "files": [
+            {
+              "name": "JDrop.exe",
+              "size": 29891638,
+              "path": "E:\\JDrop\\V4.8.3\\dist\\JDrop.exe"
+            },
+            {
+              "name": "JDropLauncher.exe",
+              "size": 7673046,
+              "path": "E:\\JDrop\\V4.8.3\\dist\\JDropLauncher.exe"
+            },
+            {
+              "name": "JDrop_V4.8.3_Setup.exe",
+              "size": 44813122,
+              "path": "E:\\JDrop\\V4.8.3\\dist\\JDrop_V4.8.3_Setup.exe"
+            },
+            {
+              "name": "SHA256SUMS.txt",
+              "size": 164,
+              "path": "E:\\JDrop\\V4.8.3\\dist\\SHA256SUMS.txt"
+            }
+          ],
+          "done": 82377970,
+          "total": 82377970,
+          "recalled": false
+        },
+        {
+          "message_id": "cd808ba7-8dd6-4f77-8a65-aebbfebacafe",
+          "kind": "file",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "d78465c5da2d",
+          "text": "",
+          "ts": 1796108138.5122838,
+          "status": "已完成",
+          "task_id": "8b5d604d-887f-46da-a1cf-85a79c4be966",
+          "files": [
+            {
+              "name": "JDrop_V4.8.4_Setup.exe",
+              "size": 32088036,
+              "path": "E:\\JDrop\\V4.8.4\\dist\\JDrop_V4.8.4_Setup.exe"
+            }
+          ],
+          "done": 32088036,
+          "total": 32088036,
+          "recalled": false
+        }
+      ],
+      "peer_version": "V4.8.4",
+      "peer_platform": "windows"
+    },
+    "d4418cb728d9": {
+      "peer_name": "",
+      "unread": 0,
+      "messages": [
+        {
+          "message_id": "f318b013-0eaa-4f85-84b0-7920ff02de20",
+          "kind": "file",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "d4418cb728d9",
+          "text": "",
+          "ts": 1796097468.25749,
+          "status": "已完成",
+          "task_id": "2271f7ea-2f68-4a5b-9a0b-f5792ae4e7cd",
+          "files": [
+            {
+              "name": "JDrop（原局域网传输助手）_V4.8.2.exe",
+              "size": 29721595,
+              "path": "E:\\JDrop\\V4.8.2\\dist\\JDrop（原局域网传输助手）_V4.8.2.exe"
+            }
+          ],
+          "done": 29721595,
+          "total": 29721595,
+          "recalled": false
+        },
+        {
+          "message_id": "986dcad5-d8b5-4f95-8728-c21c59aec183",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "d4418cb728d9",
+          "batch_id": "a67e3814-b690-4f06-9dff-ef300f66fb86",
+          "text": "更新下，这个是最新的，原来的youbug",
+          "ts": 1796097476.0108566,
+          "status": "read",
+          "recalled": false
+        }
+      ],
+      "peer_version": "V4.8.2",
+      "peer_platform": ""
+    },
+    "67e00365e571": {
+      "peer_name": "zsj",
+      "unread": 0,
+      "messages": [
+        {
+          "message_id": "0fdc7e12-6235-4484-ad34-4d9084d5a9cd",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "67e00365e571",
+          "batch_id": "cbad1cb4-5481-45e4-82f4-950f628965bb",
+          "text": "你好啊",
+          "ts": 1796106271.3604138,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "a727ed18-1a2a-4e60-afad-07f4d4d693eb",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "67e00365e571",
+          "batch_id": "0d645fed-3159-49f6-b6ed-3075f28ddb5c",
+          "text": "局域网助手",
+          "ts": 1796106273.7841804,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "470d6635-1bb2-4c9b-81d5-f284ff287377",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "67e00365e571",
+          "batch_id": "72c6175d-617b-4361-8455-1e305162c2ca",
+          "text": "我开发的",
+          "ts": 1796106276.1435566,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "61d2f53a-e0c2-413d-a09f-6f78442c99c7",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "67e00365e571",
+          "batch_id": "5db2ef60-1cf4-4cce-b136-b936cf62629d",
+          "text": "还可以聊天",
+          "ts": 1796106278.3600621,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "1727aa63-9878-4988-bea4-5847353cae1d",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "67e00365e571",
+          "batch_id": "aa6ddf8c-64f4-4ffc-906b-245bfaceab57",
+          "text": "纯本地",
+          "ts": 1796106280.631747,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "ad03ec01-32eb-49d3-b618-728fa6a55116",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "67e00365e571",
+          "batch_id": "ba304442-1403-4d6e-937f-8125d47d6060",
+          "text": "不经过网络",
+          "ts": 1796106282.9276145,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "348d1bfc-5ae3-4603-9897-498354f71d9f",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "67e00365e571",
+          "batch_id": "f6397ccf-514d-4d20-93e8-0a8fd01dab96",
+          "text": "肆无忌惮",
+          "ts": 1796106284.5678852,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "17222959-7d6f-4605-b925-4ddb7579fa57",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "67e00365e571",
+          "batch_id": "3c50f316-2312-4738-9bd2-2cc8698e8923",
+          "text": "恣意妄为",
+          "ts": 1796106287.6798885,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "ed2f1853-99c9-4515-a44c-9fcd341e1a34",
+          "direction": "in",
+          "from_name": "zsj",
+          "from_id": "67e00365e571",
+          "to_id": "e0a539fce141",
+          "batch_id": "0e19125b-af5b-447a-bcb5-f877b2dc9977",
+          "text": "给你传个大的",
+          "ts": 1796106332.393878,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "b360276d-02ce-4cc1-854a-f0a348860a8d",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "67e00365e571",
+          "batch_id": "5af75786-9d1b-4f42-98d7-0021eeeaaca1",
+          "text": "你让我抽根好的 还差不多",
+          "ts": 1796106579.3537147,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "f287e5d8-6cd9-4aab-9711-2f0b38b5f341",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "67e00365e571",
+          "batch_id": "9042502f-a204-4212-a965-27120fba82ec",
+          "text": "饿了",
+          "ts": 1796107060.0637836,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "d033a9fd-c339-4578-b62d-148e40586c62",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "67e00365e571",
+          "batch_id": "f87d0880-27b3-48da-95eb-0f4f4f3dc3d8",
+          "text": "我跟你说",
+          "ts": 1796107063.3192225,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "819b2d11-9e06-4186-a70d-898fa8e73d76",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "67e00365e571",
+          "batch_id": "4abb6508-b831-4a29-8d5a-34eec09965cb",
+          "text": "罗森那个泡面真还行",
+          "ts": 1796107067.8554556,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "656dd9b7-12df-46ad-8e77-370b54166677",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "67e00365e571",
+          "batch_id": "77fc8816-a4ab-4a91-9968-1dedc8f69fc7",
+          "text": "白象的",
+          "ts": 1796107069.406623,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "8a365ade-f62d-4b68-a1d2-5c49064a181d",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "67e00365e571",
+          "batch_id": "d3d26146-c171-4e28-b813-29431b534ee0",
+          "text": "有点像挂面 但是吃起来还可以",
+          "ts": 1796107074.7824273,
+          "status": "delivered",
+          "recalled": false
+        },
+        {
+          "message_id": "bfe853b8-6e3e-4186-9a59-198b808dab77",
+          "kind": "file",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "67e00365e571",
+          "text": "",
+          "ts": 1796107095.582497,
+          "status": "失败",
+          "task_id": "15a9a241-9432-4eba-9dcc-65c66e1b7764",
+          "files": [
+            {
+              "name": "## 角色列表_- 汽车人_ 一个身高50米的巨型白色机器人，身体结构充满机械感，胸前有类似汽车前脸的设计，整体形象基于_e09b59.mp4",
+              "size": 8742780,
+              "path": "D:\\视频\\03_AI生成视频\\## 角色列表_- 汽车人_ 一个身高50米的巨型白色机器人，身体结构充满机械感，胸前有类似汽车前脸的设计，整体形象基于_e09b59.mp4"
+            },
+            {
+              "name": "20251009_1032_01k73ce8znedgbc2nwj262cq7r.mp4",
+              "size": 7934862,
+              "path": "D:\\视频\\03_AI生成视频\\20251009_1032_01k73ce8znedgbc2nwj262cq7r.mp4"
+            },
+            {
+              "name": "20251009_1036_01k73d5p5ves0tn738d3y4sqvp.mp4",
+              "size": 7283630,
+              "path": "D:\\视频\\03_AI生成视频\\20251009_1036_01k73d5p5ves0tn738d3y4sqvp.mp4"
+            },
+            {
+              "name": "20251121_1103_01k73d5p5ves0tn738d3y4sqvp.mp4",
+              "size": 7283630,
+              "path": "D:\\视频\\03_AI生成视频\\20251121_1103_01k73d5p5ves0tn738d3y4sqvp.mp4"
+            },
+            {
+              "name": "20251121_1104_01k73ce8znedgbc2nwj262cq7r.mp4",
+              "size": 7934862,
+              "path": "D:\\视频\\03_AI生成视频\\20251121_1104_01k73ce8znedgbc2nwj262cq7r.mp4"
+            },
+            {
+              "name": "20251121_1546_01kajnvfwpedha4qa1pa5a75q2.mp4",
+              "size": 8861331,
+              "path": "D:\\视频\\03_AI生成视频\\20251121_1546_01kajnvfwpedha4qa1pa5a75q2.mp4"
+            },
+            {
+              "name": "20251121_1547_01kajnwcvdesss8069gqnyfxds (1).mp4",
+              "size": 9336759,
+              "path": "D:\\视频\\03_AI生成视频\\20251121_1547_01kajnwcvdesss8069gqnyfxds (1).mp4"
+            },
+            {
+              "name": "20251121_1547_01kajnwcvdesss8069gqnyfxds (2).mp4",
+              "size": 9336759,
+              "path": "D:\\视频\\03_AI生成视频\\20251121_1547_01kajnwcvdesss8069gqnyfxds (2).mp4"
+            },
+            {
+              "name": "20251121_1547_01kajnwcvdesss8069gqnyfxds.mp4",
+              "size": 9336759,
+              "path": "D:\\视频\\03_AI生成视频\\20251121_1547_01kajnwcvdesss8069gqnyfxds.mp4"
+            },
+            {
+              "name": "20251231_1550_01kdsmesc8e1b8j0shqcdg2cx4.mp4",
+              "size": 8593873,
+              "path": "D:\\视频\\03_AI生成视频\\20251231_1550_01kdsmesc8e1b8j0shqcdg2cx4.mp4"
+            },
+            {
+              "name": "B站生成迈克尔杰克逊舞台内容的描述词.mp4",
+              "size": 3078681,
+              "path": "D:\\视频\\03_AI生成视频\\B站生成迈克尔杰克逊舞台内容的描述词.mp4"
+            },
+            {
+              "name": "jimeng-2025-03-16-3334-一只猫咪在喝西湖水，旁边的人只有它爪子那么大.mp4",
+              "size": 7936936,
+              "path": "D:\\视频\\03_AI生成视频\\jimeng-2025-03-16-3334-一只猫咪在喝西湖水，旁边的人只有它爪子那么大.mp4"
+            },
+            {
+              "name": "jimeng-2025-10-28-3480.mp4",
+              "size": 7794395,
+              "path": "D:\\视频\\03_AI生成视频\\jimeng-2025-10-28-3480.mp4"
+            },
+            {
+              "name": "jimeng-2025-10-28-5242.mp4",
+              "size": 7361480,
+              "path": "D:\\视频\\03_AI生成视频\\jimeng-2025-10-28-5242.mp4"
+            },
+            {
+              "name": "jimeng-2025-10-28-5968.mp4",
+              "size": 7569935,
+              "path": "D:\\视频\\03_AI生成视频\\jimeng-2025-10-28-5968.mp4"
+            },
+            {
+              "name": "jimeng-2025-10-28-7381.mp4",
+              "size": 7730397,
+              "path": "D:\\视频\\03_AI生成视频\\jimeng-2025-10-28-7381.mp4"
+            },
+            {
+              "name": "jimeng-2025-10-28-9872.mp4",
+              "size": 8134805,
+              "path": "D:\\视频\\03_AI生成视频\\jimeng-2025-10-28-9872.mp4"
+            },
+            {
+              "name": "jimeng-2026-02-10-6887-猫咪在猫砂盆拉完后，跳到沙发上睡觉.mp4",
+              "size": 4597462,
+              "path": "D:\\视频\\03_AI生成视频\\jimeng-2026-02-10-6887-猫咪在猫砂盆拉完后，跳到沙发上睡觉.mp4"
+            },
+            {
+              "name": "jimeng-2026-04-21-4803-一个美女抱着空净（注意我们空净拿在手里抱着的比例，我们空净大概直径30cm，高度....mp4",
+              "size": 8279876,
+              "path": "D:\\视频\\03_AI生成视频\\jimeng-2026-04-21-4803-一个美女抱着空净（注意我们空净拿在手里抱着的比例，我们空净大概直径30cm，高度....mp4"
+            },
+            {
+              "name": "jimeng-2026-04-21-5504-场景一： 快速切换至一个高端现代家居环境，空气净化器在一角闪烁着炫酷的灯效，展现....mp4",
+              "size": 7890863,
+              "path": "D:\\视频\\03_AI生成视频\\jimeng-2026-04-21-5504-场景一： 快速切换至一个高端现代家居环境，空气净化器在一角闪烁着炫酷的灯效，展现....mp4"
+            },
+            {
+              "name": "leohe_A_cute_ginger_tabby_cat_in_a_festive_Chinese_New_Year_s_175cd975-a7e3-4f12-a08d-5dceef292f0f_1.mp4",
+              "size": 3591264,
+              "path": "D:\\视频\\03_AI生成视频\\leohe_A_cute_ginger_tabby_cat_in_a_festive_Chinese_New_Year_s_175cd975-a7e3-4f12-a08d-5dceef292f0f_1.mp4"
+            },
+            {
+              "name": "leohe_A_cute_ginger_tabby_cat_in_a_festive_Chinese_New_Year_s_a878bf64-953e-4627-b8fb-ed0372bc5507_2.mp4",
+              "size": 2591587,
+              "path": "D:\\视频\\03_AI生成视频\\leohe_A_cute_ginger_tabby_cat_in_a_festive_Chinese_New_Year_s_a878bf64-953e-4627-b8fb-ed0372bc5507_2.mp4"
+            },
+            {
+              "name": "leohe_httpss.mj.runU2Zdx_CVZbw_--ar_73128_--motion_high_--vid_802e8d03-3b0a-49fa-9dcd-0c0995a6eee1_0.mp4",
+              "size": 2538079,
+              "path": "D:\\视频\\03_AI生成视频\\leohe_httpss.mj.runU2Zdx_CVZbw_--ar_73128_--motion_high_--vid_802e8d03-3b0a-49fa-9dcd-0c0995a6eee1_0.mp4"
+            },
+            {
+              "name": "leohe_httpss.mj.runU2Zdx_CVZbw_--ar_73128_--motion_high_--vid_b3f5c729-7f08-463c-b312-3040a0e31abe_1.mp4",
+              "size": 2347495,
+              "path": "D:\\视频\\03_AI生成视频\\leohe_httpss.mj.runU2Zdx_CVZbw_--ar_73128_--motion_high_--vid_b3f5c729-7f08-463c-b312-3040a0e31abe_1.mp4"
+            },
+            {
+              "name": "两只猫咪在客厅_A猫问B猫：“你每天掉落的猫毛都是怎么解决的啊！”_B猫回答：“我用的家超宠物空气净化器啊”_然后镜头给到家超宠物空气净化器_两只猫哈哈大笑_开始跳舞.mp4",
+              "size": 4622991,
+              "path": "D:\\视频\\03_AI生成视频\\两只猫咪在客厅_A猫问B猫：“你每天掉落的猫毛都是怎么解决的啊！”_B猫回答：“我用的家超宠物空气净化器啊”_然后镜头给到家超宠物空气净化器_两只猫哈哈大笑_开始跳舞.mp4"
+            },
+            {
+              "name": "同一个家庭场景，刚刚那个正在用洗地机打扫的人还在忙，明显已经很疲惫。这时另一个人从侧面自然走进画面，不是强行打断，而是带_15c444.mp4",
+              "size": 7193320,
+              "path": "D:\\视频\\03_AI生成视频\\同一个家庭场景，刚刚那个正在用洗地机打扫的人还在忙，明显已经很疲惫。这时另一个人从侧面自然走进画面，不是强行打断，而是带_15c444.mp4"
+            },
+            {
+              "name": "家居客厅场景，地面有明显猫毛和零碎毛絮，整体是日常养宠家庭的真实环境。镜头从地面超低机位开始，贴近地板，先看到地上的毛发_6709a2.mp4",
+              "size": 8116526,
+              "path": "D:\\视频\\03_AI生成视频\\家居客厅场景，地面有明显猫毛和零碎毛絮，整体是日常养宠家庭的真实环境。镜头从地面超低机位开始，贴近地板，先看到地上的毛发_6709a2.mp4"
+            },
+            {
+              "name": "猫喝水镜头0829整理-16.mp4",
+              "size": 5060448,
+              "path": "D:\\视频\\03_AI生成视频\\猫喝水镜头0829整理-16.mp4"
+            },
+            {
+              "name": "画面一：客厅傍晚，暖光灯打开，沙发上铺着毛毯，猫端坐在正中间，姿态很“审判官”，尾巴轻轻摆动，镜头慢慢推进。 猫（低沉语_1af6fa.mp4",
+              "size": 5069403,
+              "path": "D:\\视频\\03_AI生成视频\\画面一：客厅傍晚，暖光灯打开，沙发上铺着毛毯，猫端坐在正中间，姿态很“审判官”，尾巴轻轻摆动，镜头慢慢推进。 猫（低沉语_1af6fa.mp4"
+            },
+            {
+              "name": "画面中是一只卡通形象的小狗，毛色为浅棕色，有着大大的黑色眼睛，眼.mp4",
+              "size": 6487616,
+              "path": "D:\\视频\\03_AI生成视频\\画面中是一只卡通形象的小狗，毛色为浅棕色，有着大大的黑色眼睛，眼.mp4"
+            }
+          ],
+          "done": 147129212,
+          "total": 202638804,
+          "recalled": false
+        },
+        {
+          "message_id": "894a38bb-fe45-4915-a7be-55c665b88793",
+          "direction": "in",
+          "from_name": "zsj",
+          "from_id": "67e00365e571",
+          "to_id": "e0a539fce141",
+          "batch_id": "42e7258c-1bcf-4759-a4ca-21920f9f3bc4",
+          "text": "买点面，回家自己做",
+          "ts": 1796107103.9007092,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "6cfb8315-2ba4-40c1-9a29-e7668b8db471",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "67e00365e571",
+          "batch_id": "b7e6926f-d78e-4422-95db-248d7d669201",
+          "text": "……",
+          "ts": 1796107145.4952679,
+          "status": "delivered",
+          "recalled": false
+        },
+        {
+          "message_id": "8974deb2-cf69-4f91-9e4b-278f61b2e39c",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "67e00365e571",
+          "batch_id": "96eb5d53-328e-4faa-81b6-4af7fc4e58a5",
+          "text": "不吃那种面",
+          "ts": 1796107151.5986886,
+          "status": "delivered",
+          "recalled": false
+        }
+      ],
+      "peer_version": "V4.8.3",
+      "peer_platform": "windows"
+    },
+    "dc083c169df2": {
+      "peer_name": "",
+      "unread": 0,
+      "messages": [
+        {
+          "message_id": "1799277e-1e76-4d27-b8e8-b2c2fcb7ed0f",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "dc083c169df2",
+          "batch_id": "060b5ee6-91b4-4c71-937d-78b944f39c33",
+          "text": "111",
+          "ts": 1796107786.686266,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "0fb18843-bd22-47e8-a776-fe4ef0e30d56",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "dc083c169df2",
+          "batch_id": "76ebcc81-77d0-4423-ae9d-32eb0c06fab5",
+          "text": "1111",
+          "ts": 1796107787.7341626,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "c091a6fa-c679-4830-b32a-35f2e91ade69",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "dc083c169df2",
+          "batch_id": "ee4b92a3-9e81-4545-b900-86d169052cdf",
+          "text": "1111",
+          "ts": 1796107788.7662916,
+          "status": "read",
+          "recalled": false
+        },
+        {
+          "message_id": "e18e84ba-cff6-4967-ade5-205d90a6a4fc",
+          "kind": "file",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "dc083c169df2",
+          "text": "",
+          "ts": 1796107850.9699624,
+          "status": "已完成",
+          "task_id": "fcb47456-7d51-4c30-8728-226f18629c45",
+          "files": [
+            {
+              "name": "JDrop_V4.8.4_macOS_arm64.zip",
+              "size": 146262894,
+              "path": "E:\\JDrop\\V4.8.4\\dist\\JDrop_V4.8.4_macOS_arm64.zip"
+            }
+          ],
+          "done": 146262894,
+          "total": 146262894,
+          "recalled": false
+        }
+      ],
+      "peer_version": "V4.8.4",
+      "peer_platform": "macos"
+    },
+    "5093401b934e": {
+      "peer_name": "",
+      "unread": 0,
+      "messages": [
+        {
+          "message_id": "70c89e57-6afc-47f8-b806-2d67b5e19d4c",
+          "direction": "out",
+          "from_id": "e0a539fce141",
+          "to_id": "5093401b934e",
+          "batch_id": "79a47bae-207e-461f-81a2-a728589ef472",
+          "text": "666",
+          "ts": 1796108487.460845,
+          "status": "read",
+          "recalled": false
+        }
+      ],
+      "peer_version": "V4.8.4",
+      "peer_platform": "macos"
+    }
+  },
+  "outbox": [],
+  "batches": {
+    "a67e3814-b690-4f06-9dff-ef300f66fb86": {
+      "peer_ids": [
+        "1885d34b8528",
+        "6422d1d9c3c5",
+        "d78465c5da2d",
+        "d4418cb728d9"
+      ],
+      "state": {
+        "1885d34b8528": "read",
+        "6422d1d9c3c5": "delivered",
+        "d78465c5da2d": "read",
+        "d4418cb728d9": "read"
+      }
+    },
+    "c405d696-8479-423a-9750-138e54fdb74a": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "5602992f-a058-4631-9f05-c2c1724fdec8": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "c8ffead5-9f21-4d81-a906-02a8e481bda0": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "dcb55705-7eef-4560-b1fd-e4e61bff0ea8": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "5793c38a-3740-4771-9e25-f425f3d9a911": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "f0ab125b-b39f-49d9-ab81-51c628aabab4": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "06aceb44-727a-4bae-a3f6-f7522ff828da": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "8ec31488-f870-4f59-86a4-bce850aa0b2d": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "24189a96-b765-42bf-9d0b-2bf59a6bd6b0": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "57a7414b-1151-44a9-88d1-16129fed72f7": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "faba6f33-c35e-4e2b-a1b9-a67217dc19fc": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "23d60401-060f-4ccf-9eb6-3f0a2341d91e": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "bffacfa6-a222-4df0-b81e-422d9455a33e": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "f32a10ec-691c-496e-9013-60b7c3d5d670": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "0977af68-9364-4388-8f8f-0ad907b65872": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "472faf87-7cdd-47d7-ac7c-98736ee01874": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "89067f56-2096-4943-b0ef-ad25ee85de08": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "e5ea4704-922a-41fb-93e9-2b532f53b81e": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "76d5620c-25c5-4d7f-84f0-e6cf690a355f": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "d2d3feb5-ddd9-499d-a510-949f27074f27": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "fb3154b5-e175-4ca9-b98f-c059fbc8bb66": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "7a53b038-6438-4a5e-87b3-c98707dc7744": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "f312fa1a-104b-45e6-be1a-badec03f76ab": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "cd215437-f888-4826-a70f-8b260d31efc8": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "delivered"
+      }
+    },
+    "cbad1cb4-5481-45e4-82f4-950f628965bb": {
+      "peer_ids": [
+        "67e00365e571"
+      ],
+      "state": {
+        "67e00365e571": "read"
+      }
+    },
+    "0d645fed-3159-49f6-b6ed-3075f28ddb5c": {
+      "peer_ids": [
+        "67e00365e571"
+      ],
+      "state": {
+        "67e00365e571": "read"
+      }
+    },
+    "72c6175d-617b-4361-8455-1e305162c2ca": {
+      "peer_ids": [
+        "67e00365e571"
+      ],
+      "state": {
+        "67e00365e571": "read"
+      }
+    },
+    "5db2ef60-1cf4-4cce-b136-b936cf62629d": {
+      "peer_ids": [
+        "67e00365e571"
+      ],
+      "state": {
+        "67e00365e571": "read"
+      }
+    },
+    "aa6ddf8c-64f4-4ffc-906b-245bfaceab57": {
+      "peer_ids": [
+        "67e00365e571"
+      ],
+      "state": {
+        "67e00365e571": "read"
+      }
+    },
+    "ba304442-1403-4d6e-937f-8125d47d6060": {
+      "peer_ids": [
+        "67e00365e571"
+      ],
+      "state": {
+        "67e00365e571": "read"
+      }
+    },
+    "f6397ccf-514d-4d20-93e8-0a8fd01dab96": {
+      "peer_ids": [
+        "67e00365e571"
+      ],
+      "state": {
+        "67e00365e571": "read"
+      }
+    },
+    "3c50f316-2312-4738-9bd2-2cc8698e8923": {
+      "peer_ids": [
+        "67e00365e571"
+      ],
+      "state": {
+        "67e00365e571": "read"
+      }
+    },
+    "5af75786-9d1b-4f42-98d7-0021eeeaaca1": {
+      "peer_ids": [
+        "67e00365e571"
+      ],
+      "state": {
+        "67e00365e571": "read"
+      }
+    },
+    "9042502f-a204-4212-a965-27120fba82ec": {
+      "peer_ids": [
+        "67e00365e571"
+      ],
+      "state": {
+        "67e00365e571": "read"
+      }
+    },
+    "f87d0880-27b3-48da-95eb-0f4f4f3dc3d8": {
+      "peer_ids": [
+        "67e00365e571"
+      ],
+      "state": {
+        "67e00365e571": "read"
+      }
+    },
+    "4abb6508-b831-4a29-8d5a-34eec09965cb": {
+      "peer_ids": [
+        "67e00365e571"
+      ],
+      "state": {
+        "67e00365e571": "read"
+      }
+    },
+    "77fc8816-a4ab-4a91-9968-1dedc8f69fc7": {
+      "peer_ids": [
+        "67e00365e571"
+      ],
+      "state": {
+        "67e00365e571": "read"
+      }
+    },
+    "d3d26146-c171-4e28-b813-29431b534ee0": {
+      "peer_ids": [
+        "67e00365e571"
+      ],
+      "state": {
+        "67e00365e571": "delivered"
+      }
+    },
+    "b7e6926f-d78e-4422-95db-248d7d669201": {
+      "peer_ids": [
+        "67e00365e571"
+      ],
+      "state": {
+        "67e00365e571": "delivered"
+      }
+    },
+    "96eb5d53-328e-4faa-81b6-4af7fc4e58a5": {
+      "peer_ids": [
+        "67e00365e571"
+      ],
+      "state": {
+        "67e00365e571": "delivered"
+      }
+    },
+    "060b5ee6-91b4-4c71-937d-78b944f39c33": {
+      "peer_ids": [
+        "dc083c169df2"
+      ],
+      "state": {
+        "dc083c169df2": "read"
+      }
+    },
+    "76ebcc81-77d0-4423-ae9d-32eb0c06fab5": {
+      "peer_ids": [
+        "dc083c169df2"
+      ],
+      "state": {
+        "dc083c169df2": "read"
+      }
+    },
+    "ee4b92a3-9e81-4545-b900-86d169052cdf": {
+      "peer_ids": [
+        "dc083c169df2"
+      ],
+      "state": {
+        "dc083c169df2": "read"
+      }
+    },
+    "79a47bae-207e-461f-81a2-a728589ef472": {
+      "peer_ids": [
+        "5093401b934e"
+      ],
+      "state": {
+        "5093401b934e": "read"
+      }
+    }
+  }
+}
