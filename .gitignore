@@ -28,3 +28,9 @@ src/rec_trace.txt
 # 系统文件
 Thumbs.db
 .DS_Store
+
+tests/tmp_*/
+tests/tmp_diag.py
+tests/shots_run.log
+tests/reg_*.log
+

@@ -2782,6 +2782,7 @@ class SenderEngine:
                     pass
 
             speed_win = deque(maxlen=30)
+            self.tasks.update(task_id, status="传输中")
             for f in task["files"]:
                 if self._is_cancelled(task_id):
                     self.tasks.update(task_id, status=STATUS_CANCELLED)
@@ -2870,7 +2871,10 @@ class SenderEngine:
                 if resume_offset > 0:
                     fp.seek(resume_offset)
                 while sent < remaining:
-                    pause_ev.wait()
+                    if not pause_ev.is_set():
+                        self.tasks.update(task_id, status=STATUS_PAUSED)
+                        pause_ev.wait()
+                        self.tasks.update(task_id, status="传输中")
                     if self._is_cancelled(task_id):
                         return False, "已取消"
                     chunk = fp.read(min(CHUNK_SIZE, remaining - sent))
