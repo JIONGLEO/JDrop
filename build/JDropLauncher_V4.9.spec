@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-# JDropLauncher V4.8.4：启动器/更新器，纯标准库，目标体积 ~7MB
+# JDropLauncher V4.9：启动器/更新器，纯标准库，目标体积 ~7MB
 import os
 ROOT = os.path.dirname(SPECPATH)
 RES = os.path.join(ROOT, "resources")
@@ -22,4 +22,5 @@ exe = EXE(
     version=os.path.join(ROOT, "build", "version_launcher.py"),
     icon=[os.path.join(RES, "app_icon.ico")],
 )
+
 

@@ -6,13 +6,14 @@ VSVersionInfo(
         StringFileInfo([StringTable(u'080404B0', [
             StringStruct(u'CompanyName', u'小囧同学'),
             StringStruct(u'FileDescription', u'JDrop 启动器 / 更新器'),
-            StringStruct(u'FileVersion', u'4.8.4.0'),
+            StringStruct(u'FileVersion', u'4.9.0.0'),
             StringStruct(u'LegalCopyright', u'Copyright © 2026 小囧同学'),
             StringStruct(u'OriginalFilename', u'JDropLauncher.exe'),
             StringStruct(u'ProductName', u'JDropLauncher'),
-            StringStruct(u'ProductVersion', u'4.8.4.0'),
+            StringStruct(u'ProductVersion', u'4.9.0.0'),
         ])]),
         VarFileInfo([VarStruct(u'Translation', [0x0804, 0x04B0])]),
     ],
 )
+
 

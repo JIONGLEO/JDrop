@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
-# JDrop · 局域网传输助手 V4.8.4 Windows x64 onefile 主程序打包配置
-# 命名：V4.8.4 起输出固定名 JDrop.exe（安装目录内），由安装器内嵌分发。
+# JDrop · 局域网传输助手 V4.9 Windows x64 onefile 主程序打包配置
+# 命名：V4.9 起输出固定名 JDrop.exe（安装目录内），由安装器内嵌分发。
 # 体积策略沿用 V4.8.1/4.8.2：TOC 层剔除未用 Qt DLL / 翻译 / PIL 编解码器。
 # 新增模块：mobile_web（手机 PWA）/ update_checker（GitHub 更新）/
 #           qt_mobile_dialog / qt_update_dialog / segno（纯 Python 二维码）。
@@ -56,6 +56,7 @@ a = Analysis(
         "file_categories", "time_service", "single_instance", "system_info",
         "network_tools", "firewall_tools", "user_data",
         "mobile_web", "update_checker", "qt_mobile_dialog", "qt_update_dialog", "segno",
+        "device_registry", "transfer_router", "gateway_link", "qt_pages_home",
         "PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtSvg",
     ],
     hookspath=[],
@@ -115,4 +116,5 @@ exe = EXE(
     version=os.path.join(ROOT, "file_version_info.py"),
     icon=[os.path.join(RES, "app_icon.ico")],
 )
+
 

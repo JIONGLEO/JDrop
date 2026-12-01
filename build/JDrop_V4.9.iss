@@ -1,8 +1,8 @@
-; JDrop V4.8.4 安装器 —— Inno Setup 标准向导
+; JDrop V4.9 安装器 —— Inno Setup 标准向导
 ; 单一分发产物：双击 → 选目录 → 安装 → 自动启动；覆盖安装保留用户数据。
 #define MyAppName "JDrop"
 #define MyAppSubtitle "局域网传输助手"
-#define MyAppVersion "4.8.4"
+#define MyAppVersion "4.9"
 #define MyAppPublisher "小囧同学"
 #define MyAppURL "https://github.com/JIONGLEO/JDrop"
 #define MyAppExeName "JDrop.exe"
@@ -22,7 +22,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 OutputDir=..\dist
-OutputBaseFilename=JDrop_V4.8.4_Setup
+OutputBaseFilename=JDrop_V4.9_Setup
 SetupIconFile=..\resources\app_icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName} · {#MyAppSubtitle}
@@ -32,11 +32,11 @@ WizardStyle=modern
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-VersionInfoVersion=4.8.4.0
+VersionInfoVersion=4.9.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} · {#MyAppSubtitle} 安装程序
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=4.8.4.0
+VersionInfoProductVersion=4.9.0
 ; 运行中检测：主程序持有该互斥量；安装时自动请求关闭旧版
 AppMutex=LAN_Drop_XiaoJiong_SingleInstance
 CloseApplications=yes
@@ -94,3 +94,4 @@ begin
     end;
   end;
 end;
+
