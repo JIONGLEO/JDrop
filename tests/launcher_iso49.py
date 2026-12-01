@@ -89,7 +89,10 @@ def run_launcher(staged, target, version):
 
 
 def main():
+    kill(str(ISO / "JDrop.exe"))
     if ISO.exists():
+        shutil.rmtree(ISO, ignore_errors=True)
+        time.sleep(1.0)
         shutil.rmtree(ISO, ignore_errors=True)
     ISO.mkdir(parents=True)
     real = DIST / "JDrop.exe"
@@ -118,9 +121,10 @@ def main():
     # H：真实新包 → 健康通过 + 备份清理
     good = ISO / "staged_good.exe"
     shutil.copy2(real, good)
+    good_sha = sha(good)
     rc = run_launcher(good, target, "V4.9")
     check("H 应用返回成功", rc == 0, f"rc={rc}")
-    check("H 目标=新包SHA", sha(target) == sha(good))
+    check("H 目标=新包SHA", sha(target) == good_sha)
     check("H 健康后无备份残留", not target.with_suffix(".exe.old").exists())
     check("H 新版IPC应答V4.9", ipc_version().lstrip("vV").lower() == "4.9")
     kill(str(ISO / "JDrop.exe"))
@@ -128,7 +132,9 @@ def main():
 
     # M：版本门不符 → 超时回滚
     shutil.copy2(real, target)
-    rc = run_launcher(good, target, "v9.9.9")
+    good2 = ISO / "staged_m.exe"
+    shutil.copy2(real, good2)
+    rc = run_launcher(good2, target, "v9.9.9")
     check("M 版本不符返回失败", rc != 0, f"rc={rc}")
     check("M 回滚后目标=旧版SHA", sha(target) == old_sha)
     kill(str(ISO / "JDrop.exe"))

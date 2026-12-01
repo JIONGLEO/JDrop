@@ -165,9 +165,9 @@ class Backend:
             if route is None or not route.get("online"):
                 failed.append(t)
                 continue
-            if route["kind"] == "native":
+            if route["kind"] in ("native", "native-local"):
                 native.append(t)
-            elif route["gateway_id"] == self.cfg["device_id"]:
+            elif route.get("gateway_id") == self.cfg["device_id"]:
                 self.mobile.push_message(route["sid"], dict(msg))
             else:
                 peer = self.discovery.get_peer(route["gateway_id"])

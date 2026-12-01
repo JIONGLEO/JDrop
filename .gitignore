@@ -34,3 +34,6 @@ tests/tmp_diag.py
 tests/shots_run.log
 tests/reg_*.log
 
+tests/*run*.log
+build_v49*.log
+

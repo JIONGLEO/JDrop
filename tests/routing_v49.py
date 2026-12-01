@@ -241,6 +241,11 @@ def main():
                               b.http("GET", "/api/m/message/inbox", token=y["token"])[1]
                               ["data"]["messages"]))
         check("Y inbox 收到跨网关文字", bool(ok))
+        # 网页 → 所属网关本机（native-local 路由，回归 KeyError:'gateway_id'）
+        st, d = a.http("POST", "/api/m/message/send",
+                       {"targets": [a.did], "text": "给本机电脑的文字"},
+                       x["token"])
+        check("X→本网关电脑 文字发送 200", st == 200 and d.get("ok"), str(d))
 
         # ---- 多目标混合 + 单目标失败不影响其他 ----
         blob4 = os.urandom(512 * 1024)

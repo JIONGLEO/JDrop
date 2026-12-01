@@ -751,7 +751,7 @@ def handle(handler, ctx, parsed):
         # 网页视角：所属网关本身也是一台可达原生设备
         if ctx.cfg["device_id"] != me:
             devs.append({"id": ctx.cfg["device_id"], "name": ctx.host_name,
-                         "kind": "native", "online": True,
+                         "kind": "native", "online": True, "is_host": True,
                          "gateway_id": ctx.cfg["device_id"],
                          "ip": handler.client_address[0], "port": ctx.http_port,
                          "version": core.APP_VERSION, "platform": core.APP_PLATFORM})
@@ -1090,6 +1090,12 @@ input[type=text]{width:100%;font:inherit;padding:12px;border:1px solid var(--bor
 .upitem{padding:10px 0;border-bottom:1px solid var(--border)}
 .upitem:last-child{border-bottom:none}
 .upitem .row{justify-content:space-between}
+.dev{display:flex;align-items:center;gap:10px;min-height:48px;padding:10px 12px;border:1px solid var(--border);border-radius:12px;margin-top:8px;cursor:pointer;background:var(--card)}
+.dev.sel{border-color:var(--pri);box-shadow:0 0 0 1px var(--pri) inset}
+.dev.off{opacity:.55}
+.dev .nm{flex:1;min-width:0;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dev .ck{width:22px;height:22px;border-radius:50%;border:2px solid var(--border);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:13px;color:#fff}
+.dev.sel .ck{background:var(--pri);border-color:var(--pri)}
 </style>
 </head>
 <body>
@@ -1116,7 +1122,7 @@ input[type=text]{width:100%;font:inherit;padding:12px;border:1px solid var(--bor
 <!-- 工作台 -->
 <div id="app" class="hidden">
   <div class="card">
-    <h2>发送文件到电脑 <span class="tag" id="policy"></span></h2>
+    <h2>发送文件 <span class="tag" id="policy"></span></h2>
     <p class="muted">支持多选与拍照；大文件自动分块传输，中断后回到本页可断点续传。</p>
     <div style="height:10px"></div>
     <div class="row">
@@ -1125,7 +1131,18 @@ input[type=text]{width:100%;font:inherit;padding:12px;border:1px solid var(--bor
     </div>
     <input type="file" id="fileinput" multiple class="hidden">
     <input type="file" id="caminput" accept="image/*" capture="environment" class="hidden">
+    <div style="height:12px"></div>
+    <h2 style="font-size:14px;margin-bottom:2px">选择接收设备 <span class="muted" id="selcount"></span></h2>
+    <div id="devs"><p class="muted">设备列表加载中…</p></div>
     <div id="uploads"></div>
+  </div>
+  <div class="card">
+    <h2>发文字 / 链接 <span class="tag">次级入口</span></h2>
+    <div class="row">
+      <input type="text" id="msgtext" placeholder="短文本或链接，发给已选设备" autocomplete="off">
+      <button id="msgsend" class="ghost" style="flex-shrink:0">发送</button>
+    </div>
+    <div id="inbox" style="margin-top:8px"></div>
   </div>
   <div class="card">
     <h2>电脑发来的文件</h2>
@@ -1157,18 +1174,41 @@ function guessName(){const ua=navigator.userAgent;if(/iPhone/.test(ua))return'iP
 function saveIdentity(d){S.token=d.token;S.sid=d.session_id;S.cred=d.token;S.dev=d.device_id||'';localStorage.setItem('jdrop_cred',S.cred);localStorage.setItem('jdrop_dev',S.dev);localStorage.setItem('jdrop_sid',S.sid);}
 async function pair(code){const name=$('devname').value.trim()||guessName();try{const r=await fetch('/api/m/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,device_name:name,credential:S.cred})});const d=await r.json();if(!r.ok){toast(d.msg||'接入失败');return;}saveIdentity(d.data);enter(d.data);}catch(e){toast('网络错误：'+e.message);}}
 async function resume(){const r=await fetch('/api/m/resume_session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:S.cred})});const d=await r.json();if(!r.ok){const e=new Error(d.msg||'恢复失败');e.code=d.code;throw e;}saveIdentity(d.data);enter(d.data);}
-function enter(data){$('pair').classList.add('hidden');$('app').classList.remove('hidden');if(data&&data.host)$('hostline').textContent=data.host.name+' · '+data.host.platform_label+' · '+data.host.version;$('sessinfo').textContent='已接入 · '+(data&&data.name?data.name+' · ':'')+'身份长期保存于本浏览器';refreshInfo();refreshFiles();restoreUploads();}
+function enter(data){$('pair').classList.add('hidden');$('app').classList.remove('hidden');if(data&&data.host)$('hostline').textContent=data.host.name+' · '+data.host.platform_label+' · '+data.host.version;$('sessinfo').textContent='已接入 · '+(data&&data.name?data.name+' · ':'')+'身份长期保存于本浏览器';refreshInfo();refreshFiles();restoreUploads();refreshDevs();refreshInbox();}
 async function refreshInfo(){try{const d=await api('/api/m/info');$('policy').textContent='接收策略：'+d.policy_label;$('hostline').textContent=d.host.name+' · '+d.host.platform_label+' · '+d.host.version;}catch(e){}}
 async function refreshFiles(){try{const d=await api('/api/m/files');const box=$('downloads');if(!d.files.length){box.innerHTML='<p class="muted">暂无文件。在电脑端「手机互传」窗口选择文件推送给本设备。</p>';return;}box.innerHTML='';for(const f of d.files){const div=document.createElement('div');div.className='file';const nm=document.createElement('span');nm.className='nm';nm.textContent=f.name;const sz=document.createElement('span');sz.className='sz';sz.textContent=fmt(f.size);div.append(nm,sz);if(f.exists){const a=document.createElement('a');a.textContent='下载';a.href='/api/m/download?id='+encodeURIComponent(f.id)+'&token='+encodeURIComponent(S.token);a.download=f.name;div.append(a);}else{const t=document.createElement('span');t.className='tag err';t.textContent='已失效';div.append(t);}box.append(div);}}catch(e){}}
+// ---- V4.9 统一设备列表与多目标（规范 §52/§92）----
+const SEL=new Set();let DEVS=[];let HOSTDEV='';const OFFWARN={};
+async function refreshDevs(){try{const d=await api('/api/m/devices');DEVS=d.devices||[];
+if(!HOSTDEV){const h=DEVS.find(x=>x.is_host);HOSTDEV=h?h.id:'';if(HOSTDEV&&!SEL.size)SEL.add(HOSTDEV);}
+for(const s of SEL){const dv=DEVS.find(x=>x.id===s);if(dv&&!dv.online&&!OFFWARN[s]){OFFWARN[s]=1;toast('已选设备「'+dv.name+'」离线：发送时将失败或等待其恢复，不会静默改目标');}}
+renderDevs();}catch(e){}}
+function renderDevs(){const box=$('devs');box.innerHTML='';
+if(!DEVS.length){box.innerHTML='<p class="muted">暂无其他可达设备。</p>';}
+for(const d of DEVS){const row=document.createElement('div');row.className='dev'+(SEL.has(d.id)?' sel':'')+(d.online?'':' off');
+row.innerHTML='<span class="ck">'+(SEL.has(d.id)?'✓':'')+'</span><span class="nm"></span><span class="tag">'+(d.kind==='web'?'网页设备':'电脑')+'</span><span class="tag '+(d.online?'ok':'')+'">'+(d.online?'在线':'离线')+'</span>';
+row.querySelector('.nm').textContent=d.name;
+row.onclick=()=>{if(!d.online){toast('「'+d.name+'」离线，不能选为目标');return;}if(SEL.has(d.id))SEL.delete(d.id);else SEL.add(d.id);renderDevs();};
+box.append(row);}
+$('selcount').textContent='已选 '+SEL.size+' 台';}
+function devName(id){const d=DEVS.find(x=>x.id===id);return d?d.name:id.slice(0,6);}
+async function pollTransfer(u,tid){const tick=async()=>{if(!UPS[u.uid])return;try{const d=await api('/api/m/transfer/status?transfer_id='+encodeURIComponent(tid));
+const ent=Object.entries(d.targets||{});const term=ent.filter(([k,v])=>v.state==='完成'||v.state==='失败');
+u.msg=ent.map(([k,v])=>devName(k)+'：'+v.state+(v.msg&&v.state==='失败'?'（'+v.msg+'）':'')).join('；');
+if(term.length===ent.length&&ent.length){const bad=term.filter(([k,v])=>v.state==='失败').length;u.state=bad?'partial':'done';u.msg=(bad?'部分目标失败：':'全部目标已接收：')+u.msg;upRow(u);saveUps();return;}
+upRow(u);}catch(e){}setTimeout(tick,2000);};tick();}
 // ---- 上传队列（含断点续传）----
 const UPS={};
 function saveUps(){const o={};for(const k in UPS){const u=UPS[k];if(u.file)o[k]={uid:u.uid,name:u.name,size:u.size,state:u.state};}sessionStorage.setItem('jdrop_ups',JSON.stringify(o));}
-function upRow(u){let row=$('up_'+u.uid);if(!row){row=document.createElement('div');row.className='upitem';row.id='up_'+u.uid;row.innerHTML='<div class="row"><span class="nm" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px"></span><span class="tag"></span></div><div class="bar"><i></i></div><div class="muted st" style="margin-top:4px"></div>';$('uploads').prepend(row);}row.querySelector('.nm').textContent=u.name;const tag=row.querySelector('.tag');tag.textContent=u.state==='done'?'已完成':u.state==='pending'?'等待电脑确认':u.state==='denied'?'已拒绝':u.state==='error'?'失败':fmt(u.size);tag.className='tag '+(u.state==='done'?'ok':u.state==='pending'?'warn':u.state==='denied'||u.state==='error'?'err':'');row.querySelector('.bar i').style.width=(u.size?Math.min(100,(u.offset||0)*100/u.size):0)+'%';row.querySelector('.st').textContent=u.msg||'';return row;}
-async function startUpload(file,existingUid){const uid=existingUid||null;let d;try{if(uid){d=await api('/api/m/upload/status?upload_id='+uid);d.upload_id=uid;d.size=file.size;d.name=file.name;d.chunk_size=S.chunk;}else{d=await api('/api/m/upload/init',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:file.name,size:file.size})});}}catch(e){toast(file.name+'：'+e.message);return;}const u=UPS[d.upload_id]={uid:d.upload_id,file,name:file.name,size:file.size,offset:d.offset||0,state:d.state||'receiving',msg:''};upRow(u);saveUps();if(u.state==='pending'){pollPending(u);return;}runUpload(u);}
+function upRow(u){let row=$('up_'+u.uid);if(!row){row=document.createElement('div');row.className='upitem';row.id='up_'+u.uid;row.innerHTML='<div class="row"><span class="nm" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px"></span><span class="tag"></span></div><div class="bar"><i></i></div><div class="muted st" style="margin-top:4px"></div>';$('uploads').prepend(row);}row.querySelector('.nm').textContent=u.name;const tag=row.querySelector('.tag');tag.textContent=u.state==='done'?'已完成':u.state==='partial'?'部分失败':u.state==='routed'?'投递中':u.state==='pending'?'等待电脑确认':u.state==='denied'?'已拒绝':u.state==='error'?'失败':fmt(u.size);tag.className='tag '+(u.state==='done'?'ok':u.state==='pending'||u.state==='routed'?'warn':u.state==='denied'||u.state==='error'||u.state==='partial'?'err':'');row.querySelector('.bar i').style.width=(u.size?Math.min(100,(u.offset||0)*100/u.size):0)+'%';row.querySelector('.st').textContent=u.msg||'';return row;}
+async function startUpload(file,existingUid){if(!SEL.size){toast('请先选择接收设备');return;}const uid=existingUid||null;let d;try{if(uid){d=await api('/api/m/upload/status?upload_id='+uid);d.upload_id=uid;d.size=file.size;d.name=file.name;d.chunk_size=S.chunk;}else{d=await api('/api/m/upload/init',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:file.name,size:file.size,targets:Array.from(SEL)})});}}catch(e){toast(file.name+'：'+e.message);return;}const u=UPS[d.upload_id]={uid:d.upload_id,file,name:file.name,size:file.size,offset:d.offset||0,state:d.state||'receiving',msg:''};upRow(u);saveUps();if(u.state==='pending'){pollPending(u);return;}runUpload(u);}
 async function pollPending(u){upRow(u);const tick=async()=>{if(!UPS[u.uid])return;try{const d=await api('/api/m/upload/status?upload_id='+u.uid);u.offset=d.offset;if(d.state==='receiving'){u.state='receiving';u.msg='电脑已同意，开始传输';upRow(u);runUpload(u);return;}if(d.state==='denied'){u.state='denied';u.msg='电脑端已拒绝接收';upRow(u);saveUps();return;}u.msg='等待电脑端确认…';upRow(u);}catch(e){u.state='error';u.msg=e.message;upRow(u);return;}setTimeout(tick,2500);};tick();}
 async function runUpload(u){u.state='receiving';while(u.offset<u.size){const end=Math.min(u.offset+S.chunk,u.size);const blob=u.file.slice(u.offset,end);try{const r=await fetch('/api/m/upload/chunk?upload_id='+u.uid+'&offset='+u.offset,{method:'POST',headers:{'X-M-Token':S.token,'Content-Type':'application/octet-stream'},body:blob});const d=await r.json();if(!r.ok){if(r.status===409){u.state='pending';u.msg='等待电脑端确认…';upRow(u);pollPending(u);return;}throw new Error(d.msg||'分片失败');}u.offset=d.data.offset;u.msg='传输中 '+fmt(u.offset)+' / '+fmt(u.size);upRow(u);}catch(e){u.state='error';u.msg='中断：'+e.message+'（回到本页可续传）';upRow(u);saveUps();const retry=async()=>{await new Promise(r=>setTimeout(r,3000));if(!UPS[u.uid]||u.state!=='error')return;try{const d=await api('/api/m/upload/status?upload_id='+u.uid);if(d.state==='receiving'){u.offset=d.offset;u.state='receiving';u.msg='已重连，续传中';runUpload(u);return;}if(d.state==='pending'){u.state='pending';pollPending(u);return;}}catch(e2){}retry();};retry();return;}}
-try{const d=await api('/api/m/upload/finish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({upload_id:u.uid})});u.state='done';u.offset=u.size;u.msg='已保存到电脑接收目录';upRow(u);saveUps();toast(u.name+' 发送完成');refreshInfo();}catch(e){u.state='error';u.msg=e.message;upRow(u);}}
-function restoreUploads(){try{const o=JSON.parse(sessionStorage.getItem('jdrop_ups')||'{}');const pend=Object.values(o).filter(x=>x.state!=='done'&&x.state!=='denied');if(pend.length)toast('有 '+pend.length+' 个未完成任务：重新选择同一文件即可断点续传');for(const p of pend){const u=UPS[p.uid]={uid:p.uid,file:null,name:p.name,size:p.size,offset:0,state:'error',msg:'中断任务：重新选择同一文件续传'};upRow(u);}}catch(e){}}
+try{const d=await api('/api/m/upload/finish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({upload_id:u.uid})});u.offset=u.size;
+if(d.routed){u.state='routed';u.msg='已上传网关，正在投递到目标…';upRow(u);saveUps();toast(u.name+' 已上传网关');pollTransfer(u,d.transfer_id);}
+else{u.state='done';u.msg='已保存到电脑接收目录';upRow(u);saveUps();toast(u.name+' 发送完成');}
+refreshInfo();}catch(e){u.state='error';u.msg=e.message;upRow(u);}}
+function restoreUploads(){try{const o=JSON.parse(sessionStorage.getItem('jdrop_ups')||'{}');const pend=Object.values(o).filter(x=>x.state!=='done'&&x.state!=='denied'&&x.state!=='routed'&&x.state!=='partial');if(pend.length)toast('有 '+pend.length+' 个未完成任务：重新选择同一文件即可断点续传');for(const p of pend){const u=UPS[p.uid]={uid:p.uid,file:null,name:p.name,size:p.size,offset:0,state:'error',msg:'中断任务：重新选择同一文件续传'};upRow(u);}}catch(e){}}
 $('pick').onclick=()=>$('fileinput').click();
 $('pickcam').onclick=()=>$('caminput').click();
 function handleFiles(list){for(const f of list){const dup=Object.values(UPS).find(u=>u.name===f.name&&u.size===f.size&&u.state!=='done'&&u.state!=='denied');startUpload(f,dup?dup.uid:null);}}
@@ -1176,11 +1216,13 @@ $('fileinput').onchange=e=>{handleFiles(e.target.files);e.target.value='';};
 $('caminput').onchange=e=>{handleFiles(e.target.files);e.target.value='';};
 $('pairbtn').onclick=()=>{const c=$('code').value.trim();if(!c){toast('请输入接入码');return;}pair(c);};
 $('leave').onclick=()=>{clearAuth();toast('已断开本设备连接');};
+$('msgsend').onclick=async()=>{const t=$('msgtext').value.trim();if(!t){toast('请输入文字或链接');return;}if(!SEL.size){toast('请先选择接收设备');return;}try{await api('/api/m/message/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t,targets:Array.from(SEL)})});$('msgtext').value='';toast('文字已发送');refreshInbox();}catch(e){toast(e.message);}};
+async function refreshInbox(){try{const d=await api('/api/m/message/inbox');const box=$('inbox');const ms=(d.messages||[]).slice(-5).reverse();box.innerHTML='';for(const m of ms){const p=document.createElement('p');p.className='muted';p.textContent=(m.from_name||'对方')+'：'+(m.text||'');box.append(p);}}catch(e){}}
 // 扫码直达：#c=<接入码>；已有长期凭证时随码提交，服务端恢复原设备而非新建
 const m=location.hash.match(/c=([A-Za-z0-9_-]+)/);
 if(m){history.replaceState(null,'',location.pathname);pair(m[1]);}
 else if(S.cred){resume().catch(e=>{if(e.code==='UNTRUSTED'){clearAuth('凭证已失效，请重新扫码');}else{$('pair').classList.remove('hidden');toast('网络暂不可用：身份已保留，正在自动重试');const rt=()=>{if(!S.cred)return;resume().catch(()=>setTimeout(rt,4000));};setTimeout(rt,4000);}});}
-setInterval(()=>{if(S.token){refreshFiles();}},5000);
+setInterval(()=>{if(S.token){refreshFiles();refreshDevs();}},5000);
 if('serviceWorker'in navigator){navigator.serviceWorker.register('/m/sw.js').catch(()=>{});}
 </script>
 </body>
