@@ -166,6 +166,8 @@ class MainWindow(QMainWindow):
         self.settings_page._render_about_logo()
         if self._changelog:
             self._changelog.set_theme(self.theme_name)
+        if getattr(self, "_mobile_dlg", None):
+            self._mobile_dlg.set_theme(self.theme_name)  # V4.9.1 开着的弹窗随主题
         if save:
             self.be.cfg["theme_mode"] = mode
             from qt_backend import save_config

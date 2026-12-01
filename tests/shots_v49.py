@@ -129,6 +129,14 @@ def step3():
     win.switch("settings")
     win.settings_page.switch(7)
     grab("v49f_06_settings_about.png")
+    # V4.9.1：深色逐页目视验收（记录/设置）
+    win.apply_theme("dark", save=False)
+    win.switch("records")
+    grab("v49f_05d_records_dark.png")
+    win.switch("settings")
+    win.settings_page.switch(7)
+    grab("v49f_06d_settings_dark.png")
+    win.apply_theme("light", save=False)
     # 更新弹窗：校验完成态
     u = be.updater
     pkg = TMP / "JDrop_9.9.9.exe"
@@ -155,6 +163,16 @@ def step3():
     app.processEvents()
     md.grab().save(str(OUT / "v49f_08_mobile_dialog.png"))
     print("SHOT v49f_08_mobile_dialog.png", flush=True)
+    md.set_theme("dark")
+    win.apply_theme("dark", save=False)
+    from PySide6.QtCore import QEvent
+    for _ in range(3):
+        app.processEvents()
+        app.sendPostedEvents(None, QEvent.DeferredDelete)
+    md.grab().save(str(OUT / "v49f_08d_mobile_dark.png"))
+    print("SHOT v49f_08d_mobile_dark.png", flush=True)
+    win.apply_theme("light", save=False)
+    md.set_theme("light")
     md.close()
     finish()
 
