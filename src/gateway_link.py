@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import secrets
 import threading
 import time
@@ -57,6 +58,16 @@ class GatewayLink:
     def _persist(self):
         core.save_json_atomic(TRUST_PATH, self.trust)
 
+    def _pick_secret(self, gw_id: str, received_secret: str) -> str:
+        """V4.9.5：双方互发 offer 时各自持有两个候选 secret，
+        按设备 ID 字典序确定性选取同一个（小 ID 方的提议优先），
+        否则两侧采纳不同 secret，签名互验永远 403。"""
+        ours = self._proposed.get(gw_id, "")
+        theirs = received_secret or ""
+        if ours and theirs:
+            return ours if self.ctx.cfg["device_id"] < gw_id else theirs
+        return ours or theirs
+
     def trusted(self, gw_id: str) -> dict | None:
         with self.lock:
             t = self.trust.get(gw_id)
@@ -68,7 +79,8 @@ class GatewayLink:
             pend = self.pending_offer.pop(gw_id, None)
             if pend:
                 self.trust[gw_id] = {"name": pend["name"], "fp": pend["fp"],
-                                     "secret": pend["secret"], "confirmed": True,
+                                     "secret": self._pick_secret(gw_id, pend["secret"]),
+                                     "confirmed": True,
                                      "confirmed_at": time.time()}
                 self._persist()
                 return True
@@ -85,10 +97,21 @@ class GatewayLink:
         except Exception:
             return
         if status == 200 and res.get("ok"):
+            # V4.9.5：仅当对端用户已确认（state=trusted）才落库信任。
+            # 旧实现 pending 也置 confirmed=True，任何主机回 200 即可
+            # 在本机零确认下成为受信网关（持有 secret 可签名调用全部接口）
+            if (res.get("data") or {}).get("state") != "trusted":
+                return
             with self.lock:
+                pend = self.pending_offer.pop(peer["id"], None) or {}
+                # V4.9.5：优先采用对端确认时落库的 secret（应答携带），
+                # 杜绝双方提议未互达时选取不一致
+                adopted = str((res.get("data") or {}).get("secret", "")) or \
+                    self._pick_secret(peer["id"], pend.get("secret", ""))
                 self.trust[peer["id"]] = {"name": peer.get("name", ""),
                                           "fp": peer.get("fp", ""),
-                                          "secret": secret, "confirmed": True,
+                                          "secret": adopted,
+                                          "confirmed": True,
                                           "confirmed_at": time.time()}
                 self._persist()
 
@@ -102,21 +125,24 @@ class GatewayLink:
         if not t or not ts or not nonce or not sig:
             return None
         try:
-            if abs(time.time() - float(ts)) > 30:
+            tsf = float(ts)
+            # V4.9.5：NaN 会让 abs(...) > 30 恒 False，时间窗被永久绕过
+            if not math.isfinite(tsf) or abs(time.time() - tsf) > 30:
                 return None
         except ValueError:
             return None
+        expect = _sign(t["secret"], gw_id, ts, nonce, handler.command, path,
+                       _body_sha(body))
+        if not hmac.compare_digest(expect, sig):
+            return None
+        # V4.9.5：nonce 检查+登记合并为一次持锁原子操作（旧实现两段锁，
+        # 并行重放可同时通过检查）
         with self.lock:
             now = time.time()
             self._nonce = {k: v for k, v in self._nonce.items() if now - v < 60}
             if nonce in self._nonce:
                 return None
-        expect = _sign(t["secret"], gw_id, ts, nonce, handler.command, path,
-                       _body_sha(body))
-        if not hmac.compare_digest(expect, sig):
-            return None
-        with self.lock:
-            self._nonce[nonce] = time.time()
+            self._nonce[nonce] = now
         return gw_id
 
     def _signed_headers(self, gw_id: str, method: str, path: str, body: bytes) -> dict:
@@ -171,9 +197,14 @@ class GatewayLink:
                                     "gen": int(d.get("gen", 1)),
                                     "state": d.get("state", "online"),
                                     "lease": now + LEASE, "caps": d.get("caps", [])}
-            for did, d in self.remote.items():
+            for did, d in list(self.remote.items()):
                 if d["gateway_id"] == gw_id and did not in seen:
                     d["state"] = "offline"     # 撤销在线路由，保留身份
+                    d.setdefault("offline_since", now)
+                # V4.9.5：离线超 7 天的远端身份驱逐，防无限残留
+                if d["state"] == "offline" and \
+                        now - d.get("offline_since", now) > 7 * 86400:
+                    self.remote.pop(did, None)
 
     def _sync(self, peer: dict):
         body = json.dumps({"since": 0}).encode()
@@ -222,7 +253,13 @@ class GatewayLink:
         peer = self.ctx.discovery.get_peer(gw)
         if not peer:
             return False, "目标网关离线"
-        visited = [self.ctx.cfg["device_id"]]
+        # V4.9.5：visited 逐跳累积透传（旧实现每跳重置为只含自己，
+        # 防环检查永远只看到 1 跳，可形成网关间乒乓环路）
+        visited = list(tr.get("visited") or [])
+        me = self.ctx.cfg["device_id"]
+        if me not in visited:
+            visited.append(me)
+        tr["visited"] = visited
         init = {"transfer_id": tr["transfer_id"], "target_device_id": target,
                 "sender_id": tr["sender_id"], "visited": visited,
                 "files": [{k: f.get(k, "") for k in ("name", "size", "sha256")}
@@ -232,8 +269,8 @@ class GatewayLink:
             status, res = self._post(gw, peer, "/api/gw/relay_init", body)
             if status != 200 or not res.get("ok"):
                 return False, res.get("msg", "中继初始化被拒绝")
-            for f in tr["files"]:
-                ok, msg = self._relay_file(peer, gw, tr["transfer_id"], f)
+            for idx, f in enumerate(tr["files"]):
+                ok, msg = self._relay_file(peer, gw, tr["transfer_id"], f, idx)
                 if not ok:
                     return False, msg
             status, res = self._post(gw, peer, "/api/gw/relay_finish",
@@ -243,6 +280,19 @@ class GatewayLink:
         except Exception as e:
             return False, f"中继失败：{e}"
         return True, "跨网关中继中，等待对方领取"
+
+    def cancel_remote(self, tr: dict, target: str, route: dict):
+        """V4.9.5：跨网关取消同步——远端暂存/发件箱不再可下载。"""
+        gw = route.get("gateway_id", "")
+        peer = self.ctx.discovery.get_peer(gw)
+        if not peer:
+            return
+        try:
+            self._post(gw, peer, "/api/gw/transfer_cancel",
+                       json.dumps({"transfer_id": tr["transfer_id"],
+                                   "target": target}).encode())
+        except Exception:
+            pass
 
     def _post(self, gw: str, peer: dict, path: str, body: bytes):
         import http.client
@@ -257,7 +307,7 @@ class GatewayLink:
         except ValueError:
             return resp.status, {}
 
-    def _relay_file(self, peer: dict, gw: str, tid: str, f: dict) -> tuple:
+    def _relay_file(self, peer: dict, gw: str, tid: str, f: dict, idx: int = 0) -> tuple:
         import http.client
         path_src = f.get("path", "")
         size = int(f.get("size", 0))
@@ -267,7 +317,8 @@ class GatewayLink:
                 chunk = fp.read(4 * 1024 * 1024)
                 if not chunk:
                     break
-                q = f"/api/gw/relay_chunk?transfer_id={tid}&offset={offset}&name={urllib.parse.quote(f['name'])}"
+                q = (f"/api/gw/relay_chunk?transfer_id={tid}&offset={offset}"
+                     f"&fi={idx}&name={urllib.parse.quote(f['name'])}")
                 headers = self._signed_headers(gw, "POST", q, chunk)
                 headers["Content-Type"] = "application/octet-stream"
                 conn = http.client.HTTPConnection(peer["ip"], peer["port"], timeout=30)
@@ -278,6 +329,9 @@ class GatewayLink:
                 if resp.status != 200:
                     return False, f"中继分块被拒绝 offset={offset}"
                 offset += len(chunk)
+        # V4.9.5：源文件被截断时不再谎报成功（旧实现 break 后仍返回 True）
+        if offset < size:
+            return False, "源文件读取不完整，中继中止"
         return True, ""
 
     # ---------------- HTTP 入口 ----------------
@@ -309,8 +363,11 @@ class GatewayLink:
                 j(403, {"ok": False, "msg": "指纹校验失败"})
                 return
             with self.lock:
-                if self.trusted(gw_id):
-                    j(200, {"ok": True, "data": {"state": "trusted"}})
+                t = self.trusted(gw_id)
+                if t:
+                    # V4.9.5：携带已采纳 secret，发起方直接采用，两侧必然一致
+                    j(200, {"ok": True, "data": {"state": "trusted",
+                                                 "secret": t["secret"]}})
                     return
                 self.pending_offer[gw_id] = {"secret": str(body.get("secret", "")),
                                              "fp": str(body.get("fp", "")),
@@ -320,7 +377,18 @@ class GatewayLink:
             j(200, {"ok": True, "data": {"state": "pending"}})
             return
 
-        length = int(handler.headers.get("Content-Length", 0) or 0)
+        # V4.9.5：鉴权前按路径限定 body 上限——旧实现无上限 read，
+        # 任何私网来源一个超大 Content-Length 即可打满内存
+        try:
+            length = int(handler.headers.get("Content-Length", 0) or 0)
+        except ValueError:
+            length = -1
+        max_len = 4 * 1024 * 1024 if path.startswith("/api/gw/relay_chunk") \
+            else 256 * 1024
+        if length < 0 or length > max_len:
+            handler.close_connection = True
+            j(413, {"ok": False, "msg": "请求体超限"})
+            return
         body = handler.rfile.read(length) if length else b""
         gw_id = self._authed(handler, path + ("?" + parsed.query if parsed.query else ""), body)
         if gw_id is None:
@@ -347,12 +415,23 @@ class GatewayLink:
             if dev is None or dev.get("revoked"):
                 j(403, {"ok": False, "msg": "目标设备不存在或已吊销"})
                 return
+            # V4.9.5：幂等复用须校验 sender/target 一致，且不覆盖 origin_gateway
+            existing = ctx.router.get(tid)
+            if existing is not None:
+                if existing.get("sender_id") != str(req.get("sender_id", "")) \
+                        or target not in existing.get("targets", {}):
+                    j(409, {"ok": False, "msg": "任务标识冲突"})
+                    return
+                j(200, {"ok": True, "data": {"transfer_id": tid}})
+                return
+            visited.append(ctx.cfg["device_id"])
             tr = ctx.router.create(str(req.get("sender_id", "")), "web-relay",
                                    req.get("files", []), [target], tid=tid)
             if tr.get("error"):
                 j(403, {"ok": False, "msg": tr["error"]})
                 return
             tr["origin_gateway"] = visited[0] if visited else ""
+            tr["visited"] = visited
             ctx.router._persist()
             j(200, {"ok": True, "data": {"transfer_id": tid}})
             return
@@ -362,23 +441,37 @@ class GatewayLink:
             tid = qs.get("transfer_id", [""])[0]
             try:
                 offset = int(qs.get("offset", ["-1"])[0])
+                fi = int(qs.get("fi", ["-1"])[0])
             except ValueError:
-                offset = -1
+                offset, fi = -1, -1
             name = urllib.parse.unquote(qs.get("name", [""])[0])
             tr = ctx.router.get(tid)
-            if tr is None or offset < 0 or len(body) > 4 * 1024 * 1024:
+            # V4.9.5：绑定 tid↔origin 网关 + 文件索引 + offset 边界校验，
+            # 受信对端不能再写任意任务/造稀疏大文件/同名互踩
+            if tr is None or offset < 0 or len(body) > 4 * 1024 * 1024 \
+                    or tr.get("origin_gateway") != gw_id \
+                    or not 0 <= fi < len(tr["files"]):
                 j(400, {"ok": False, "msg": "非法中继分块"})
                 return
-            d = ctx.router._dir(tid)
+            fmeta = tr["files"][fi]
+            fsize = int(fmeta.get("size", 0))
+            if offset + len(body) > fsize:
+                j(400, {"ok": False, "msg": "分块越界"})
+                return
+            ok_name, safe_name, _reason = core.sanitize_received_name(name)
+            if not ok_name or not safe_name:
+                j(400, {"ok": False, "msg": "文件名非法"})
+                return
+            d = ctx.router._dir(tid) / str(fi)
             d.mkdir(parents=True, exist_ok=True)
-            dst = d / core.sanitize_received_name(name)[1]
+            # V4.9.5：按文件索引隔离子目录，保留原始文件名
+            # （索引前缀直接拼文件名会污染发件箱/接收显示名）
+            dst = d / safe_name
             mode = "r+b" if dst.exists() else "wb"
             with open(dst, mode) as fo:
                 fo.seek(offset)
                 fo.write(body)
-            for f in tr["files"]:
-                if f["name"] == name:
-                    f["path"] = str(dst)
+            fmeta["path"] = str(dst)
             ctx.router._persist()
             j(200, {"ok": True, "data": {"offset": offset + len(body)}})
             return
@@ -390,9 +483,20 @@ class GatewayLink:
             if tr is None:
                 j(404, {"ok": False, "msg": "任务不存在"})
                 return
-            if any(not f.get("path") for f in tr["files"]):
-                j(400, {"ok": False, "msg": "分块不完整"})
+            if tr.get("origin_gateway") != gw_id:
+                j(403, {"ok": False, "msg": "无权完成该任务"})
                 return
+            # V4.9.5：完成前核对大小+摘要，残缺/损坏文件不再照发
+            from pathlib import Path as _P
+            for f in tr["files"]:
+                p = _P(f.get("path", ""))
+                if not p.is_file() or p.stat().st_size != int(f.get("size", 0)):
+                    j(400, {"ok": False, "msg": "分块不完整"})
+                    return
+                declared = str(f.get("sha256", ""))
+                if declared and core.sha256_file(p) != declared:
+                    j(400, {"ok": False, "msg": "文件摘要校验失败"})
+                    return
             ctx.router.dispatch(tid)
             j(200, {"ok": True, "data": {"transfer_id": tid}})
             return
@@ -405,26 +509,39 @@ class GatewayLink:
             j(200, {"ok": True})
             return
 
+        if path == "/api/gw/transfer_cancel":
+            req = json.loads(body or b"{}")
+            tid = str(req.get("transfer_id", ""))
+            tr = ctx.router.get(tid)
+            if tr is not None and tr.get("origin_gateway") == gw_id:
+                ctx.router.cancel(tid)
+            j(200, {"ok": True})
+            return
+
         if path == "/api/gw/recover_exec":
             req = json.loads(body or b"{}")
             digest = str(req.get("code_hash", ""))
-            dev = None
-            for d in ctx.mobile.registry.devices.values():
-                if d.get("revoked") or not d.get("recovery_hash"):
-                    continue
-                if time.time() < d.get("recovery_expires", 0) and \
-                        hmac.compare_digest(digest, d["recovery_hash"]):
-                    dev = d
-                    break
-            if dev is None:
-                j(403, {"ok": False, "msg": "恢复码无效或过期"})
-                return
             token = secrets.token_urlsafe(32)
+            # V4.9.5：查找+清除+轮换在同一把锁内（防双花）；
+            # 轮换失败即拒绝（吊销竞态不再复活设备）；registry 变更落盘
             with ctx.mobile.lock:
+                dev = None
+                for d in ctx.mobile.registry.devices.values():
+                    if d.get("revoked") or not d.get("recovery_hash"):
+                        continue
+                    if time.time() < d.get("recovery_expires", 0) and \
+                            hmac.compare_digest(digest, d["recovery_hash"]):
+                        dev = d
+                        break
+                if dev is None:
+                    j(403, {"ok": False, "msg": "恢复码无效或过期"})
+                    return
                 dev["recovery_hash"] = ""
                 dev["recovery_expires"] = 0
-                ctx.mobile.registry.rotate_credential(dev["id"], hashlib.sha256(
-                    token.encode()).hexdigest())
+                if not ctx.mobile.registry.rotate_credential(
+                        dev["id"], hashlib.sha256(token.encode()).hexdigest()):
+                    j(403, {"ok": False, "msg": "设备已吊销"})
+                    return
                 dev["gen"] = int(dev.get("gen", 1)) + 1
                 dev["last_gateway"] = str(req.get("new_gateway", ""))
                 if req.get("name"):
@@ -433,6 +550,7 @@ class GatewayLink:
                 for sid in [s["id"] for s in ctx.mobile.sessions.values()
                             if s.get("device_id") == dev["id"]]:
                     ctx.mobile.sessions.pop(sid, None)
+                ctx.mobile.registry._persist()
                 ctx.mobile._persist()
             j(200, {"ok": True, "data": {"token": token, "device_id": dev["id"],
                                          "name": dev["name"], "gen": dev["gen"]}})

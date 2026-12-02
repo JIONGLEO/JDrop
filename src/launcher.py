@@ -20,6 +20,8 @@ import ctypes
 import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import time
@@ -70,7 +72,27 @@ def _launch(target: Path):
 
 
 IPC_PORT = 39877          # 与 lan_core._IPC_PORT 一致（启动器不 import lan_core）
-HEALTH_MAX = 25.0
+HEALTH_MAX = 45.0         # V4.9.5：PyInstaller 冷启动 + 杀毒扫描可能超 25s
+
+
+def _ver_tuple(s: str) -> tuple:
+    """V4.9.5：版本数值归一化——tag v4.9.5.0 与 V4.9.5 视为同版，
+    旧实现严格字符串相等导致健康门永不符、误回滚。"""
+    nums = [int(x) for x in re.findall(r"\d+", str(s or ""))[:4]]
+    while nums and nums[-1] == 0:
+        nums.pop()
+    return tuple(nums)
+
+
+def _ipc_quit():
+    """V4.9.5：请求运行中的实例真正退出（托盘隐藏不等于退出）。"""
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", IPC_PORT), timeout=1.5) as s:
+            s.sendall(json.dumps({"cmd": "quit"}).encode())
+            s.recv(256)
+    except OSError:
+        pass
 
 
 def _health_ok(timeout: float = HEALTH_MAX, expect_version: str = "") -> bool:
@@ -81,14 +103,19 @@ def _health_ok(timeout: float = HEALTH_MAX, expect_version: str = "") -> bool:
         try:
             with socket.create_connection(("127.0.0.1", IPC_PORT), timeout=1.5) as s:
                 s.sendall(json.dumps({"cmd": "ping"}).encode())
-                raw = s.recv(256)
+                s.settimeout(1.5)
+                raw = s.recv(4096)
                 if raw:
+                    try:
+                        res = json.loads(raw.decode("utf-8", "ignore"))
+                    except ValueError:
+                        res = {}
+                    if not res.get("ok"):
+                        time.sleep(0.7)
+                        continue
                     if expect_version:
-                        try:
-                            got = json.loads(raw.decode("utf-8", "ignore")).get("version", "")
-                        except ValueError:
-                            got = ""
-                        if got.lstrip("vV").lower() != expect_version.lstrip("vV").lower():
+                        got = str(res.get("version", ""))
+                        if _ver_tuple(got) != _ver_tuple(expect_version):
                             time.sleep(0.7)
                             continue
                     return True
@@ -100,21 +127,34 @@ def _health_ok(timeout: float = HEALTH_MAX, expect_version: str = "") -> bool:
 
 def _finish_health(target: Path, backup: Path, relaunch: bool = True,
                    expect_version: str = "") -> bool:
-    """覆盖后健康验证：通过则清理备份；失败回滚旧版并拉起。"""
+    """覆盖后健康验证：通过则清理备份；失败回滚旧版并拉起。
+
+    V4.9.5：回滚前先请求新实例退出并等待文件可写；回滚失败如实报错，
+    不再吞掉 OSError 谎称"已回滚"。"""
     if _health_ok(expect_version=expect_version):
         try:
             backup.unlink()
         except OSError:
             pass
         return True
+    _ipc_quit()
+    deadline = time.monotonic() + 15
+    while not _writable(target) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    rolled = False
     try:
         if backup.exists():
             os.replace(backup, target)
+            rolled = True
     except OSError:
         pass
-    _msg("新版启动健康检查失败，已回滚到旧版本。\n更新包保留在更新目录，可稍后重试。",
-         error=True)
-    if relaunch:
+    if rolled:
+        _msg("新版启动健康检查失败，已回滚到旧版本。\n更新包保留在更新目录，可稍后重试。",
+             error=True)
+    else:
+        _msg(f"新版启动健康检查失败，且自动回滚未成功。\n"
+             f"旧版备份保留在：{backup}\n请退出 JDrop 后重新运行安装器。", error=True)
+    if relaunch and rolled:
         try:
             _launch(target)
         except Exception:
@@ -127,12 +167,18 @@ def apply_update(staged: Path, target: Path, expect_sha: str = "",
     if not staged.is_file():
         _msg(f"更新包不存在：\n{staged}", error=True)
         return False
-    if expect_sha:
-        actual = _sha256(staged)
-        if actual.lower() != expect_sha.lower():
-            _msg("更新包 SHA256 校验不符，已拒绝应用。", error=True)
-            return False
-    # 等待主程序退出
+    # V4.9.5：fail-closed——缺少校验信息一律拒绝（旧实现 expect 为空则
+    # 完全跳过 SHA256 复核，pending 损坏时可应用任意 staged）
+    if not expect_sha:
+        _msg("更新缺少 SHA256 校验信息，已拒绝应用。\n请在应用内重新检查更新。", error=True)
+        return False
+    actual = _sha256(staged)
+    if actual.lower() != expect_sha.lower():
+        _msg("更新包 SHA256 校验不符，已拒绝应用。", error=True)
+        return False
+    # 等待主程序退出（V4.9.5：先经 IPC 请求旧实例退出，不再干等 90 秒）
+    if not _writable(target):
+        _ipc_quit()
     deadline = time.monotonic() + WAIT_EXIT_MAX
     while not _writable(target):
         if time.monotonic() > deadline:
@@ -142,6 +188,7 @@ def apply_update(staged: Path, target: Path, expect_sha: str = "",
         time.sleep(0.5)
     # 原子覆盖（带重试；备份旧版以便回滚）
     backup = target.with_suffix(".exe.old")
+    local_tmp = target.with_suffix(".exe.new")
     last_err = None
     for _ in range(APPLY_RETRY):
         try:
@@ -151,11 +198,19 @@ def apply_update(staged: Path, target: Path, expect_sha: str = "",
                 except OSError:
                     pass
                 os.rename(target, backup)
-            os.replace(staged, target)
+            # V4.9.5：跨卷（下载目录 C: / 安装目录 E:）os.replace 必失败，
+            # 先复制到目标同目录临时文件再原子替换
+            shutil.copyfile(staged, local_tmp)
+            os.replace(local_tmp, target)
             last_err = None
             break
         except OSError as e:
             last_err = e
+            try:
+                if local_tmp.exists():
+                    local_tmp.unlink()
+            except OSError:
+                pass
             time.sleep(0.5)
     if last_err is not None:
         # 回滚
@@ -222,7 +277,13 @@ def main() -> int:
                             expect_version=str(pmeta.get("version", ""))):
                 pending.unlink()
         except Exception:
-            pass
+            # V4.9.5：损坏 pending 不再静默永久跳过——告知用户并隔离坏文件
+            _msg("待应用更新信息已损坏，本次更新被跳过。\n请在应用内重新检查更新。",
+                 error=True)
+            try:
+                pending.rename(pending.with_suffix(".json.bad"))
+            except OSError:
+                pass
     target = here / "JDrop.exe"
     if not target.is_file():
         _msg(f"未找到主程序：\n{target}\n请重新运行安装器。", error=True)

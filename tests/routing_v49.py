@@ -42,10 +42,12 @@ class GW:
         self.ctl = ctl
         env = dict(os.environ)
         env["LOCALAPPDATA"] = str(tmp / name)
+        env["PYTHONIOENCODING"] = "utf-8"
         (tmp / name).mkdir(parents=True, exist_ok=True)
         self.proc = subprocess.Popen(
             [PY, str(BASE / "tests" / "gw_worker49.py"), str(ctl), name],
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            encoding="utf-8", errors="replace")
         line = ""
         deadline = time.time() + 30
         while time.time() < deadline:
@@ -183,6 +185,11 @@ def main():
                               b.http("GET", "/api/m/files", token=y["token"])[1]
                               ["data"]["files"]))
         check("Y 待领取列表出现文件", bool(ok))
+        if not ok:
+            print("DBG trX:", json.dumps(a.cmd("transfer", tid=tid)["data"],
+                                         ensure_ascii=False)[:900])
+            print("DBG trY:", json.dumps(b.cmd("all_transfers")["data"],
+                                         ensure_ascii=False)[:900])
         files = b.http("GET", "/api/m/files", token=y["token"])[1]["data"]["files"]
         fid = next(f["id"] for f in files if f["name"] == "跨网关.bin")
         st, got = b.http("GET", f"/api/m/download?id={fid}&token={y['token']}", raw=True)

@@ -88,15 +88,18 @@ class TransferRouter:
 
     # ---------------- 路由分发 ----------------
     def dispatch(self, tid: str):
-        tr = self.get(tid)
-        if not tr:
-            return
-        for target, sub in list(tr["targets"].items()):
-            if sub["state"] in TERMINAL:
-                continue
-            self._dispatch_one(tr, target, sub)
-        self._rollup(tr)
-        self._persist()
+        # V4.9.5：全程持锁 + 只分发"排队"子任务——并发 finish/重试不再
+        # 重复 push_files / 重复拷入接收目录
+        with self.lock:
+            tr = self.transfers.get(tid)
+            if not tr:
+                return
+            for target, sub in list(tr["targets"].items()):
+                if sub["state"] != "排队":
+                    continue
+                self._dispatch_one(tr, target, sub)
+            self._rollup(tr)
+            self._persist()
 
     def _dispatch_one(self, tr: dict, target: str, sub: dict):
         ctx = self.ctx
@@ -109,7 +112,6 @@ class TransferRouter:
             # 网页 → 所属网关本机：暂存落盘到接收目录（等同_legacy 接收）
             share = Path(ctx.cfg["share_dir"])
             share.mkdir(parents=True, exist_ok=True)
-            records = core.load_json(core.RECV_RECORDS_PATH, {})
             for f in tr["files"]:
                 src = Path(f.get("path", ""))
                 if not src.is_file():
@@ -117,12 +119,21 @@ class TransferRouter:
                     return
                 dst = ctx.mobile._unique_dest(f["name"], share)
                 shutil.copyfile(src, dst)
-                records[uuid.uuid4().hex[:16]] = {
-                    "name": dst.name, "path": str(dst), "from": tr["sender_id"],
-                    "sender_id": tr["sender_id"], "time": core.now_str(),
-                    "size": f.get("size", 0), "unread": True,
-                    "task_id": tr["transfer_id"]}
-            core.save_json_atomic(core.RECV_RECORDS_PATH, records)
+                rid = uuid.uuid4().hex[:16]
+
+                # V4.9.5：路径锁内写台账，防并发覆盖
+                def _put(records, rid=rid, dst=dst, f=f):
+                    records[rid] = {
+                        "name": dst.name, "path": str(dst), "from": tr["sender_id"],
+                        "sender_id": tr["sender_id"], "time": core.now_str(),
+                        "size": f.get("size", 0), "unread": True,
+                        "task_id": tr["transfer_id"]}
+                core.update_json(core.RECV_RECORDS_PATH, {}, _put)
+                ctx.event_queue.put({
+                    "type": "received", "from": tr["sender_id"],
+                    "from_id": tr["sender_id"], "name": dst.name,
+                    "size": f.get("size", 0), "id": rid,
+                    "task_id": tr["transfer_id"]})
             sub.update(state="完成", msg="已保存到本机接收目录")
             return
         if route["kind"] == "native":
@@ -138,15 +149,17 @@ class TransferRouter:
             sub.update(state="传输中", msg="网关直传中")
             ctx.engine.start_task(task)
         elif route["kind"] == "web" and route["gateway_id"] == ctx.cfg["device_id"]:
+            # V4.9.5：按 push 前后差集取 outbox_ids——旧实现按 path 匹配，
+            # 同一文件先后发两次会串入其他任务的条目，子任务永远卡"待领取"
+            before = {f["id"] for f in ctx.mobile.outbox(route["sid"])}
             ok, msg, _n = ctx.mobile.push_files(route["sid"], paths,
                                                 transfer_id=tr["transfer_id"],
                                                 target_device_id=target)
             if not ok:
                 sub.update(state="失败", msg=msg)
                 return
-            sess = ctx.mobile.sessions.get(route["sid"], {})
-            ids = [f["id"] for f in sess.get("outbox", [])
-                   if f["path"] in paths]
+            ids = [f["id"] for f in ctx.mobile.outbox(route["sid"])
+                   if f["id"] not in before]
             sub["outbox_ids"] = ids
             sub.update(state="待领取", msg="已上传网关，等待对方领取")
         elif route["kind"] == "web":
@@ -171,8 +184,24 @@ class TransferRouter:
             tr["state"] = "待领取"
         else:
             tr["state"] = "排队"
+        # V4.9.5：记录全终态时刻，清理留 60s 宽限（下载确认后立即删暂存
+        # 会让手机断线续传 404）
+        if all(s in TERMINAL for s in states) and "finished" not in tr:
+            tr["finished"] = time.time()
 
     # ---------------- 状态 / 取消 ----------------
+    def _settle_quota(self, tr: dict):
+        """V4.9.5：终态结算——有任一目标完成则计入当日累计（conditional
+        阈值不再被网页接收架空），否则释放预留。幂等，防重复计数。"""
+        if tr.get("quota_settled"):
+            return
+        tr["quota_settled"] = True
+        tid = tr["transfer_id"]
+        if any(s["state"] == "完成" for s in tr["targets"].values()):
+            self.ctx.quota.commit("rt:" + tid, int(tr.get("quota", 0)))
+        else:
+            self.ctx.quota.release("rt:" + tid)
+
     def mark_fetched(self, tid: str, target: str, fid: str):
         with self.lock:
             tr = self.transfers.get(tid)
@@ -190,17 +219,27 @@ class TransferRouter:
             origin = tr.get("origin_gateway", "")
         self.ctx.event_queue.put({"type": "transfer_update", "transfer_id": tid})
         # 跨网关：领取确认回传发起网关，状态端到端一致
+        # V4.9.5：失败不再发后不管——记入待确认队列，由巡检补发
         fed = getattr(self.ctx, "federation", None)
         if origin and origin != self.ctx.cfg["device_id"] and fed is not None:
+            ack = {"target": target, "fid": fid, "ts": time.time()}
             peer = self.ctx.discovery.get_peer(origin)
+            sent = False
             if peer:
                 try:
                     fed._post(origin, peer, "/api/gw/transfer_ack",
                               __import__("json").dumps(
                                   {"transfer_id": tid, "target": target,
                                    "fid": fid}).encode())
+                    sent = True
                 except Exception:
                     pass
+            if not sent:
+                with self.lock:
+                    tr = self.transfers.get(tid)
+                    if tr:
+                        tr.setdefault("pending_acks", []).append(ack)
+                        self._persist()
 
     def cancel(self, tid: str) -> bool:
         with self.lock:
@@ -212,12 +251,18 @@ class TransferRouter:
                     continue
                 if sub.get("task_id"):
                     self.ctx.engine.request_cancel(sub["task_id"])
-                for fid in sub.get("outbox_ids", []):
-                    route = self.ctx.resolve_route(target)
-                    if route and route.get("sid"):
+                route = self.ctx.resolve_route(target)
+                if route and route.get("sid"):
+                    for fid in sub.get("outbox_ids", []):
                         self.ctx.mobile.remove_outbox(route["sid"], fid)
+                elif route and route["kind"] == "web":
+                    # V4.9.5：跨网关目标同步取消，远端不再可下载
+                    fed = getattr(self.ctx, "federation", None)
+                    if fed is not None:
+                        fed.cancel_remote(tr, target, route)
                 sub.update(state="取消", msg="已取消")
             tr["state"] = "取消"
+            self._settle_quota(tr)
             self._persist()
         self._cleanup(tid)
         return True
@@ -226,7 +271,7 @@ class TransferRouter:
         with self.lock:
             tr = self.transfers.get(tid)
             if tr:
-                self.ctx.quota.release("rt:" + tid)
+                self._settle_quota(tr)
         shutil.rmtree(self._dir(tid), ignore_errors=True)
 
     # ---------------- 巡检：状态同步 / 租约 / 清理 ----------------
@@ -240,6 +285,7 @@ class TransferRouter:
     def _sweep(self):
         now = time.time()
         dirty = False
+        changed_tids = set()
         with self.lock:
             for tid, tr in list(self.transfers.items()):
                 for target, sub in tr["targets"].items():
@@ -249,14 +295,19 @@ class TransferRouter:
                         task = self.ctx.tasks.get(sub["task_id"])
                         if task:
                             st = task.get("status", "")
-                            if st in ("完成",):
+                            # V4.9.5：任务终态是"已完成"（旧实现匹配"完成"，
+                            # 成功传输永远不终态，24h 后被 TTL 误判"失败"）
+                            if st in ("已完成", "完成"):
                                 sub.update(state="完成", msg="已传输")
                                 dirty = True
+                                changed_tids.add(tid)
                             elif st in ("失败", "已拒绝", "已取消"):
                                 sub.update(state={"失败": "失败", "已拒绝": "拒绝",
                                                   "已取消": "取消"}[st],
-                                           msg=task.get("error", "") or st)
+                                           msg=task.get("message", "")
+                                           or task.get("error", "") or st)
                                 dirty = True
+                                changed_tids.add(tid)
                     elif sub["state"] == "待领取":
                         route = self.ctx.resolve_route(target)
                         if route and route.get("sid"):
@@ -265,28 +316,61 @@ class TransferRouter:
                             if not (set(sub["outbox_ids"]) & left):
                                 sub.update(state="完成", msg="领取完成或已移除")
                                 dirty = True
+                                changed_tids.add(tid)
                 self._rollup(tr)
+                # V4.9.5：补发跨网关领取确认（对端离线/抖动时不再永久不一致）
+                if tr.get("pending_acks"):
+                    origin = tr.get("origin_gateway", "")
+                    fed = getattr(self.ctx, "federation", None)
+                    peer = self.ctx.discovery.get_peer(origin) if origin else None
+                    if fed is not None and peer:
+                        kept = []
+                        for ack in tr["pending_acks"]:
+                            try:
+                                fed._post(origin, peer, "/api/gw/transfer_ack",
+                                          __import__("json").dumps(
+                                              {"transfer_id": tid,
+                                               "target": ack["target"],
+                                               "fid": ack["fid"]}).encode())
+                            except Exception:
+                                if now - ack.get("ts", now) < STAGING_TTL:
+                                    kept.append(ack)
+                        tr["pending_acks"] = kept
+                        dirty = True
                 # 清理：全部终态且（无待领取 或 超 TTL）
                 if all(s["state"] in TERMINAL for s in tr["targets"].values()):
                     pending_pickup = any(s["state"] == "待领取"
                                          for s in tr["targets"].values())
-                    if not pending_pickup or now - tr["created"] > STAGING_TTL:
-                        self.ctx.quota.release("rt:" + tid)
+                    grace_ok = now - tr.get("finished", now) > 60
+                    if grace_ok and (not pending_pickup
+                                     or now - tr["created"] > STAGING_TTL):
+                        self._settle_quota(tr)
                         shutil.rmtree(self._dir(tid), ignore_errors=True)
                         self.transfers.pop(tid, None)
                         dirty = True
+                        changed_tids.add(tid)
                 elif now - tr["created"] > STAGING_TTL:
-                    for sub in tr["targets"].values():
+                    for target, sub in tr["targets"].items():
                         if sub["state"] not in TERMINAL:
+                            # V4.9.5：TTL 清理同步移除会话发件箱，
+                            # 手机下载列表不再永久堆积死条目
+                            route = self.ctx.resolve_route(target)
+                            if route and route.get("sid"):
+                                for fid in sub.get("outbox_ids", []):
+                                    self.ctx.mobile.remove_outbox(route["sid"], fid)
                             sub.update(state="失败", msg="暂存过期清理")
                     tr["state"] = "失败"
-                    self.ctx.quota.release("rt:" + tid)
+                    self._settle_quota(tr)
                     shutil.rmtree(self._dir(tid), ignore_errors=True)
                     self.transfers.pop(tid, None)
                     dirty = True
+                    changed_tids.add(tid)
             if dirty:
                 self._persist()
-                self.ctx.event_queue.put({"type": "transfer_update", "transfer_id": ""})
+            # V4.9.5：事件携带真实 tid，气泡状态同步不再落空
+            for tid in changed_tids:
+                self.ctx.event_queue.put({"type": "transfer_update",
+                                          "transfer_id": tid})
 
     def stop(self):
         self._stop.set()

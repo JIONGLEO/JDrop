@@ -59,16 +59,17 @@ def windows_apply_firewall(executable, udp_port, tcp_start, tcp_count):
             for n in names)
         adds = (
             f'$r1 = netsh advfirewall firewall add rule name="{names[0]}" dir=in action=allow '
-            f'protocol=UDP localport={udp_port} profile=any 2>&1\n'
+            f'protocol=UDP localport={udp_port} profile=any 2>&1; $e1 = $LASTEXITCODE\n'
             f'$r2 = netsh advfirewall firewall add rule name="{names[1]}" dir=in action=allow '
-            f'protocol=TCP localport={tcp_start}-{tcp_end} profile=any 2>&1\n'
+            f'protocol=TCP localport={tcp_start}-{tcp_end} profile=any 2>&1; $e2 = $LASTEXITCODE\n'
             f'$r3 = netsh advfirewall firewall add rule name="{names[2]}" dir=in action=allow '
-            f'program="{prog}" profile=any 2>&1\n'
+            f'program="{prog}" profile=any 2>&1; $e3 = $LASTEXITCODE\n'
         )
         script = (
             "$ErrorActionPreference='Continue'\n"
             f"{deletes}\n{adds}"
-            "$ok = ($LASTEXITCODE -eq 0)\n"
+            # V4.9.5：逐条捕获退出码——旧实现只看最后一条，前两条失败仍报成功
+            "$ok = (($e1 -eq 0) -and ($e2 -eq 0) -and ($e3 -eq 0))\n"
             "$text = (@($r1,$r2,$r3) | ForEach-Object { \"$_\" }) -join \"`n\"\n"
             f"@{{ ok=$ok; output=$text }} | ConvertTo-Json -Compress "
             f"| Set-Content -Encoding UTF8 -LiteralPath '{result_path}'\n"

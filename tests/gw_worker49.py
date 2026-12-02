@@ -111,6 +111,82 @@ class Ctl(http.server.BaseHTTPRequestHandler):
                 body = req.get("body", "").encode()
                 out["data"] = {"headers": be.federation._signed_headers(
                     req["gw"], req.get("method", "POST"), req["path"], body)}
+            # ---- V4.9.5 回归新增命令 ----
+            elif cmd == "pause":
+                be.engine.toggle_pause(req["tid"], bool(req.get("pause", True)))
+            elif cmd == "cancel":
+                be.engine.request_cancel(req["tid"])
+            elif cmd == "retry":
+                be.tasks.retry_task(req["tid"])
+            elif cmd == "sem_value":
+                out["data"] = {"value": be.tasks._sem._value}
+            elif cmd == "quota":
+                out["data"] = dict(be.quota.snapshot(),
+                                   reserved_keys=list(be.quota.reserved))
+            elif cmd == "set_policy":
+                be.cfg["receive_mode"] = req["mode"]
+                if "threshold_mb" in req:
+                    be.cfg["quota_threshold_mb"] = int(req["threshold_mb"])
+                be.discovery.update_policy(req["mode"])
+            elif cmd == "text_msgs":
+                out["data"] = {k: [{kk: m.get(kk) for kk in
+                                    ("message_id", "kind", "direction", "status",
+                                     "recalled", "to_id", "text", "targets")}
+                                   for m in v.get("messages", [])]
+                               for k, v in be.messages.store.get("conversations", {}).items()}
+            elif cmd == "compose_text":
+                out["data"] = {"batch_id": be.messages.compose_out(
+                    req["targets"], req["text"])}
+            elif cmd == "recall_text":
+                ok, code, msg = be.messages.recall(req["mid"], be.cfg["device_id"])
+                out["data"] = {"ok": ok, "code": code, "msg": msg}
+            elif cmd == "mark_read":
+                be.messages.mark_read(req["pid"])
+            elif cmd == "outbox":
+                out["data"] = list(be.messages.store.get("outbox", []))
+            elif cmd == "requests":
+                out["data"] = core.load_requests()
+            elif cmd == "allow_request":
+                reqs = core.load_requests()
+                r = next((x for x in reqs if x.get("task_id") == req["tid"]), None)
+                if r is None:
+                    out = {"ok": False, "msg": "request not found"}
+                else:
+                    g = core.create_grant(req["tid"], r["from_id"],
+                                          be.cfg["device_id"], r.get("files", []))
+                    r["state"] = "已允许"
+                    core.save_requests(reqs)
+                    # 原生申请：与 UI 一致回送 callback（网页上传靠轮询，无需回调）
+                    if not str(r.get("from_id", "")).startswith("web:"):
+                        peer = be.discovery.get_peer(r["from_id"])
+                        if peer:
+                            core.http_post_json(
+                                peer["ip"], peer["port"], "/api/request/callback",
+                                {"task_id": req["tid"], "to_id": be.cfg["device_id"],
+                                 "decision": "allow", "grant_id": g["grant_id"]})
+                    out["data"] = {"grant_id": g["grant_id"]}
+            elif cmd == "inject_event":
+                be.event_queue.put(req["event"])
+            elif cmd == "pair_status":
+                out["data"] = be.mobile.pair_status()
+            elif cmd == "pair_peek":
+                out["data"] = {"code": be.mobile.pair_code,
+                               "expires": be.mobile.pair_expires}
+            elif cmd == "sync_debug":
+                peer = be.discovery.get_peer(req["gw"])
+                if peer:
+                    be.federation._sync(peer)
+                out["data"] = {"remote": be.federation.remote,
+                               "trusted": bool(be.federation.trusted(req["gw"])),
+                               "local_dir": be.federation.local_directory()}
+            elif cmd == "sessions_debug":
+                tok = req.get("token", "")
+                sess = be.mobile.auth(tok, "127.0.0.1") if tok else None
+                out["data"] = {
+                    "auth_sid": sess["id"] if sess else None,
+                    "sessions": {sid: {"device_id": s.get("device_id"),
+                                       "outbox": [f["id"] for f in s.get("outbox", [])]}
+                                 for sid, s in be.mobile.sessions.items()}}
             elif cmd == "stop":
                 threading.Thread(target=self._bye, daemon=True).start()
             else:

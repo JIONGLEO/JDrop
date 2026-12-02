@@ -156,8 +156,11 @@ def computer_info() -> dict:
 
     # 运行时长（秒）
     try:
-        info["uptime_seconds"] = int(
-            ctypes.windll.kernel32.GetTickCount64() / 1000)
+        # V4.9.5：显式 restype——ctypes 默认 c_int 把 ULONGLONG 截断为
+        # 有符号 32 位，机器连续运行约 24.8 天后显示负数
+        _gtc = ctypes.windll.kernel32.GetTickCount64
+        _gtc.restype = ctypes.c_ulonglong
+        info["uptime_seconds"] = int(_gtc() / 1000)
     except Exception:
         pass
 

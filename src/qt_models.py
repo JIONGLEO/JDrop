@@ -339,7 +339,10 @@ class TaskDelegate(QStyledItemDelegate):
         x = rect.right() - 16
         for key, _ in reversed(btns):
             x -= self.BTN_W
-            if QRectF(x, rect.center().y() - self.BTN_H / 2, self.BTN_W, self.BTN_H).contains(pos):
+            # V4.9.5：热区与绘制几何统一（旧实现绘制 +10px 而热区不偏移，
+            # 点按钮下半部无反应、点上方空白却误触删除/重试）
+            if QRectF(x, rect.center().y() - self.BTN_H / 2 + 10,
+                      self.BTN_W, self.BTN_H).contains(pos):
                 return key
             x -= self.BTN_GAP
         return None

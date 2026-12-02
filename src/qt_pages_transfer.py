@@ -24,7 +24,7 @@ from qt_widgets import (button, icon_button, set_tool_icon, Segmented, EmptyStat
 from qt_models import (task_view, TaskModel, build_received_rows, build_sent_rows)
 from qt_backend import (human_size, load_json, save_json_atomic, RECV_RECORDS_PATH,
                         SENT_RECORDS_PATH)
-from lan_core import APP_NAME, APP_VERSION
+from lan_core import APP_NAME, APP_VERSION, ACTIVE_STATES
 
 
 class TransferPage(QWidget):
@@ -193,6 +193,9 @@ class TransferPage(QWidget):
             return
         n = self._delete_rows([r])
         self._sel.discard(self._row_key(r))
+        # V4.9.5：无 id 的旧台账以列表索引作键，删除后索引前移，
+        # 残留勾选会指向别的记录（批量删除删错行）——一并清除
+        self._sel = {k for k in self._sel if ":idx:" not in k}
         self.win.toast(f"已删除 {n} 条记录（文件保留）" if n else "删除失败：该记录可能正在进行中")
 
     def batch_delete(self):
@@ -218,7 +221,8 @@ class TransferPage(QWidget):
         save_json_atomic(SENT_RECORDS_PATH, [])
         n = self.be.tasks.clear_terminal()
         self._sel.clear()
-        self.win.toast(f"已清空全部记录（进行中 {n} 条任务保留）" if n else "已清空全部记录")
+        # V4.9.5：clear_terminal 返回的是"已删除数"，旧文案误报为"进行中保留数"
+        self.win.toast(f"已清空全部记录（删除 {n} 条任务，进行中保留）" if n else "已清空全部记录")
         self.refresh()
 
     def set_peer_filter(self, name):
@@ -236,8 +240,10 @@ class TransferPage(QWidget):
 
     # ------------------------------------------------------------------
     def _active_rows(self):
+        # V4.9.5：复用后端 ACTIVE_STATES——旧实现漏了"等待接收"/"等待重连"，
+        # 等待审批的任务在记录页四个页签全部隐身
         tasks = [t for t in self.be.tasks.all_tasks()
-                 if t["status"] in ("排队", "等待同意", "发送中", "传输中", "已暂停", "校验中", "待发送")]
+                 if t["status"] in ACTIVE_STATES]
         tasks += list(self.be.incoming_views.values())
         rows = []
         for t in tasks:

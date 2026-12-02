@@ -70,7 +70,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.9.4"
+APP_VERSION = "V4.9.5"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
@@ -202,6 +202,20 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.9.5", "2026-12-02", [
+        "修复暂停中取消导致全局发送停摆：取消现在会唤醒暂停等待并释放并发槽；重试按钮真正重新发送（只重传未完成文件，不再把已送达文件重复发一遍）。",
+        "修复网页→电脑传输成功 24 小时后被误判失败：路由巡检状态对齐，暂存与配额正常释放，成功结果不再被过期清理覆盖。",
+        "接收失败/中断/校验失败不再显示「完成」；多文件接收进度不再串扰（每个文件独立气泡状态）。",
+        "对话弹窗实时刷新恢复：新消息、文件进度、已读/送达回执、撤回即时上屏；对话窗给手机发文件/文字恢复可用。",
+        "三态接收策略恢复设计语义：有条件模式未超限直接接收，超限才弹确认；审批通过后不再被配额二次拦截（手机上传死循环修复）。",
+        "撤回修复：离线撤回的消息不再在对方上线后照常送达；群消息撤回逐成员同步；「已同步」计数反映真实结果。",
+        "数据安全加固：台账/授权并发写入加锁防丢记录防损坏，损坏时自动从备份恢复；同名并发接收不再静默覆盖；配额预留崩溃泄漏启动自动对账；接收连接超时保护。",
+        "跨网关安全加固：信任须双方确认、控制通道请求体上限、防重放原子校验、中继分块归属/边界/摘要校验、恢复码一次性原子兑换、取消与领取确认跨网关可靠同步。",
+        "手机网页端：下载完整确认后才清理暂存（断线续传不再丢文件）、重启后可断点续传、孤儿临时文件自动清理、接入后桌面二维码立即刷新、失败任务轮询自动停止。",
+        "应用内更新修复：跨盘覆盖更新（C: 下载 / E: 安装）恢复正常；全新安装版不再被误判为便携版；更新清单原子写入、缺校验信息拒绝应用；健康检查版本归一化、回滚结果如实报告；覆盖安装先请求旧版优雅退出。",
+        "体验修复：记录页按钮点击热区对齐、等待审批任务不再隐身、首页传输卡片不再因刷新丢失点击、网页设备在线状态正确显示、防火墙修复结果逐条核验。",
+        "仅发布 Windows x64 包；macOS 停留 V4.8.4。",
+    ]),
     ("V4.9.4", "2026-12-02", [
         "对话里发出的传输现在全程可见：气泡显示 发送中(进度)/已暂停/已发送/发送失败(原因)/已取消/对方已拒绝/待领取，并显示 已读 / 已送达 回执；之前中文状态未被识别，气泡只显示大小、看不到任何结果。",
         "记录页不再漏记：每个文件传完即写入「已发送」台账，失败/取消/对方拒绝/目标离线也逐文件记录并带原因（含未轮到发送的文件）；之前只有整包全部成功才记一笔，失败批次在记录页完全看不到。",
@@ -455,24 +469,99 @@ CHANGELOG: list = [
 
 # ----------------------------- JSON 与原子写 -----------------------------
 
+# V4.9.5：每路径可重入锁，串行化"读-改-写"，防止多线程并发覆盖台账
+_JSON_LOCKS: dict = {}
+_JSON_LOCKS_GUARD = threading.Lock()
+
+
+def _path_lock(path: Path) -> threading.RLock:
+    key = str(path)
+    with _JSON_LOCKS_GUARD:
+        lk = _JSON_LOCKS.get(key)
+        if lk is None:
+            lk = threading.RLock()
+            _JSON_LOCKS[key] = lk
+        return lk
+
+
 def load_json(path: Path, default):
     try:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
-    except Exception:
+    except FileNotFoundError:
         return default
+    except Exception:
+        # V4.9.5：主文件损坏时尝试上一份完好备份，避免历史被静默清零
+        try:
+            bak = path.with_suffix(path.suffix + ".bak")
+            with open(bak, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return default
 
 
 def save_json_atomic(path: Path, data) -> bool:
-    """原子写：先落临时文件再 os.replace，避免中断损坏台账。"""
+    """原子写：随机名临时文件 + fsync + os.replace；滚动保留上一份完好副本。
+
+    V4.9.5：固定 .tmp 名在并发写下会互相截断；改为每路径锁 + 唯一临时名。
+    """
     try:
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
-        return True
+        with _path_lock(path):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(
+                path.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            # 滚动备份（30 秒节流；硬链接优先，失败退化为拷贝）
+            try:
+                bak = path.with_suffix(path.suffix + ".bak")
+                if path.is_file() and (
+                        not bak.exists()
+                        or time.time() - bak.stat().st_mtime > 30):
+                    try:
+                        if bak.exists():
+                            bak.unlink()
+                        os.link(path, bak)
+                    except OSError:
+                        shutil.copy2(path, bak)
+            except Exception:
+                pass
+            os.replace(tmp, path)
+            return True
     except Exception:
         return False
+
+
+def update_json(path: Path, default, mutator):
+    """V4.9.5：在同一把路径锁内完成 读→改→写，返回 mutator 的结果。
+
+    用于台账/授权等并发热点，杜绝"后写覆盖先写"丢记录。
+    """
+    with _path_lock(path):
+        data = load_json(path, default)
+        result = mutator(data)
+        save_json_atomic(path, data)
+        return result
+
+
+# V4.9.5：同一 file_id 的 /upload 互斥——发送端超时重试与旧 handler 并存时，
+# 两个请求同时 append 同一 .part 会交错损坏文件
+_UPLOAD_LOCKS: dict = {}
+_UPLOAD_LOCKS_GUARD = threading.Lock()
+
+
+def _upload_lock(file_id: str) -> threading.Lock:
+    with _UPLOAD_LOCKS_GUARD:
+        lk = _UPLOAD_LOCKS.get(file_id)
+        if lk is None:
+            if len(_UPLOAD_LOCKS) > 1024:
+                for k in [k for k, v in _UPLOAD_LOCKS.items() if not v.locked()]:
+                    _UPLOAD_LOCKS.pop(k, None)
+            lk = threading.Lock()
+            _UPLOAD_LOCKS[file_id] = lk
+        return lk
 
 
 # ----------------------------- 配置（契约第 3 节） -----------------------------
@@ -812,16 +901,45 @@ def load_identity() -> dict:
     return data
 
 
+# V4.9.5：身份表内存缓存——每个 UDP 心跳都读盘会形成 I/O 风暴，
+# 且伪造大量设备 id 可造成写放大。缓存后仅在内容变化时落盘。
+_IDENTITY_LOCK = threading.RLock()
+_IDENTITY_CACHE = None
+_DEVICE_SECRET_CACHE = b""
+
+
+def _identity_cached() -> dict:
+    global _IDENTITY_CACHE
+    with _IDENTITY_LOCK:
+        if _IDENTITY_CACHE is None:
+            _IDENTITY_CACHE = load_identity()
+        return _IDENTITY_CACHE
+
+
 def get_device_secret() -> bytes:
-    """读取（或首次生成）本机持久设备密钥；落盘经 DPAPI 用户级加密。"""
-    data = load_identity()
-    secret = _dpapi_decrypt(data.get("secret", ""))
-    if not secret or len(secret) != 32:
-        secret = secrets.token_bytes(32)
-        data["secret"] = _dpapi_encrypt(secret)
-        data["created"] = now_str()
-        save_json_atomic(IDENTITY_PATH, data)
-    return secret
+    """读取（或首次生成）本机持久设备密钥；落盘经 DPAPI 用户级加密。
+
+    V4.9.5：加密失败不再把空 secret 落盘（否则每次重启指纹都变，
+    全网设备互相判"轮换"）；保留内存密钥，下次调用重试持久化。
+    """
+    global _DEVICE_SECRET_CACHE
+    with _IDENTITY_LOCK:
+        if _DEVICE_SECRET_CACHE:
+            return _DEVICE_SECRET_CACHE
+        data = _identity_cached()
+        secret = _dpapi_decrypt(data.get("secret", ""))
+        if not secret or len(secret) != 32:
+            secret = secrets.token_bytes(32)
+            encoded = _dpapi_encrypt(secret)
+            if encoded:
+                data["secret"] = encoded
+                data["created"] = now_str()
+                save_json_atomic(IDENTITY_PATH, data)
+            else:
+                network_tools.log.warning(
+                    "DPAPI 加密失败：设备密钥仅保留在内存，重启后指纹将变化")
+        _DEVICE_SECRET_CACHE = secret
+        return secret
 
 
 def device_fingerprint() -> str:
@@ -833,29 +951,53 @@ def verify_peer_key(peer_id: str, peer_fp: str) -> tuple[bool, str]:
     """
     TOFU 校验：首次连接记录指纹；后续一致性校验；指纹变化标记轮换并隔离旧会话。
     返回 (ok, status)，status ∈ tofu_new / ok / rotated。
+
+    V4.9.5：轮换后不再立即采纳新指纹（旧实现下一个心跳就自动"解除隔离"）。
+    保持 mismatch 直到对端恢复旧指纹或用户显式确认（confirm_peer_rotation）。
     """
     if not peer_id or not peer_fp:
         return False, "bad"
-    data = load_identity()
-    known = data.setdefault("peers", {})
-    entry = known.get(peer_id)
-    if not entry:
-        known[peer_id] = {"fp": peer_fp, "first_seen": now_str(),
-                          "mismatch": False}
-        save_json_atomic(IDENTITY_PATH, data)
-        return True, "tofu_new"
-    if entry.get("fp") == peer_fp:
-        if entry.get("mismatch"):
-            entry["mismatch"] = False
+    with _IDENTITY_LOCK:
+        data = _identity_cached()
+        known = data.setdefault("peers", {})
+        entry = known.get(peer_id)
+        if not entry:
+            known[peer_id] = {"fp": peer_fp, "first_seen": now_str(),
+                              "mismatch": False}
             save_json_atomic(IDENTITY_PATH, data)
-        return True, "ok"
-    # 指纹变化：不静默继承旧身份；标记轮换，旧会话隔离，提示用户
-    entry["mismatch"] = True
-    entry["last_fp"] = entry.get("fp")
-    entry["fp"] = peer_fp
-    entry["rotated_at"] = now_str()
-    save_json_atomic(IDENTITY_PATH, data)
-    return False, "rotated"
+            return True, "tofu_new"
+        if entry.get("fp") == peer_fp:
+            if entry.get("mismatch"):
+                entry["mismatch"] = False
+                entry.pop("pending_fp", None)
+                save_json_atomic(IDENTITY_PATH, data)
+            return True, "ok"
+        # 指纹变化：不静默继承旧身份；记录候选指纹，持续隔离直到确认
+        changed = (not entry.get("mismatch")
+                   or entry.get("pending_fp") != peer_fp)
+        entry["mismatch"] = True
+        entry["pending_fp"] = peer_fp
+        if changed:
+            entry["last_fp"] = entry.get("fp")
+            entry["rotated_at"] = now_str()
+            save_json_atomic(IDENTITY_PATH, data)
+        return False, "rotated"
+
+
+def confirm_peer_rotation(peer_id: str) -> bool:
+    """V4.9.5：用户显式确认对端指纹轮换（重装/换机），采纳新指纹解除隔离。"""
+    with _IDENTITY_LOCK:
+        data = _identity_cached()
+        entry = data.get("peers", {}).get(peer_id)
+        if not entry or not entry.get("mismatch"):
+            return False
+        pending = entry.get("pending_fp") or entry.get("fp")
+        entry["fp"] = pending
+        entry["mismatch"] = False
+        entry.pop("pending_fp", None)
+        entry["confirmed_at"] = now_str()
+        save_json_atomic(IDENTITY_PATH, data)
+        return True
 
 
 # ----------------------------- 平台：提示音 / 回收站 -----------------------------
@@ -939,6 +1081,10 @@ class DiscoveryService:
         self.reply_peers = {}
         self.announcements_received = 0
         self.include_virtual = False
+        # V4.9.5：UDP 风暴熔断——按源 IP 限流，超限熔断 10 秒；成员表上限
+        self._udp_rate = {}      # ip -> [window_start, count]
+        self._udp_blocked = {}   # ip -> block_until (monotonic)
+        self.udp_dropped = 0
 
     def update_policy(self, mode: str):
         self.mode = mode if mode in POLICY_MODES else POLICY_OPEN
@@ -1086,6 +1232,28 @@ class DiscoveryService:
                 self.listen_error = str(error)
                 network_tools.log.warning("UDP recv error, will rebind: %s", error)
                 return
+            # V4.9.5：按源 IP 限流（2 秒窗 30 包），超限熔断 10 秒，
+            # 防止伪造报文轰炸触发 TOFU 磁盘读写与成员表无界增长
+            now_m = time.monotonic()
+            src_ip = addr[0]
+            blocked_until = self._udp_blocked.get(src_ip, 0)
+            if now_m < blocked_until:
+                self.udp_dropped += 1
+                continue
+            win = self._udp_rate.get(src_ip)
+            if win is None or now_m - win[0] > 2.0:
+                self._udp_rate[src_ip] = [now_m, 1]
+            else:
+                win[1] += 1
+                if win[1] > 30:
+                    self._udp_blocked[src_ip] = now_m + 10.0
+                    self.udp_dropped += 1
+                    network_tools.log.warning(
+                        "UDP storm from %s: blocked 10s", src_ip)
+                    continue
+            if len(self._udp_rate) > 4096:
+                self._udp_rate.clear()
+                self._udp_blocked.clear()
             try:
                 msg = json.loads(data.decode("utf-8"))
                 if msg.get("type") != "announce":
@@ -1097,6 +1265,16 @@ class DiscoveryService:
                 with self._lock:
                     old = self.peers.get(key, {})
                     peer["manual"] = old.get("manual", False)
+                    # V4.9.5：成员表上限 512，超限淘汰最旧的非手动成员
+                    if not old and len(self.peers) >= 512:
+                        evictable = [k for k, v in self.peers.items()
+                                     if not v.get("manual")]
+                        if evictable:
+                            oldest = min(evictable,
+                                         key=lambda k: self.peers[k].get("last", 0))
+                            self.peers.pop(oldest, None)
+                        else:
+                            continue
                     self.peers[key] = peer
                 self.announcements_received += 1
                 if not old:
@@ -1178,6 +1356,7 @@ class DiscoveryService:
     def add_manual(self, ip: str, port: int):
         key = f"manual:{ip}"
         pid, name, fp = key, "手动直连", ""
+        mode, group_chat, version = POLICY_OPEN, False, ""
         try:
             status, res = http_post_json(ip, port, "/api/whoami", {}, timeout=2)
             if status == 200 and res.get("ok"):
@@ -1185,13 +1364,20 @@ class DiscoveryService:
                 pid = str(d.get("id") or key)
                 name = str(d.get("name") or name)
                 fp = str(d.get("fp") or "")
+                # V4.9.5：补齐策略/群聊/版本字段，手动直连不再退化为开放模式
+                m = str(d.get("mode") or "")
+                if m in POLICY_MODES:
+                    mode = m
+                group_chat = d.get("group_chat") == 1
+                version = str(d.get("version") or "")
         except Exception:
             pass
         with self._lock:
             self.peers[key] = {
                 "id": pid, "name": name, "ip": ip, "port": port,
-                "locked": False, "ask": False, "last": time.time(),
-                "manual": True, "version": "", "fp": fp,
+                "locked": False, "ask": mode == POLICY_ASK, "last": time.time(),
+                "manual": True, "version": version, "fp": fp,
+                "mode": mode, "group_chat": group_chat,
             }
 
     def start(self):
@@ -1395,13 +1581,15 @@ class QuotaManager:
                     "reserved": reserved, "threshold": threshold,
                     "remaining": max(0, threshold - self.completed - reserved)}
 
-    def reserve(self, rid: str, nbytes: int) -> tuple:
+    def reserve(self, rid: str, nbytes: int, grant_ok: bool = False) -> tuple:
         """原子检查 + 预留。返回 (ok, code, msg, used_bytes)。
         仅条件模式按阈值拦截；开放/询问模式登记预留但不限当日容量。
 
         V4.7.1（V47-06）：所有模式统一加单文件绝对上限护栏，避免开放模式下
         局域网设备把接收方磁盘写满（此前只有满盘前一刻的磁盘剩余检查）。
-        """
+
+        V4.9.5：grant_ok=True（已获接收方授权）时豁免条件阈值——
+        旧实现审批通过后预留仍被拦截，手机上传陷入死循环。"""
         nbytes = max(0, int(nbytes))
         limit = single_file_limit(self.cfg)
         if limit > 0 and nbytes > limit:
@@ -1411,7 +1599,7 @@ class QuotaManager:
             self._rollover()
             threshold = self.threshold_bytes()
             used = self.completed + sum(self.reserved.values())
-            if self.cfg.get("receive_mode") == POLICY_CONDITIONAL:
+            if self.cfg.get("receive_mode") == POLICY_CONDITIONAL and not grant_ok:
                 if used + nbytes > threshold:
                     return False, "NEED_CONFIRM", "当日累计容量已达阈值，需申请授权", used
             self.reserved[str(rid)] = self.reserved.get(str(rid), 0) + nbytes
@@ -1433,11 +1621,27 @@ class QuotaManager:
             self._persist()
 
     def reset_today(self):
-        """手动重置当日累计，不清在途预留。"""
+        """V4.9.5：手动重置当日累计，同时清在途预留。
+
+        旧实现不清预留：崩溃/重启泄漏的死预留会永久占满阈值，
+        用户唯一的重置按钮也清不掉，只能删配额文件。
+        进行中任务的预留在 commit 时 pop 为空操作，不会重复计数。"""
         with self._lock:
             self._rollover()
             self.completed = 0
+            self.reserved.clear()
             self._persist()
+
+    def prune_stale(self, keep_rids):
+        """V4.9.5：启动对账——只保留仍在途任务的预留，清除崩溃/重启泄漏。"""
+        keep = {str(r) for r in keep_rids}
+        with self._lock:
+            stale = [k for k in self.reserved if k not in keep]
+            if stale:
+                for k in stale:
+                    self.reserved.pop(k, None)
+                self._persist()
+            return len(stale)
 
 
 def validate_grant(cfg: dict, grant: dict, from_id: str, task_id: str,
@@ -1455,7 +1659,13 @@ def validate_grant(cfg: dict, grant: dict, from_id: str, task_id: str,
     if grant.get("task_id") != task_id:
         return False, "授权与任务不匹配"
     files = grant.get("files", {})
-    entry = files.get(file_meta.get("name", ""))
+    # V4.9.5：优先按相对路径取清单条目（文件夹内同名文件不再串扰）；
+    # 兼容旧版按 basename 建键的授权
+    key = file_meta.get("rel") or file_meta.get("name", "")
+    entry = files.get(key)
+    if not entry and key != file_meta.get("name", ""):
+        key = file_meta.get("name", "")
+        entry = files.get(key)
     if not entry:
         return False, "文件不在授权清单内"
     if entry.get("size") != file_meta.get("size"):
@@ -1463,7 +1673,7 @@ def validate_grant(cfg: dict, grant: dict, from_id: str, task_id: str,
     if entry.get("sha256") != file_meta.get("sha256"):
         return False, "文件摘要与授权清单不一致"
     consumed = grant.get("consumed", [])
-    if file_meta.get("name") in consumed:
+    if key in consumed:
         return False, "授权已被使用（单次授权不可重放）"
     return True, "ok"
 
@@ -1502,9 +1712,11 @@ def create_grant(task_id: str, from_id: str, to_id: str, files: list,
     files_map = {}
     capacity = 0
     for f in (files or []):
-        name = str(f.get("name", ""))
+        # V4.9.5：按相对路径建键（无 rel 时退化为文件名），
+        # 文件夹内 a/readme.txt 与 b/readme.txt 不再互相覆盖
+        key = str(f.get("rel") or f.get("name", ""))
         size = int(f.get("size") or 0)
-        files_map[name] = {"size": size, "sha256": f.get("sha256", "")}
+        files_map[key] = {"size": size, "sha256": f.get("sha256", "")}
         capacity += size
     grant = {
         "grant_id": grant_id,
@@ -1520,20 +1732,18 @@ def create_grant(task_id: str, from_id: str, to_id: str, files: list,
         "consumed": [],
         "revoked": False,
     }
-    grants = load_grants()
-    grants[grant_id] = grant
-    save_grants(grants)
+    update_json(GRANTS_PATH, {}, lambda grants: grants.__setitem__(grant_id, grant))
     return grant
 
 
 def consume_grant_file(grant_id: str, name: str):
-    grants = load_grants()
-    g = grants.get(grant_id)
-    if g:
-        g.setdefault("consumed", [])
-        if name not in g["consumed"]:
-            g["consumed"].append(name)
-        save_grants(grants)
+    def _consume(grants):
+        g = grants.get(grant_id)
+        if g:
+            g.setdefault("consumed", [])
+            if name not in g["consumed"]:
+                g["consumed"].append(name)
+    update_json(GRANTS_PATH, {}, _consume)
 
 
 def revoke_grant(grant_id: str):
@@ -1616,6 +1826,8 @@ class TaskManager:
         self.lock = threading.Lock()
         self._request_events = {}
         self._sem = threading.Semaphore(MAX_CONCURRENT_TARGETS)
+        self._last_persist = 0.0   # V4.9.5：纯进度落盘节流
+        self.engine = None         # V4.9.5：retry 统一负责重新拉起 worker
         self._load_restored()
 
     def _load_restored(self):
@@ -1727,16 +1939,32 @@ class TaskManager:
                 if f.get("file_id") == file_id:
                     f.update(kw)
             t["updated"] = now_str()
-            self._persist()
+            # V4.9.5：纯进度字段（done_bytes/speed/eta）落盘节流 1s，
+            # 状态变化立即持久化；崩溃最多丢 1s 进度，续传偏移以接收端 .part 为准
+            progress_only = set(kw) <= {"done_bytes", "speed", "eta"}
+            now_m = time.monotonic()
+            if not progress_only or now_m - self._last_persist >= 1.0:
+                self._last_persist = now_m
+                self._persist()
         self.event_queue.put({"type": "task_update", "task_id": task_id})
 
     def wait_request(self, task_id: str, timeout: float):
-        ev = threading.Event()
+        # V4.9.5：回调可能先于事件注册到达（自动批准/极快点击），
+        # 注册前后都检查终态，避免"已允许"仍空等 300 秒判过期
         with self.lock:
-            self._request_events[task_id] = ev
+            t = self.tasks.get(task_id)
+            if t and t.get("request_state") in ("已允许", "已拒绝"):
+                return True
+            ev = self._request_events.get(task_id)
+            if ev is None:
+                ev = threading.Event()
+                self._request_events[task_id] = ev
         ok = ev.wait(timeout=timeout)
         with self.lock:
             self._request_events.pop(task_id, None)
+            t = self.tasks.get(task_id)
+            if t and t.get("request_state") in ("已允许", "已拒绝"):
+                return True
         return ok
 
     def wake_request(self, task_id: str):
@@ -1758,19 +1986,29 @@ class TaskManager:
         self.event_queue.put({"type": "task_update", "task_id": task_id})
 
     def retry_task(self, task_id: str):
+        """V4.9.5 重写：
+        - 只重置未完成文件（旧实现把"已完成"也清零，导致重复接收 name(1)）；
+        - 清除取消/暂停残留标志；
+        - 真正重新拉起发送 worker（旧实现只改状态，任务永远停在"排队"）。"""
         with self.lock:
             t = self.tasks.get(task_id)
-            if not t:
+            if not t or t.get("status") in ACTIVE_STATES:
                 return
             t["status"] = "排队"
             t["grant_id"] = ""
             t["request_state"] = "null"
             t["message"] = ""
             for f in t.get("files", []):
-                f["done_bytes"] = 0
-                f["status"] = "排队"
+                if f.get("status") != "已完成":
+                    f["done_bytes"] = 0
+                    f["status"] = "排队"
             t["updated"] = now_str()
             self._persist()
+        engine = getattr(self, "engine", None)
+        if engine is not None:
+            engine.clear_flags(task_id)
+            engine.start_task(t)
+        self.event_queue.put({"type": "task_update", "task_id": task_id})
 
 
 # ----------------------------- 拖放路径解析 -----------------------------
@@ -1900,7 +2138,10 @@ def scan_folder(root: Path, max_files: int = 10000) -> dict:
     返回 {"dirs": [rel], "files": [{"rel","size","sha256"}]}。"""
     root = Path(root).resolve()
     dirs, files = [], []
+    full = False
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        if full:
+            break   # V4.9.5：达到上限终止整个 walk（旧实现 break 只跳出当前目录）
         dp = Path(dirpath)
         dirnames[:] = [d for d in dirnames if not is_dangerous_link(dp / d)]
         rel_dir = dp.relative_to(root)
@@ -1918,6 +2159,7 @@ def scan_folder(root: Path, max_files: int = 10000) -> dict:
                 continue
             files.append({"rel": rel, "size": st_.st_size, "path": str(fp), "mtime": st_.st_mtime})
             if len(files) >= max_files:
+                full = True
                 break
     # V4.9.4 速度：摘要并行计算（4 线程）。121 个大文件原先串行要等数分钟才开始传输。
     from concurrent.futures import ThreadPoolExecutor
@@ -1948,6 +2190,10 @@ def make_handler(ctx):
         protocol_version = "HTTP/1.1"
         rbufsize = 4 * 1024 * 1024   # V4.9.4 速度：接收缓冲 4MiB，减少小读次数
         wbufsize = 256 * 1024
+        # V4.9.5：socket 读超时——对端休眠/拔网线（无 FIN/RST）时，
+        # 旧实现 rfile.read 无限阻塞，接收线程/.part/配额预留永久挂起。
+        # 超时走"中断保留续传"路径，释放预留，线程回收。
+        timeout = 120
 
         def setup(self):
             super().setup()
@@ -2148,7 +2394,10 @@ def make_handler(ctx):
                 self._json(200, {"ok": True, "data": {
                     "id": ctx.cfg["device_id"], "name": ctx.host_name,
                     "fp": device_fingerprint(), "version": APP_VERSION,
-                    "platform": APP_PLATFORM}})
+                    "platform": APP_PLATFORM,
+                    # V4.9.5：手动直连也能拿到接收策略与群聊能力
+                    "mode": ctx.cfg.get("receive_mode", POLICY_OPEN),
+                    "group_chat": 1}})
                 return
             # V4.9：跨网关控制通道
             if path.startswith("/api/gw/"):
@@ -2272,6 +2521,8 @@ def make_handler(ctx):
             fname = safe_name
 
             rel_raw = urllib.parse.unquote(headers.get("X-Rel-Path", "") or "")
+            # V4.9.5：授权清单按相对路径建键，文件夹内同名文件不再互相串扰
+            file_meta["rel"] = rel_raw
             rel_parent = rel_raw.rsplit("/", 1)[0] if "/" in rel_raw else ""
             dest_dir, rel_reason = self._resolve_rel_dir(rel_parent)
             if dest_dir is None:
@@ -2291,7 +2542,9 @@ def make_handler(ctx):
             ok, code, msg = decide_policy(
                 ctx.cfg, quota, from_id, task_id, file_meta, grant_id)
             if not ok:
-                self._drain_body(declared_size)
+                # V4.9.5：按 Content-Length 排空（续传时 body 只有 size-offset，
+                # 旧实现按 declared_size 多读 offset 字节，挂到对端超时且错误原因失真）
+                self._drain_body(int(headers.get("Content-Length", 0) or 0))
                 self._respond_policy(code, msg)
                 return
 
@@ -2300,6 +2553,13 @@ def make_handler(ctx):
 
             part_path = share_dir / f". {file_id}.part"
             meta_path = share_dir / f". {file_id}.part.meta"
+
+            # V4.9.5：同一 file_id 互斥，拒绝在途重复请求（防 .part 交叉写入）
+            up_lock = _upload_lock(file_id)
+            if not up_lock.acquire(blocking=False):
+                self._drain_body(int(headers.get("Content-Length", 0) or 0))
+                self._respond_policy("INTERNAL", "同一文件正在接收中，请稍后重试")
+                return
 
             # 断点续传：比对已存在 .part 的任务元数据（大小/摘要），一致则续传偏移
             resume_offset = 0
@@ -2321,6 +2581,7 @@ def make_handler(ctx):
             length = int(headers.get("Content-Length", 0) or 0)
             expected_length = max(0, declared_size - resume_offset)
             if length != expected_length:
+                up_lock.release()
                 self._drain_body(length)
                 self._respond_policy("BAD_REQUEST",
                                      "Content-Length 与本次待发字节数不一致")
@@ -2332,6 +2593,7 @@ def make_handler(ctx):
             except Exception:
                 free = expected_length
             if expected_length > free:
+                up_lock.release()
                 self._drain_body(length)
                 self._respond_policy("INTERNAL", "磁盘空间不足，无法接收")
                 return
@@ -2339,8 +2601,11 @@ def make_handler(ctx):
             # 3. 原子检查 + 在途预留；条件模式超限在此拦截
             reserved = False
             if quota is not None:
-                rok, rcode, rmsg, _ = quota.reserve(file_id, declared_size)
+                # V4.9.5：已授权任务豁免条件阈值（审批通过后不再被拦截）
+                rok, rcode, rmsg, _ = quota.reserve(
+                    file_id, declared_size, grant_ok=bool(grant_id and ok))
                 if not rok:
+                    up_lock.release()
                     self._drain_body(length)
                     self._respond_policy(rcode, rmsg)
                     return
@@ -2350,6 +2615,7 @@ def make_handler(ctx):
             ctx.event_queue.put({"type":"incoming_start", "key":view_key, "task_id":task_id or file_id,
                                  "peer_id":from_id, "peer":from_name, "name":fname, "file_id":file_id,
                                  "size":declared_size, "offset":resume_offset})
+            success = False
             try:
                 received = resume_offset
                 last_push = 0.0
@@ -2431,6 +2697,12 @@ def make_handler(ctx):
                     os.replace(part_path, final_name)
                     self._cleanup_part(meta_path)
                 except Exception as e:
+                    # V4.9.5：落盘失败时清掉 O_EXCL 占位的空文件
+                    try:
+                        if final_name.exists() and final_name.stat().st_size == 0:
+                            final_name.unlink()
+                    except OSError:
+                        pass
                     self._cleanup_part(part_path)
                     self._cleanup_part(meta_path)
                     if reserved and quota is not None:
@@ -2443,29 +2715,34 @@ def make_handler(ctx):
                     quota.commit(file_id, received)
 
                 if grant_id:
-                    consume_grant_file(grant_id, fname)
+                    # V4.9.5：按相对路径消费授权（与清单键一致）
+                    consume_grant_file(grant_id, rel_raw or fname)
 
-                # 写接收台账
-                records = load_json(RECV_RECORDS_PATH, {})
-                records[file_id] = {
-                    "name": final_name.name,
-                    "path": str(final_name),
-                    "from": from_name,
-                    "sender_id": from_id,
-                    "time": now_str(),
-                    "size": received,
-                    "unread": True,
-                    "task_id": task_id,
-                }
-                save_json_atomic(RECV_RECORDS_PATH, records)
+                # 写接收台账（V4.9.5：路径锁内读-改-写，多接收线程不再互相覆盖）
+                def _put_record(records):
+                    records[file_id] = {
+                        "name": final_name.name,
+                        "path": str(final_name),
+                        "from": from_name,
+                        "sender_id": from_id,
+                        "time": now_str(),
+                        "size": received,
+                        "unread": True,
+                        "task_id": task_id,
+                    }
+                update_json(RECV_RECORDS_PATH, {}, _put_record)
                 ctx.event_queue.put({
                     "type": "received", "from": from_name, "from_id": from_id,
                     "name": final_name.name, "size": received, "id": file_id,
                     "task_id": task_id})
+                success = True
                 self._json(200, {"ok": True, "code": "OK", "msg": "接收成功",
                                  "data": {"name": final_name.name}})
             finally:
-                ctx.event_queue.put({"type":"incoming_end", "key":view_key})
+                up_lock.release()
+                # V4.9.5：携带成功标志——中断/校验失败不再被 UI 误标"完成"
+                ctx.event_queue.put({"type":"incoming_end", "key":view_key,
+                                     "ok": success})
 
         def _cleanup_part(self, part_path: Path):
             # V4.7.1（V47-04）第二道防线：只允许删除共享目录内的续传临时文件
@@ -2512,35 +2789,39 @@ def make_handler(ctx):
             if not isinstance(files, list):
                 files = []
             now = time.time()
-            requests = load_requests()
-
-            # 60 秒限流：同 from_id 既有待处理申请则合并，不重复提醒
-            existing = next((r for r in requests
-                             if r.get("from_id") == from_id
-                             and r.get("state") == "等待确认"), None)
-            should_notify = True
-            if existing:
-                if now - existing.get("last_notify", 0) < NOTIFY_RATE_LIMIT:
-                    should_notify = False
-                existing["files"] = files
-                existing["message"] = body.get("message", "")
-                existing["sent_at"] = now
-                existing["task_id"] = task_id
-                if should_notify:
-                    existing["last_notify"] = now
-            else:
-                requests = [r for r in requests if r.get("from_id") != from_id]
-                requests.append({
-                    "task_id": task_id,
-                    "from_id": from_id,
-                    "from_name": clamp_display_name(body.get("from_name", "同事")),
-                    "files": files,
-                    "message": str(body.get("message", ""))[:MSG_MAX_CHARS],
-                    "sent_at": now,
-                    "state": "等待确认",
-                    "last_notify": now,
-                })
-            save_requests(requests)
+            # V4.9.5：按 (from_id, task_id) 维护申请——同设备并发两批不再互相
+            # 覆盖 task_id（旧实现第一批永远等不到批准）；限流只约束提醒频率。
+            # 读-改-写全程持路径锁，防并发丢申请。
+            with _path_lock(REQUESTS_PATH):
+                requests = load_requests()
+                existing = next((r for r in requests
+                                 if r.get("from_id") == from_id
+                                 and r.get("task_id") == task_id
+                                 and r.get("state") == "等待确认"), None)
+                should_notify = True
+                if existing:
+                    if now - existing.get("last_notify", 0) < NOTIFY_RATE_LIMIT:
+                        should_notify = False
+                    existing["files"] = files
+                    existing["message"] = body.get("message", "")
+                    existing["sent_at"] = now
+                    if should_notify:
+                        existing["last_notify"] = now
+                else:
+                    requests = [r for r in requests
+                                if not (r.get("from_id") == from_id
+                                        and r.get("task_id") == task_id)]
+                    requests.append({
+                        "task_id": task_id,
+                        "from_id": from_id,
+                        "from_name": clamp_display_name(body.get("from_name", "同事")),
+                        "files": files,
+                        "message": str(body.get("message", ""))[:MSG_MAX_CHARS],
+                        "sent_at": now,
+                        "state": "等待确认",
+                        "last_notify": now,
+                    })
+                save_requests(requests)
 
             if should_notify:
                 ctx.event_queue.put({"type": "request_in", "from_id": from_id,
@@ -2706,18 +2987,26 @@ def make_handler(ctx):
                                  "msg": "回收站操作失败", "data": {}})
 
         def _unique_dest(self, fname: str, base: Path = None) -> Path:
+            """V4.9.5：O_EXCL 占位防并发竞态——两台设备同时传同名文件时，
+            旧实现都探测到"不存在"拿同一路径，os.replace 静默覆盖先到文件。"""
             base = base or self._share_dir()
             base.mkdir(parents=True, exist_ok=True)
-            candidate = base / Path(fname).name
-            if not candidate.exists():
-                return candidate
-            stem, suffix = candidate.stem, candidate.suffix
-            i = 1
-            while True:
-                p = base / f"{stem}({i}){suffix}"
-                if not p.exists():
+            stem, suffix = Path(fname).stem, Path(fname).suffix
+            candidates = [base / Path(fname).name]
+            candidates += (base / f"{stem}({i}){suffix}" for i in range(1, 10000))
+            for p in candidates:
+                try:
+                    fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                    os.close(fd)
                     return p
-                i += 1
+                except FileExistsError:
+                    continue
+                except OSError:
+                    # 占位失败（权限等）：退回存在性探测，交由上层落盘报错
+                    if not p.exists():
+                        return p
+                    continue
+            raise OSError("无法生成唯一接收文件名")
 
         def _resolve_rel_dir(self, rel_raw: str):
             """校验相对路径：拒绝越界/设备名/分隔符穿越；返回 (dir_path, None) 或 (None, reason)。"""
@@ -2824,6 +3113,17 @@ class SenderEngine:
     def request_cancel(self, task_id: str):
         with self._lock:
             self._cancel.add(task_id)
+        # V4.9.5：暂停中的任务必须被唤醒，否则 worker 永远卡在 pause_ev.wait()，
+        # 信号量泄漏，两个并发槽占满后所有发送全局停摆
+        ev = self._pause.get(task_id)
+        if ev is not None:
+            ev.set()
+
+    def clear_flags(self, task_id: str):
+        """V4.9.5：重试前清除取消/暂停残留（旧实现 _cancel 只增不减）。"""
+        with self._lock:
+            self._cancel.discard(task_id)
+        self._pause.pop(task_id, None)
 
     def toggle_pause(self, task_id: str, pause: bool):
         ev = self._pause.setdefault(task_id, threading.Event())
@@ -2849,36 +3149,12 @@ class SenderEngine:
                 return
 
             # 目标需要申请：先 /api/request，等待回调
+            # V4.9.5：条件模式不再每批都弹确认——先直传，接收端超限回
+            # NEED_CONFIRM 时才转申请流程（三态策略恢复设计语义）
             peer = self.ctx.discovery.resolve_target(task["target_id"])
             peer_mode = (peer or {}).get("mode", POLICY_OPEN)
-            need_request = peer_mode in (POLICY_ASK, POLICY_CONDITIONAL)
-            if need_request:
-                self.tasks.update(task_id, status="等待接收",
-                                  request_state="等待确认")
-                files_meta = [{"name": f["name"], "size": f["size"],
-                               "sha256": f["sha256"]} for f in task["files"]]
-                payload = {
-                    "task_id": task_id, "from_id": self.ctx.cfg["device_id"],
-                    "from_name": self.ctx.host_name, "files": files_meta,
-                    "message": task.get("message", ""), "sent_at": time.time(),
-                }
-                try:
-                    http_post_json(task["target_ip"], task["target_port"],
-                                   "/api/request", payload)
-                except Exception:
-                    self._finalize_terminal(task_id, STATUS_FAILED, "申请发送失败（目标离线）")
-                    return
-                self.tasks.update(task_id, status="等待接收")
-                got = self.tasks.wait_request(task_id, REQUEST_TTL)
-                t = self.tasks.get(task_id)
-                if not got or not t or t["request_state"] != "已允许":
-                    state = t["request_state"] if t else "已过期"
-                    if state in ("null", "等待确认"):
-                        state = "已过期"
-                    self._finalize_terminal(
-                        task_id,
-                        STATUS_REFUSED if state == "已拒绝" else STATUS_FAILED,
-                        "对方未允许本次发送")
+            if peer_mode == POLICY_ASK and not task.get("grant_id"):
+                if not self._request_and_wait(task):
                     return
 
             self.tasks.update(task_id, status="排队")
@@ -2908,6 +3184,10 @@ class SenderEngine:
                 if f.get("status") == "已完成":
                     continue
                 ok, reason = self._send_one(task, f, speed_win)
+                # V4.9.5：条件模式超限被拒 → 转申请流程，批准后自动续发
+                if not ok and reason == "NEED_CONFIRM" and not task.get("grant_id"):
+                    if self._request_and_wait(task):
+                        ok, reason = self._send_one(task, f, speed_win)
                 if not ok:
                     # V4.9.4：失败/取消都写台账——记录页必须能看见"发了什么、结果如何"
                     if self._is_cancelled(task_id):
@@ -2923,6 +3203,42 @@ class SenderEngine:
             self._emit_terminal(task_id)
         finally:
             sem.release()
+            # V4.9.5：终态后清理标志，避免 _cancel/_pause 无界增长与重试残留
+            with self._lock:
+                self._cancel.discard(task_id)
+            self._pause.pop(task_id, None)
+
+    def _request_and_wait(self, task: dict) -> bool:
+        """V4.9.5：发送申请并等待接收方决定；批准返回 True（grant_id 已写入任务）。"""
+        task_id = task["task_id"]
+        self.tasks.update(task_id, status="等待接收", request_state="等待确认")
+        files_meta = [{"name": f["name"], "size": f["size"],
+                       "sha256": f["sha256"], "rel": f.get("rel", f["name"])}
+                      for f in task["files"]]
+        payload = {
+            "task_id": task_id, "from_id": self.ctx.cfg["device_id"],
+            "from_name": self.ctx.host_name, "files": files_meta,
+            "message": task.get("message", ""), "sent_at": time.time(),
+        }
+        try:
+            http_post_json(task["target_ip"], task["target_port"],
+                           "/api/request", payload)
+        except Exception:
+            self._finalize_terminal(task_id, STATUS_FAILED, "申请发送失败（目标离线）")
+            return False
+        self.tasks.update(task_id, status="等待接收")
+        got = self.tasks.wait_request(task_id, REQUEST_TTL)
+        t = self.tasks.get(task_id)
+        if not got or not t or t.get("request_state") != "已允许":
+            state = t.get("request_state") if t else "已过期"
+            if state in ("null", "等待确认"):
+                state = "已过期"
+            self._finalize_terminal(
+                task_id,
+                STATUS_REFUSED if state == "已拒绝" else STATUS_FAILED,
+                "对方未允许本次发送")
+            return False
+        return True
 
     def _finalize_terminal(self, task_id: str, status: str, message: str = ""):
         """V4.9.4：任务进入非完成终态的统一收口。
@@ -2989,8 +3305,12 @@ class SenderEngine:
         resume_offset = self._negotiate_resume(task, f)
         if resume_offset > f["size"]:
             resume_offset = 0
-        pause_ev = self._pause.setdefault(task_id, threading.Event())
-        pause_ev.set()
+        # V4.9.5：不再无条件 set()——传输开始前/文件间隙点的"暂停"必须保留
+        pause_ev = self._pause.get(task_id)
+        if pause_ev is None:
+            pause_ev = threading.Event()
+            pause_ev.set()
+            self._pause[task_id] = pause_ev
         conn = None
         try:
             conn = http.client.HTTPConnection(
@@ -3038,7 +3358,10 @@ class SenderEngine:
                 while sent < remaining:
                     if not pause_ev.is_set():
                         self.tasks.update(task_id, status=STATUS_PAUSED)
-                        pause_ev.wait()
+                        # V4.9.5：带超时轮询，暂停中也能响应取消（双保险）
+                        while not pause_ev.wait(0.5):
+                            if self._is_cancelled(task_id):
+                                return False, "已取消"
                         self.tasks.update(task_id, status="传输中")
                     if self._is_cancelled(task_id):
                         return False, "已取消"
@@ -3079,6 +3402,9 @@ class SenderEngine:
                 result = {"ok": False, "msg": raw}
             if resp.status == 200 and result.get("ok"):
                 return True, "ok"
+            # V4.9.5：条件模式超限哨兵，worker 据此转申请流程
+            if result.get("code") == "NEED_CONFIRM":
+                return False, "NEED_CONFIRM"
             return False, result.get("msg", f"HTTP {resp.status}")
         except Exception as e:
             try:
@@ -3099,34 +3425,36 @@ class SenderEngine:
         task = self.tasks.get(task_id)
         if not task:
             return
-        records = load_json(SENT_RECORDS_PATH, [])
-        existing = {r.get("id") for r in records}
-        now = now_str()
-        n = 0
-        for f in task.get("files", []):
-            fid = f.get("file_id")
-            if not fid or fid in existing or fid in skip:
-                continue
-            st = f.get("status")
-            rec_status = self._FILE_STATUS_TO_RECORD.get(st)
-            if rec_status is None:
-                continue
-            if only_status is not None and st != only_status:
-                continue
-            records.append({
-                "id": fid, "name": f.get("name", ""),
-                "target_name": task.get("target_name", ""),
-                "target_ip": task.get("target_ip", ""),
-                "target_port": task.get("target_port", 0),
-                "time": now, "size": f.get("size", 0),
-                "status": rec_status, "sender_id": self.ctx.cfg["device_id"],
-                "task_id": task_id,
-                "fail_reason": task.get("message", "") if st == STATUS_FAILED else "",
-            })
-            existing.add(fid)
-            n += 1
-        if n:
-            save_json_atomic(SENT_RECORDS_PATH, records)
+        # V4.9.5：路径锁内读-改-写，多发送 worker 并发完成不再互相覆盖丢记录
+        with _path_lock(SENT_RECORDS_PATH):
+            records = load_json(SENT_RECORDS_PATH, [])
+            existing = {r.get("id") for r in records}
+            now = now_str()
+            n = 0
+            for f in task.get("files", []):
+                fid = f.get("file_id")
+                if not fid or fid in existing or fid in skip:
+                    continue
+                st = f.get("status")
+                rec_status = self._FILE_STATUS_TO_RECORD.get(st)
+                if rec_status is None:
+                    continue
+                if only_status is not None and st != only_status:
+                    continue
+                records.append({
+                    "id": fid, "name": f.get("name", ""),
+                    "target_name": task.get("target_name", ""),
+                    "target_ip": task.get("target_ip", ""),
+                    "target_port": task.get("target_port", 0),
+                    "time": now, "size": f.get("size", 0),
+                    "status": rec_status, "sender_id": self.ctx.cfg["device_id"],
+                    "task_id": task_id,
+                    "fail_reason": task.get("message", "") if st == STATUS_FAILED else "",
+                })
+                existing.add(fid)
+                n += 1
+            if n:
+                save_json_atomic(SENT_RECORDS_PATH, records)
 
 
 def recall_file(record: dict, device_id: str, on_done):
@@ -3525,6 +3853,13 @@ class MessageManager:
 
     def _try_deliver(self, message_id: str):
         conv, m = self.find_message(message_id)
+        # V4.9.5：已撤回消息永不投递（双保险，recall 已移出 outbox）
+        if m and m.get("recalled"):
+            with self.lock:
+                if message_id in self.store.get("outbox", []):
+                    self.store["outbox"].remove(message_id)
+                    self._persist()
+            return
         if m and "targets" in m:
             self._deliver_group(conv, m)
             return
@@ -3535,6 +3870,12 @@ class MessageManager:
             return
         peer = self.app.discovery.resolve_target(m["to_id"])
         if not peer:
+            # V4.9.5：网页设备走统一路由（inbox / 网关中继），
+            # 旧实现只查原生 discovery，对话发文字给手机永远卡 sending
+            route = self.app.resolve_route(m["to_id"]) \
+                if hasattr(self.app, "resolve_route") else None
+            if route and route.get("kind") == "web" and route.get("online"):
+                self._deliver_web(message_id, m, route)
             return  # 离线：留在 outbox，待在线重试
         payload = {
             "message_id": message_id,
@@ -3556,6 +3897,32 @@ class MessageManager:
         except Exception as error:
             network_tools.log.warning("message %s -> %s failed: %s",
                                       message_id, m["to_id"], error)
+            self._update_status(message_id, "failed")
+
+    def _deliver_web(self, message_id: str, m: dict, route: dict):
+        """V4.9.5：文字消息投递到网页设备（本网关 inbox / 跨网关中继）。"""
+        msg = {"message_id": message_id, "from_id": self.cfg["device_id"],
+               "from_name": self.app.host_name, "text": m["text"], "ts": m["ts"]}
+        ok = False
+        try:
+            if route.get("gateway_id") == self.cfg["device_id"]:
+                ok = self.app.mobile.push_message(route["sid"], dict(msg))
+            else:
+                fed = getattr(self.app, "federation", None)
+                gw_peer = self.app.discovery.get_peer(route["gateway_id"])
+                if fed is not None and gw_peer:
+                    st, res = fed._post(
+                        route["gateway_id"], gw_peer, "/api/gw/message",
+                        json.dumps({"target_device_id": m["to_id"],
+                                    "msg": msg}).encode())
+                    ok = st == 200 and bool(res.get("ok"))
+        except Exception as error:
+            network_tools.log.warning("web message %s -> %s failed: %s",
+                                      message_id, m["to_id"], error)
+        if ok:
+            self._update_status(message_id, "sent")
+            self._remove_outbox(message_id)
+        else:
             self._update_status(message_id, "failed")
 
     def _update_status(self, message_id: str, status: str):
@@ -3611,7 +3978,12 @@ class MessageManager:
 
     def recall(self, message_id: str, from_id: str):
         """撤回本人发送的消息。本地标记 + 推送对方同步撤回（V4.8.2 补齐双向同步）。
-        返回 (ok, code, msg)；msg 中附带对方是否在线的信息供 UI 提示。"""
+        返回 (ok, code, msg)；msg 中附带对方是否在线的信息供 UI 提示。
+
+        V4.9.5：
+        - 撤回即移出 outbox 并置终态——离线撤回的消息不再在对方上线后照常投递；
+        - 群消息（targets 字典）按成员逐一推送撤回（旧实现 targets={None:mid} 直接落空）；
+        - _send_recall 改同步短超时，"已同步"计数反映真实 POST 结果。"""
         with self.lock:
             conv, m = self.find_message(message_id)
             if not m:
@@ -3621,17 +3993,31 @@ class MessageManager:
             if time.time() - float(m.get("ts", 0)) > MSG_RECALL_WINDOW:
                 return False, "HASH_RECALL_WINDOW", "撤回超时（超过 2 分钟）"
             m["recalled"] = True
-            # 群发：同一 batch 下其它目标会话里的副本也一并标记；远端推送须按 (to_id → 各自 message_id)
+            targets: dict = {}
+            if "targets" in m:
+                # 群消息：所有成员共用同一 message_id
+                for pid in m["targets"]:
+                    m["targets"][pid] = "recalled"
+                    targets[pid] = message_id
+            else:
+                m["status"] = "recalled"
+                if m.get("to_id"):
+                    targets[m["to_id"]] = message_id
+            # 群发 batch：其它目标会话里的副本一并标记并收集各自 message_id
             batch = m.get("batch_id")
-            targets: dict = {m.get("to_id"): message_id}
             if batch:
                 for c in self.store.get("conversations", {}).values():
                     for x in c.get("messages", []):
                         if x.get("batch_id") == batch and x.get("from_id") == from_id:
                             x["recalled"] = True
-                            targets[x.get("to_id")] = x.get("message_id")
+                            x["status"] = "recalled"
+                            if x.get("to_id"):
+                                targets[x["to_id"]] = x.get("message_id")
+            # 移出 outbox，终止一切后续投递
+            for mid_ in {message_id, *targets.values()}:
+                if mid_ in self.store.get("outbox", []):
+                    self.store["outbox"].remove(mid_)
             self._persist()
-            targets.pop(None, None)
         self.app.event_queue.put({
             "type": "message_recalled", "message_id": message_id})
         # 通知各接收端同步撤回（各自 message_id）；离线目标静默跳过
@@ -3642,7 +4028,7 @@ class MessageManager:
         if not targets:
             return True, "OK", "已撤回"
         if delivered == 0:
-            return True, "OK_OFFLINE", "已撤回（对方不在线，将在其上线后无法同步）"
+            return True, "OK_OFFLINE", "已撤回（对方不在线，消息不会再投递）"
         if delivered < len(targets):
             return True, "OK_PARTIAL", f"已撤回（{delivered}/{len(targets)} 位已同步）"
         return True, "OK", "已撤回"
@@ -3673,20 +4059,20 @@ class MessageManager:
         return n
 
     def _send_recall(self, peer_id: str, message_id: str, from_id: str) -> bool:
-        """向对端推送消息撤回；对端不在线返回 False（不阻塞、不重试）。"""
+        """向对端推送消息撤回。V4.9.5：同步短超时，返回真实 POST 结果
+        （旧实现异步发射即返回 True，"已同步"提示是假的）。"""
         peer = self.app.discovery.get_peer(peer_id) if self.app.discovery else None
         if not peer:
             return False
-
-        def worker():
-            try:
-                http_post_json(peer["ip"], peer["port"], "/api/message/recall",
-                               {"message_id": message_id, "from_id": from_id}, timeout=10)
-            except Exception as error:
-                network_tools.log.warning("recall %s -> %s failed: %s",
-                                          message_id, peer.get("ip"), error)
-        threading.Thread(target=worker, daemon=True).start()
-        return True
+        try:
+            status, result = http_post_json(
+                peer["ip"], peer["port"], "/api/message/recall",
+                {"message_id": message_id, "from_id": from_id}, timeout=3)
+            return status == 200 and bool(result.get("ok"))
+        except Exception as error:
+            network_tools.log.warning("recall %s -> %s failed: %s",
+                                      message_id, peer.get("ip"), error)
+            return False
 
     def mark_read(self, peer_id: str):
         with self.lock:
@@ -3696,6 +4082,10 @@ class MessageManager:
             conv["unread"] = 0
             # 向对方回送已读回执（逐条）
             for m in conv.get("messages", []):
+                # V4.9.5：文件消息不参与已读改写——接收中文件被标 read 会让
+                # 气泡提前显示"完成"，且 received 事件按状态回填路径永远落空
+                if m.get("kind") == "file":
+                    continue
                 if m.get("direction") == "in" and m.get("status") != "read":
                     m["status"] = "read"
                     if m.get("from_id"):   # V4.9.3 自查：缺 from_id 的旧/损坏消息不再让打开会话崩溃
@@ -3850,10 +4240,14 @@ def _parse_launch_conv():
 
 
 def _ipc_send(payload: dict) -> bool:
+    """V4.9.5：读取并校验应答——端口被陌生进程占用时不再"连上即算唤起成功"。"""
     try:
         with socket.create_connection(("127.0.0.1", _IPC_PORT), timeout=1.5) as sock:
             sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
-        return True
+            sock.settimeout(1.5)
+            raw = sock.recv(4096).decode("utf-8", "ignore")
+        res = json.loads(raw)
+        return bool(res.get("ok")) and str(res.get("version", "")) == APP_VERSION
     except Exception:
         return False
 

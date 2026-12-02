@@ -107,10 +107,15 @@ class DeviceRegistry:
             dev = self.devices.get(device_id)
             if dev is None:
                 return
-            dev["last_seen"] = time.time()
+            now = time.time()
+            dev["last_seen"] = now
+            changed_gw = bool(gateway_id) and dev.get("last_gateway") != gateway_id
             if gateway_id:
                 dev["last_gateway"] = gateway_id
-            self._persist()
+            # V4.9.5：落盘节流 30s——前端 5s 轮询原先每请求都原子写设备目录
+            if changed_gw or now - dev.get("_touch_persist", 0) > 30:
+                dev["_touch_persist"] = now
+                self._persist()
 
     def rotate_credential(self, device_id: str, new_hash: str) -> bool:
         """原子轮换凭证（跨网关恢复授权用）。多标签并发下以最后一次提交为准。"""

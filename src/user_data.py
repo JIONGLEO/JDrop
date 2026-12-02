@@ -11,6 +11,10 @@ FILES = (
     "lan_drop_tasks.json", "lan_drop_requests.json", "lan_drop_grants.json",
     "lan_drop_quota.json", "lan_drop_recall_pending.json", "lan_drop_webshare.json",
     "received_records.json", "sent_records.json",
+    # V4.9.5：V4.8.x/V4.9 新增数据文件纳入迁移——旧清单遗漏导致
+    # 已配对手机设备、网关信任、暂存路由在迁移后全部丢失
+    "lan_drop_devices.json", "lan_drop_gw_trust.json",
+    "lan_drop_mobile_sessions.json", "lan_drop_transfers.json",
 )
 
 

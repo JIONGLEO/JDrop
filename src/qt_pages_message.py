@@ -192,8 +192,13 @@ class Composer(QFrame):
         return out
 
     def _rebuild_tray(self):
-        for c in self._chips():
-            c.deleteLater()
+        # V4.9.5：清空全部子控件（含 "+N" QLabel）——旧实现只删 chip，
+        # 附件从 >3 减到 ≤3 后旧 "+N" 残留，多次重建还会叠加
+        while self.tray_lay.count():
+            item = self.tray_lay.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
         n = len(self._files)
         self.tray.setVisible(n > 0)
         self.pending_lbl.setText(f"待发送 {n} 项" if n else "")
@@ -404,14 +409,19 @@ class MessagePage(QWidget):
     def conversations(self):
         store = self.be.messages.store
         peers = {p["id"]: p for p in self.be.discovery.snapshot()}
+        # V4.9.5：网页设备在线状态查统一目录（旧实现只查原生 discovery，
+        # 手机会话在列表/标题栏永远显示"离线"）
+        webmap = {d["id"]: d for d in self.be.device_directory()
+                  if d.get("kind") == "web"}
         result = {}
         for cid, conv in store["conversations"].items():
             if cid.startswith("group:") or cid.startswith("multi:"):
                 continue
             peer = peers.get(cid)
+            online = peer is not None or bool(webmap.get(cid, {}).get("online"))
             result[cid] = dict(peer_id=cid, name=(peer or conv).get("name") or conv.get("peer_name", "同事"),
                                peer=peer or conv, messages=conv.get("messages", []),
-                               unread=conv.get("unread", 0), online=peer is not None)
+                               unread=conv.get("unread", 0), online=online)
         for pid, peer in peers.items():
             if pid not in result and not pid.startswith(("group:", "multi:")):
                 result[pid] = dict(peer_id=pid, name=self.be.peer_display(peer), peer=peer,
@@ -520,10 +530,18 @@ class MessagePage(QWidget):
                 else:
                     sub = "网页设备 · 已断开"
             else:
-                plat = core.PLATFORM_LABELS.get(conv.get("peer_platform", ""), "")
-                ver = conv.get("peer_version") or ""
-                extra = " · ".join(x for x in (plat, ver) if x)
-                sub = "离线" + (f" · {extra}" if extra else "")
+                # V4.9.5：会话键已是长期 device_id，先查网页设备目录
+                webdev = next((d for d in self.be.device_directory()
+                               if d["id"] == self.selected and d.get("kind") == "web"), None)
+                if webdev is not None:
+                    sub = f"网页设备 · {'在线' if webdev['online'] else '离线'}"
+                    if name == self.selected:
+                        name = webdev["name"]
+                else:
+                    plat = core.PLATFORM_LABELS.get(conv.get("peer_platform", ""), "")
+                    ver = conv.get("peer_version") or ""
+                    extra = " · ".join(x for x in (plat, ver) if x)
+                    sub = "离线" + (f" · {extra}" if extra else "")
             self.title_avatar.set_peer(conv, self._theme, False)
         self.title_name.setText(name)
         self.title_sub.setText(sub)
@@ -797,11 +815,16 @@ class MessagePage(QWidget):
         if pending_files:
             files = self.composer.take_files()
             conv = f"multi:{','.join(sorted(targets))}" if len(targets) > 1 else targets[0]
+            # V4.9.5：统一路由——网页设备不再被静默丢弃（旧实现只查原生
+            # discovery，纯网页目标报"均不在线"，混合目标悄悄少发）
             resolved = {}
+            dirmap = {d["id"]: d for d in self.be.device_directory()}
             for pid in targets:
                 pr = self.be.discovery.resolve_target(pid)
                 if pr:
                     resolved[pid] = pr
+                elif pid in dirmap and self.be.resolve_route(pid):
+                    resolved[pid] = {"name": dirmap[pid]["name"]}
             if not resolved:
                 self.win.toast("所选成员均不在线，无法发送文件")
                 # 回填托盘，用户不至于丢失已选文件

@@ -34,23 +34,34 @@ DOWNLOAD_TIMEOUT = 30
 
 
 def _version_tuple(text: str) -> tuple:
-    m = re.search(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.(\d+))?", str(text or ""))
+    m = re.search(r"[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.(\d+))?", str(text or ""))
     if not m:
         return ()
-    return tuple(int(g or 0) for g in m.groups())
+    nums = [int(g or 0) for g in m.groups()]
+    # V4.9.5：位数归一化——tag v4.9.4.0 与本地 V4.9.4 视为同版，
+    # 旧实现 (4,9,4,0) > (4,9,4) 导致同版无限提示更新
+    while nums and nums[-1] == 0:
+        nums.pop()
+    return tuple(nums)
 
 
 def is_newer(remote: str, local: str = core.APP_VERSION) -> bool:
+    # V4.9.5：预发布标签不作为正式版推送
+    if re.search(r"-(?:rc|beta|alpha|dev|preview)", str(remote or ""), re.I):
+        return False
     r, l = _version_tuple(remote), _version_tuple(local)
     return bool(r) and bool(l) and r > l
 
 
 def install_dir() -> Path | None:
-    """安装版判定：exe 同目录有 install.json 与 JDropLauncher.exe。"""
+    """安装版判定：exe 同目录有 JDropLauncher.exe。
+
+    V4.9.5：不再强制要求 install.json——Inno 安装链只释放两个 exe，
+    旧判定把全新安装版误判为便携版，应用内更新整体失效。"""
     if not getattr(sys, "frozen", False):
         return None
     d = Path(sys.executable).parent
-    if (d / "install.json").is_file() and (d / "JDropLauncher.exe").is_file():
+    if (d / "JDropLauncher.exe").is_file():
         return d
     return None
 
@@ -210,12 +221,15 @@ class UpdateChecker:
         target = d / "JDrop.exe"
         # 写 pending.json：更新器据此复核 SHA256；若更新中途失败，
         # 下次经快捷方式启动时启动器会自动补完更新
+        # V4.9.5：原子写（断电截断不再产生坏清单）+ 流式摘要（不整包入内存）
         try:
-            (d / "pending.json").write_text(json.dumps({
+            ok = core.save_json_atomic(d / "pending.json", {
                 "src": self.downloaded_path, "dst": str(target),
-                "sha256": hashlib.sha256(Path(self.downloaded_path).read_bytes()).hexdigest(),
+                "sha256": core.sha256_file(Path(self.downloaded_path)),
                 "version": self.latest.get("version", ""), "ts": time.time(),
-            }, ensure_ascii=False), encoding="utf-8")
+            })
+            if not ok:
+                return False, "写入更新清单失败"
         except Exception as e:
             return False, f"写入更新清单失败：{e}"
         try:

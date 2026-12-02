@@ -70,6 +70,82 @@ class MobileWebManager:
         self.pair_expires = 0.0
         self.uploads: dict = {}     # upload_id -> 状态（内存 + .part.meta 落盘）
         self._pair_attempts: dict = {}  # ip -> [count, first_ts] 防爆破
+        self._chunk_locks: dict = {}    # V4.9.5：uid -> 分片写锁
+        # V4.9.5：重启后从 .part.meta 恢复未完成上传（续传承诺不再落空），
+        # 并定期清扫孤儿 .part（吊销/过期），释放磁盘与配额预留
+        self._restore_uploads()
+        self._cleanup_stop = threading.Event()
+        threading.Thread(target=self._cleanup_loop, daemon=True).start()
+
+    def _restore_uploads(self):
+        try:
+            share = Path(self.ctx.cfg.get("share_dir", ""))
+            if not share.is_dir():
+                return
+            for meta_p in share.glob(". *.part.meta"):
+                meta = core.load_json(meta_p, {})
+                uid = str(meta.get("file_id", ""))
+                if not uid or uid in self.uploads:
+                    continue
+                part = share / f". {uid}.part"
+                if not part.exists():
+                    continue
+                if time.time() - float(meta.get("updated", 0)) > UPLOAD_STALE:
+                    continue
+                from_id = str(meta.get("from_id", ""))
+                sid = from_id[4:] if from_id.startswith("web:") else ""
+                sess = self.sessions.get(sid)
+                if not sess:
+                    continue
+                dev = self.registry.get(sess.get("device_id", ""))
+                if dev is None or dev.get("revoked"):
+                    continue
+                self.uploads[uid] = {
+                    "uid": uid, "sid": sid, "name": str(meta.get("name", "")),
+                    "size": int(meta.get("size", 0)), "from_id": from_id,
+                    "state": "receiving", "grant_id": "",
+                    "received": part.stat().st_size,
+                    "created": float(meta.get("updated", time.time())),
+                    "reserved": False, "view_key": "", "targets": [],
+                    "device_id": sess.get("device_id", "")}
+        except Exception as e:
+            core.log_crash("mobile_restore_uploads", e)
+
+    def _cleanup_loop(self):
+        while not self._cleanup_stop.wait(600):
+            try:
+                self._cleanup_orphans()
+            except Exception as e:
+                core.log_crash("mobile_cleanup", e)
+
+    def _cleanup_orphans(self):
+        """清扫无主/过期 .part：会话不存在、设备吊销或超 UPLOAD_STALE。"""
+        share = Path(self.ctx.cfg.get("share_dir", ""))
+        if not share.is_dir():
+            return
+        with self.lock:
+            active = set(self.uploads)
+        for meta_p in share.glob(". *.part.meta"):
+            meta = core.load_json(meta_p, {})
+            uid = str(meta.get("file_id", ""))
+            if not uid or uid in active:
+                continue
+            part = share / f". {uid}.part"
+            stale = time.time() - float(meta.get("updated", 0)) > UPLOAD_STALE
+            from_id = str(meta.get("from_id", ""))
+            sid = from_id[4:] if from_id.startswith("web:") else ""
+            sess = self.sessions.get(sid)
+            dev = self.registry.get(sess.get("device_id", "")) if sess else None
+            orphan = sess is None or dev is None or dev.get("revoked")
+            if stale or orphan:
+                for p in (part, meta_p):
+                    try:
+                        if p.exists():
+                            p.unlink()
+                    except OSError:
+                        pass
+                if self.ctx.quota is not None:
+                    self.ctx.quota.release(uid)
 
     # ---------------- 接入码 ----------------
     def new_pair_code(self) -> dict:
@@ -120,9 +196,11 @@ class MobileWebManager:
                 sess = self._ensure_session(dev, ip, ua)
                 reused = False
             self.registry.touch(dev["id"], self.ctx.device_id)
-            # 接入码自动轮换：过期 / 兑换后无需手动刷新
-            self.pair_code = secrets.token_urlsafe(18)
-            self.pair_expires = time.time() + PAIR_TTL
+            # V4.9.5：仅新设备兑换才轮换接入码；老设备凭证重连不再把
+            # 桌面正在展示的二维码作废（第二台手机扫到死码）
+            if not reused:
+                self.pair_code = secrets.token_urlsafe(18)
+                self.pair_expires = time.time() + PAIR_TTL
             self._persist()
             data = {"token": token, "session_id": sess["id"],
                     "device_id": dev["id"], "name": dev["name"],
@@ -182,10 +260,18 @@ class MobileWebManager:
         return True, "OK", {"code": code, "expires": dev["recovery_expires"]}
 
     def recover(self, code: str, device_name: str, ip: str, ua: str) -> tuple:
-        """恢复已有设备：device_id 不变，轮换凭证并吊销旧凭证，代次+1。"""
+        """恢复已有设备：device_id 不变，轮换凭证并吊销旧凭证，代次+1。
+
+        V4.9.5：查找+清除+轮换在同一把锁内一次完成（旧实现跨两段锁，
+        并发提交可双花恢复码）；套用兑换限流；轮换失败即拒绝。"""
         digest = _sha256_text(str(code))
         dev = None
+        token = ""
+        old_gateway = ""
+        sess = None
         with self.lock:
+            if not self._pair_rate_ok(ip):
+                return False, "RATE_LIMITED", {}
             for d in self.registry.devices.values():
                 if d.get("revoked"):
                     continue
@@ -194,6 +280,18 @@ class MobileWebManager:
                         secrets.compare_digest(digest, d["recovery_hash"]):
                     dev = d
                     break
+            if dev is not None:
+                token = secrets.token_urlsafe(32)
+                old_gateway = dev.get("last_gateway", "")
+                dev["recovery_hash"] = ""
+                dev["recovery_expires"] = 0
+                if not self.registry.rotate_credential(dev["id"], _sha256_text(token)):
+                    return False, "UNTRUSTED", {}
+                dev["gen"] = int(dev.get("gen", 1)) + 1
+                if device_name:
+                    dev["name"] = core.clamp_display_name(device_name, dev["name"])
+                sess = self._ensure_session(dev, ip, ua)
+                self._persist()
         if dev is None:
             # 跨网关：由持有该设备的网关执行恢复授权（原子轮换 + 路由迁移）
             fed = getattr(self.ctx, "federation", None)
@@ -228,17 +326,6 @@ class MobileWebManager:
                                             "name": dev["name"], "reused": True,
                                             "old_gateway_files": True}
             return False, "UNTRUSTED", {}
-        token = secrets.token_urlsafe(32)
-        with self.lock:
-            old_gateway = dev.get("last_gateway", "")
-            dev["recovery_hash"] = ""
-            dev["recovery_expires"] = 0
-            self.registry.rotate_credential(dev["id"], _sha256_text(token))
-            dev["gen"] = int(dev.get("gen", 1)) + 1
-            if device_name:
-                dev["name"] = core.clamp_display_name(device_name, dev["name"])
-            sess = self._ensure_session(dev, ip, ua)
-            self._persist()
         self.ctx.event_queue.put({"type": "mobile_session", "action": "resume",
                                   "sid": sess["id"], "device_id": dev["id"],
                                   "name": dev["name"], "ip": ip})
@@ -302,10 +389,19 @@ class MobileWebManager:
             if did:
                 self.registry.revoke(did)   # 吊销长期凭证：立即拒绝所有新请求
             self._persist()
-        # 清理该会话未完成上传的预留
+        # 清理该会话未完成上传的预留与 .part 残留
         for uid, up in list(self.uploads.items()):
             if up.get("sid") == sid:
                 self._release_upload(uid)
+                for p in (self._part_path(uid), self._meta_path(uid)):
+                    try:
+                        if p.exists():
+                            p.unlink()
+                    except OSError:
+                        pass
+                with self.lock:
+                    self.uploads.pop(uid, None)
+                    self._chunk_locks.pop(uid, None)
         self.ctx.event_queue.put({"type": "mobile_session", "action": "revoked",
                                   "sid": sid, "device_id": did,
                                   "name": s.get("name", "")})
@@ -434,16 +530,22 @@ class MobileWebManager:
             "files": [{"name": name, "size": size}], "message": "手机网页上传"})
 
     def _grant_for(self, uid: str) -> str:
-        """审批通过后查授权（桌面同意时 create_grant 以 task_id=uid 建立）。"""
+        """审批通过后查授权（桌面同意时 create_grant 以 task_id=uid 建立）。
+        V4.9.5：校验未过期/未撤销——过期授权不再可随时续传。"""
+        now = time.time()
         grants = core.load_grants()
+        cands = []
         for gid, g in grants.items():
-            if g.get("task_id") == uid and g.get("to_id") == core.load_config().get("device_id", ""):
+            if g.get("task_id") != uid:
+                continue
+            if g.get("revoked") or now > g.get("expires", 0):
+                continue
+            cands.append((gid, g))
+        for gid, g in cands:
+            if g.get("to_id") == core.load_config().get("device_id", ""):
                 return gid
         # 兼容：不校验 to_id 方向（授权在本机即接收方）
-        for gid, g in grants.items():
-            if g.get("task_id") == uid:
-                return gid
-        return ""
+        return cands[0][0] if cands else ""
 
     def upload_status(self, sess: dict, uid: str) -> tuple:
         with self.lock:
@@ -484,15 +586,27 @@ class MobileWebManager:
 
     def upload_chunk(self, sess: dict, uid: str, offset: int, rfile,
                      length: int) -> tuple:
-        """流式写一个分片。返回 (ok, code, data)。"""
+        """流式写一个分片。返回 (ok, code, data)。
+
+        V4.9.5：每 uid 一把写锁串行化分片（并发同 offset 双追加会损坏文件）；
+        conditional 超限预留失败 → 转审批（旧实现直接拒绝，前端死循环）。"""
         with self.lock:
             up = self.uploads.get(uid)
+            clk = self._chunk_locks.setdefault(uid, threading.Lock())
         if not up or up["sid"] != sess["id"]:
             return False, "BAD_REQUEST", {"msg": "上传不存在"}
         if up["state"] != "receiving":
             return False, "NEED_CONFIRM", {"msg": "等待桌面端确认", "state": up["state"]}
         if length <= 0 or length > MOBILE_CHUNK + 65536:
             return False, "BAD_REQUEST", {"msg": "分片大小非法"}
+        if not clk.acquire(blocking=False):
+            return False, "BAD_REQUEST", {"msg": "同一文件分片正在写入，请稍后重试"}
+        try:
+            return self._upload_chunk_locked(sess, up, uid, offset, rfile, length)
+        finally:
+            clk.release()
+
+    def _upload_chunk_locked(self, sess, up, uid, offset, rfile, length):
         share = Path(self.ctx.cfg["share_dir"])
         share.mkdir(parents=True, exist_ok=True)
         part = self._part_path(uid)
@@ -506,8 +620,15 @@ class MobileWebManager:
             return False, "BAD_REQUEST", {"msg": "超出声明大小"}
         # 首片时原子预留配额
         if not up["reserved"] and self.ctx.quota is not None:
-            rok, rcode, rmsg, _ = self.ctx.quota.reserve(uid, up["size"])
+            rok, rcode, rmsg, _ = self.ctx.quota.reserve(
+                uid, up["size"], grant_ok=bool(up.get("grant_id")))
             if not rok:
+                if rcode == "NEED_CONFIRM":
+                    # V4.9.5：超限转审批台账，批准后 upload_status 置 receiving
+                    with self.lock:
+                        up["state"] = "pending"
+                    self._create_request(sess, uid, up["name"], up["size"])
+                    return False, "NEED_CONFIRM", {"msg": rmsg, "state": "pending"}
                 return False, rcode, {"msg": rmsg}
             up["reserved"] = True
         if not up["view_key"]:
@@ -556,8 +677,19 @@ class MobileWebManager:
             router = getattr(self.ctx, "router", None)
             if router is None:
                 return False, "INTERNAL", {"msg": "路由服务未启用"}
-            # 多目标：不可达目标由路由逐子任务标记失败，不阻断其他目标（规范 §6）
+            # V4.9.5：先建路由预留成功，再拷入暂存/删源——旧实现先删 .part
+            # 后预留，失败时文件滞留孤儿暂存目录且只能整文件重传
+            tr = router.create(up.get("device_id", ""), "web",
+                               [{"name": up["name"], "size": up["size"],
+                                 "sha256": sha, "path": ""}],
+                               up["targets"], tid=uid)
+            if tr.get("error"):
+                return False, "BAD_REQUEST", {"msg": tr["error"]}
             staged = router.ingest_file(uid, up["name"], part, sha, up["size"])
+            with router.lock:
+                for f in tr["files"]:
+                    f["path"] = str(staged)
+                router._persist()
             try:
                 part.unlink()
                 self._meta_path(uid).unlink()
@@ -568,17 +700,13 @@ class MobileWebManager:
                 up["reserved"] = False
             if up["grant_id"]:
                 core.consume_grant_file(up["grant_id"], up["name"])
-            tr = router.create(up.get("device_id", ""), "web",
-                               [{"name": up["name"], "size": up["size"],
-                                 "sha256": sha, "path": str(staged)}],
-                               up["targets"], tid=uid)
-            if tr.get("error"):
-                return False, "BAD_REQUEST", {"msg": tr["error"]}
             router.dispatch(uid)
             if up["view_key"]:
-                self.ctx.event_queue.put({"type": "incoming_end", "key": up["view_key"]})
+                self.ctx.event_queue.put({"type": "incoming_end",
+                                          "key": up["view_key"], "ok": True})
             with self.lock:
                 self.uploads.pop(uid, None)
+                self._chunk_locks.pop(uid, None)
             return True, "OK", {"name": up["name"], "sha256": sha,
                                 "transfer_id": uid, "routed": True,
                                 "state": tr.get("state", "排队")}
@@ -593,6 +721,11 @@ class MobileWebManager:
         try:
             os.replace(part, final)
         except Exception as e:
+            try:
+                if final.exists() and final.stat().st_size == 0:
+                    final.unlink()
+            except OSError:
+                pass
             return False, "INTERNAL", {"msg": f"落盘失败：{e}"}
         try:
             self._meta_path(uid).unlink()
@@ -603,34 +736,43 @@ class MobileWebManager:
             up["reserved"] = False
         if up["grant_id"]:
             core.consume_grant_file(up["grant_id"], up["name"])
-        records = core.load_json(core.RECV_RECORDS_PATH, {})
-        records[uid] = {"name": final.name, "path": str(final),
-                        "from": sess["name"] + "（手机）",
-                        "sender_id": up["from_id"], "time": core.now_str(),
-                        "size": up["size"], "unread": True, "task_id": uid}
-        core.save_json_atomic(core.RECV_RECORDS_PATH, records)
+
+        def _put(records):
+            records[uid] = {"name": final.name, "path": str(final),
+                            "from": sess["name"] + "（手机）",
+                            "sender_id": up["from_id"], "time": core.now_str(),
+                            "size": up["size"], "unread": True, "task_id": uid}
+        core.update_json(core.RECV_RECORDS_PATH, {}, _put)
         if up["view_key"]:
-            self.ctx.event_queue.put({"type": "incoming_end", "key": up["view_key"]})
+            self.ctx.event_queue.put({"type": "incoming_end",
+                                      "key": up["view_key"], "ok": True})
         self.ctx.event_queue.put({
             "type": "received", "from": sess["name"] + "（手机）",
             "from_id": up["from_id"], "name": final.name,
             "size": up["size"], "id": uid, "task_id": uid})
         with self.lock:
             self.uploads.pop(uid, None)
+            self._chunk_locks.pop(uid, None)
         return True, "OK", {"name": final.name, "sha256": sha}
 
     @staticmethod
     def _unique_dest(fname: str, base: Path) -> Path:
-        candidate = base / Path(fname).name
-        if not candidate.exists():
-            return candidate
-        stem, suffix = candidate.stem, candidate.suffix
-        i = 1
-        while True:
-            p = base / f"{stem}({i}){suffix}"
-            if not p.exists():
+        # V4.9.5：O_EXCL 占位防并发同名覆盖（与 lan_core 接收端一致）
+        stem, suffix = Path(fname).stem, Path(fname).suffix
+        candidates = [base / Path(fname).name]
+        candidates += (base / f"{stem}({i}){suffix}" for i in range(1, 10000))
+        for p in candidates:
+            try:
+                fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.close(fd)
                 return p
-            i += 1
+            except FileExistsError:
+                continue
+            except OSError:
+                if not p.exists():
+                    return p
+                continue
+        raise OSError("无法生成唯一接收文件名")
 
 
 # ---------------------------------------------------------------------------
@@ -847,9 +989,11 @@ def handle(handler, ctx, parsed):
         if not p.is_file():
             err("BAD_REQUEST", "文件已被移动或删除", 404)
             return
-        _serve_file_range(handler, p)
-        # V4.9：下载成功完成 = 可靠确认 → 路由子任务标记完成
-        if f.get("transfer_id") and getattr(ctx, "router", None):
+        complete = _serve_file_range(handler, p)
+        # V4.9.5：仅完整下载（非 Range 片段且全部字节写出无异常）才算确认。
+        # 旧实现任意 GET（含 bytes=0-1 预览/断管）即 mark_fetched，
+        # 暂存数秒后被清理，手机续传 404，文件永久丢失
+        if complete and f.get("transfer_id") and getattr(ctx, "router", None):
             ctx.router.mark_fetched(f["transfer_id"],
                                     f.get("target_device_id", "") or sess.get("device_id", ""),
                                     fid)
@@ -944,8 +1088,11 @@ def _serve_bytes(handler, code, ctype, data: bytes):
         pass
 
 
-def _serve_file_range(handler, p: Path):
-    """流式下载，支持 Range（断点续传 / 播放器拖动）。"""
+def _serve_file_range(handler, p: Path) -> bool:
+    """流式下载，支持 Range（断点续传 / 播放器拖动）。
+
+    V4.9.5：返回"是否完整交付"——仅非 Range 全量请求且全部字节写出无异常
+    才返回 True，供下载确认使用；片段请求/写失败一律 False。"""
     size = p.stat().st_size
     rng = handler.headers.get("Range", "")
     start, end = 0, size - 1
@@ -967,7 +1114,7 @@ def _serve_file_range(handler, p: Path):
         handler.send_header("Content-Range", f"bytes */{size}")
         handler.send_header("Connection", "close")
         handler.end_headers()
-        return
+        return False
     end = min(end, size - 1)
     length = end - start + 1
     handler.send_response(206 if partial else 200)
@@ -979,6 +1126,7 @@ def _serve_file_range(handler, p: Path):
     if partial:
         handler.send_header("Content-Range", f"bytes {start}-{end}/{size}")
     handler.end_headers()
+    written = 0
     try:
         with open(p, "rb") as f:
             f.seek(start)
@@ -988,9 +1136,11 @@ def _serve_file_range(handler, p: Path):
                 if not chunk:
                     break
                 handler.wfile.write(chunk)
+                written += len(chunk)
                 remaining -= len(chunk)
     except Exception:
-        pass
+        return False
+    return (not partial) and written == length
 
 
 _ICON_CACHE: dict = {}
@@ -1169,7 +1319,7 @@ const S={cred:localStorage.getItem('jdrop_cred')||'',dev:localStorage.getItem('j
 function toast(t){const e=$('toast');e.textContent=t;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2600);}
 function fmt(n){if(n>=1<<30)return(n/(1<<30)).toFixed(2)+' GB';if(n>=1<<20)return(n/(1<<20)).toFixed(1)+' MB';if(n>=1024)return(n/1024).toFixed(1)+' KB';return n+' B';}
 async function api(path,opt={}){opt.headers=Object.assign({'X-M-Token':S.token},opt.headers||{});const r=await fetch(path,opt);let d={};try{d=await r.json();}catch(e){}if(r.status===403&&d.code==='UNTRUSTED'){clearAuth('凭证已失效或被吊销，请重新扫码授权');throw new Error(d.msg||'会话失效');}if(!r.ok)throw new Error(d.msg||('请求失败 '+r.status));return d.data;}
-function clearAuth(msg){S.token='';S.sid='';S.cred='';S.dev='';localStorage.removeItem('jdrop_cred');localStorage.removeItem('jdrop_dev');localStorage.removeItem('jdrop_sid');$('app').classList.add('hidden');$('pair').classList.remove('hidden');if(msg)toast(msg);}
+function clearAuth(msg){S.token='';S.sid='';S.cred='';S.dev='';localStorage.removeItem('jdrop_cred');localStorage.removeItem('jdrop_dev');localStorage.removeItem('jdrop_sid');for(const k in UPS)delete UPS[k];$('app').classList.add('hidden');$('pair').classList.remove('hidden');if(msg)toast(msg);}
 function guessName(){const ua=navigator.userAgent;if(/iPhone/.test(ua))return'iPhone';if(/iPad/.test(ua))return'iPad';if(/Android/.test(ua)){const m=ua.match(/;\s*([^;)]+?)\s*(Build|\))/);return m?m[1].slice(0,24):'Android 手机';}return'手机浏览器';}
 function saveIdentity(d){S.token=d.token;S.sid=d.session_id;S.cred=d.token;S.dev=d.device_id||'';localStorage.setItem('jdrop_cred',S.cred);localStorage.setItem('jdrop_dev',S.dev);localStorage.setItem('jdrop_sid',S.sid);}
 async function pair(code){const name=$('devname').value.trim()||guessName();try{const r=await fetch('/api/m/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,device_name:name,credential:S.cred})});const d=await r.json();if(!r.ok){toast(d.msg||'接入失败');return;}saveIdentity(d.data);enter(d.data);}catch(e){toast('网络错误：'+e.message);}}
@@ -1193,17 +1343,17 @@ box.append(row);}
 $('selcount').textContent='已选 '+SEL.size+' 台';}
 function devName(id){const d=DEVS.find(x=>x.id===id);return d?d.name:id.slice(0,6);}
 async function pollTransfer(u,tid){const tick=async()=>{if(!UPS[u.uid])return;try{const d=await api('/api/m/transfer/status?transfer_id='+encodeURIComponent(tid));
-const ent=Object.entries(d.targets||{});const term=ent.filter(([k,v])=>v.state==='完成'||v.state==='失败');
+const ent=Object.entries(d.targets||{});const term=ent.filter(([k,v])=>['完成','失败','拒绝','取消'].includes(v.state));
 u.msg=ent.map(([k,v])=>devName(k)+'：'+v.state+(v.msg&&v.state==='失败'?'（'+v.msg+'）':'')).join('；');
-if(term.length===ent.length&&ent.length){const bad=term.filter(([k,v])=>v.state==='失败').length;u.state=bad?'partial':'done';u.msg=(bad?'部分目标失败：':'全部目标已接收：')+u.msg;upRow(u);saveUps();return;}
-upRow(u);}catch(e){}setTimeout(tick,2000);};tick();}
+if(term.length===ent.length&&ent.length){const bad=term.filter(([k,v])=>v.state!=='完成').length;u.state=bad?'partial':'done';u.msg=(bad?'部分目标未完成：':'全部目标已接收：')+u.msg;upRow(u);saveUps();return;}
+upRow(u);}catch(e){if(/不存在|404|失效/.test(e.message||'')){u.state='error';u.msg='任务已过期或被清理';upRow(u);saveUps();return;}}setTimeout(tick,2000);};tick();}
 // ---- 上传队列（含断点续传）----
 const UPS={};
 function saveUps(){const o={};for(const k in UPS){const u=UPS[k];if(u.file)o[k]={uid:u.uid,name:u.name,size:u.size,state:u.state};}sessionStorage.setItem('jdrop_ups',JSON.stringify(o));}
 function upRow(u){let row=$('up_'+u.uid);if(!row){row=document.createElement('div');row.className='upitem';row.id='up_'+u.uid;row.innerHTML='<div class="row"><span class="nm" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px"></span><span class="tag"></span></div><div class="bar"><i></i></div><div class="muted st" style="margin-top:4px"></div>';$('uploads').prepend(row);}row.querySelector('.nm').textContent=u.name;const tag=row.querySelector('.tag');tag.textContent=u.state==='done'?'已完成':u.state==='partial'?'部分失败':u.state==='routed'?'投递中':u.state==='pending'?'等待电脑确认':u.state==='denied'?'已拒绝':u.state==='error'?'失败':fmt(u.size);tag.className='tag '+(u.state==='done'?'ok':u.state==='pending'||u.state==='routed'?'warn':u.state==='denied'||u.state==='error'||u.state==='partial'?'err':'');row.querySelector('.bar i').style.width=(u.size?Math.min(100,(u.offset||0)*100/u.size):0)+'%';row.querySelector('.st').textContent=u.msg||'';return row;}
-async function startUpload(file,existingUid){if(!SEL.size){toast('请先选择接收设备');return;}const uid=existingUid||null;let d;try{if(uid){d=await api('/api/m/upload/status?upload_id='+uid);d.upload_id=uid;d.size=file.size;d.name=file.name;d.chunk_size=S.chunk;}else{d=await api('/api/m/upload/init',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:file.name,size:file.size,targets:Array.from(SEL)})});}}catch(e){toast(file.name+'：'+e.message);return;}const u=UPS[d.upload_id]={uid:d.upload_id,file,name:file.name,size:file.size,offset:d.offset||0,state:d.state||'receiving',msg:''};upRow(u);saveUps();if(u.state==='pending'){pollPending(u);return;}runUpload(u);}
+async function startUpload(file,existingUid){if(!SEL.size){toast('请先选择接收设备');return;}const uid=existingUid||null;let d=null;if(uid){try{d=await api('/api/m/upload/status?upload_id='+uid);d.upload_id=uid;d.size=file.size;d.name=file.name;d.chunk_size=S.chunk;}catch(e){delete UPS[uid];d=null;}}if(!d){try{d=await api('/api/m/upload/init',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:file.name,size:file.size,targets:Array.from(SEL)})});}catch(e){toast(file.name+'：'+e.message);return;}}const u=UPS[d.upload_id]={uid:d.upload_id,file,name:file.name,size:file.size,offset:d.offset||0,state:d.state||'receiving',msg:''};upRow(u);saveUps();if(u.state==='pending'){pollPending(u);return;}runUpload(u);}
 async function pollPending(u){upRow(u);const tick=async()=>{if(!UPS[u.uid])return;try{const d=await api('/api/m/upload/status?upload_id='+u.uid);u.offset=d.offset;if(d.state==='receiving'){u.state='receiving';u.msg='电脑已同意，开始传输';upRow(u);runUpload(u);return;}if(d.state==='denied'){u.state='denied';u.msg='电脑端已拒绝接收';upRow(u);saveUps();return;}u.msg='等待电脑端确认…';upRow(u);}catch(e){u.state='error';u.msg=e.message;upRow(u);return;}setTimeout(tick,2500);};tick();}
-async function runUpload(u){u.state='receiving';while(u.offset<u.size){const end=Math.min(u.offset+S.chunk,u.size);const blob=u.file.slice(u.offset,end);try{const r=await fetch('/api/m/upload/chunk?upload_id='+u.uid+'&offset='+u.offset,{method:'POST',headers:{'X-M-Token':S.token,'Content-Type':'application/octet-stream'},body:blob});const d=await r.json();if(!r.ok){if(r.status===409){u.state='pending';u.msg='等待电脑端确认…';upRow(u);pollPending(u);return;}throw new Error(d.msg||'分片失败');}u.offset=d.data.offset;u.msg='传输中 '+fmt(u.offset)+' / '+fmt(u.size);upRow(u);}catch(e){u.state='error';u.msg='中断：'+e.message+'（回到本页可续传）';upRow(u);saveUps();const retry=async()=>{await new Promise(r=>setTimeout(r,3000));if(!UPS[u.uid]||u.state!=='error')return;try{const d=await api('/api/m/upload/status?upload_id='+u.uid);if(d.state==='receiving'){u.offset=d.offset;u.state='receiving';u.msg='已重连，续传中';runUpload(u);return;}if(d.state==='pending'){u.state='pending';pollPending(u);return;}}catch(e2){}retry();};retry();return;}}
+async function runUpload(u){u.state='receiving';while(u.offset<u.size){const end=Math.min(u.offset+S.chunk,u.size);const blob=u.file.slice(u.offset,end);try{const r=await fetch('/api/m/upload/chunk?upload_id='+u.uid+'&offset='+u.offset,{method:'POST',headers:{'X-M-Token':S.token,'Content-Type':'application/octet-stream'},body:blob});const d=await r.json();if(!r.ok){if(r.status===409){u.state='pending';u.msg='等待电脑端确认…';upRow(u);setTimeout(()=>pollPending(u),1500);return;}throw new Error(d.msg||'分片失败');}u.offset=d.data.offset;u.msg='传输中 '+fmt(u.offset)+' / '+fmt(u.size);upRow(u);}catch(e){u.state='error';u.msg='中断：'+e.message+'（回到本页可续传）';upRow(u);saveUps();const retry=async()=>{await new Promise(r=>setTimeout(r,3000));if(!UPS[u.uid]||u.state!=='error')return;try{const d=await api('/api/m/upload/status?upload_id='+u.uid);if(d.state==='receiving'){u.offset=d.offset;u.state='receiving';u.msg='已重连，续传中';runUpload(u);return;}if(d.state==='pending'){u.state='pending';pollPending(u);return;}}catch(e2){}retry();};retry();return;}}
 try{const d=await api('/api/m/upload/finish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({upload_id:u.uid})});u.offset=u.size;
 if(d.routed){u.state='routed';u.msg='已上传网关，正在投递到目标…';upRow(u);saveUps();toast(u.name+' 已上传网关');pollTransfer(u,d.transfer_id);}
 else{u.state='done';u.msg='已保存到电脑接收目录';upRow(u);saveUps();toast(u.name+' 发送完成');}
@@ -1211,7 +1361,7 @@ refreshInfo();}catch(e){u.state='error';u.msg=e.message;upRow(u);}}
 function restoreUploads(){try{const o=JSON.parse(sessionStorage.getItem('jdrop_ups')||'{}');const pend=Object.values(o).filter(x=>x.state!=='done'&&x.state!=='denied'&&x.state!=='routed'&&x.state!=='partial');if(pend.length)toast('有 '+pend.length+' 个未完成任务：重新选择同一文件即可断点续传');for(const p of pend){const u=UPS[p.uid]={uid:p.uid,file:null,name:p.name,size:p.size,offset:0,state:'error',msg:'中断任务：重新选择同一文件续传'};upRow(u);}}catch(e){}}
 $('pick').onclick=()=>$('fileinput').click();
 $('pickcam').onclick=()=>$('caminput').click();
-function handleFiles(list){for(const f of list){const dup=Object.values(UPS).find(u=>u.name===f.name&&u.size===f.size&&u.state!=='done'&&u.state!=='denied');startUpload(f,dup?dup.uid:null);}}
+function handleFiles(list){for(const f of list){const dup=Object.values(UPS).find(u=>u.name===f.name&&u.size===f.size&&(u.state==='receiving'||u.state==='pending'||u.state==='error'));startUpload(f,dup?dup.uid:null);}}
 $('fileinput').onchange=e=>{handleFiles(e.target.files);e.target.value='';};
 $('caminput').onchange=e=>{handleFiles(e.target.files);e.target.value='';};
 $('pairbtn').onclick=()=>{const c=$('code').value.trim();if(!c){toast('请输入接入码');return;}pair(c);};

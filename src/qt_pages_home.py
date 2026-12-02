@@ -515,19 +515,33 @@ class HomePage(QWidget):
         dev = next((d for d in self.be.device_directory() if d["id"] == did), None)
         if dev is None:
             return
-        key = ("web:" + dev["sid"]) if dev.get("sid") else did
-        self.win.goto_chat(key)
+        # V4.9.5：会话已原子改名为长期 device_id，直接用 did 作键
+        # （旧实现 web:sid 打开空会话、历史看不到、再发消息分裂平行会话）
+        self.win.goto_chat(did)
 
     # ------------------------------------------------------------------
     # 接收请求 / 正在传输
     # ------------------------------------------------------------------
     def refresh_requests(self):
+        reqs = [r for r in load_requests() if r.get("state") == "等待确认"]
+        try:
+            gw_items = list(getattr(self.be.federation, "pending_offer", {}).items())
+        except Exception:
+            gw_items = []
+        ignored = getattr(self.win, "_gwtrust_ignored", set())
+        gw_show = [(g, t) for g, t in gw_items[:2] if g not in ignored]
+        # V4.9.5：内容签名不变则不重建——旧实现每个进度事件（120ms）都
+        # deleteLater 重建卡片，按钮在 press/release 之间被销毁，点击丢失
+        sig = (tuple((r.get("task_id", ""), r.get("sent_at", 0)) for r in reqs[:3]),
+               tuple(g for g, _ in gw_show))
+        if sig == getattr(self, "_req_sig", None):
+            return
+        self._req_sig = sig
         while self.req_lay.count():
             item = self.req_lay.takeAt(0)
             w = item.widget()
             if w:
                 w.deleteLater()
-        reqs = [r for r in load_requests() if r.get("state") == "等待确认"]
         p = palette(self._theme)
         for req in reqs[:3]:
             card = QFrame()
@@ -550,15 +564,7 @@ class HomePage(QWidget):
             rl.addWidget(nob)
             self.req_lay.addWidget(card)
         # V4.9.4：跨网关信任请求常驻卡片（之前只有一闪而过的 Toast/模态框，用户"找不到"）
-        gw_items = []
-        try:
-            gw_items = list(getattr(self.be.federation, "pending_offer", {}).items())
-        except Exception:
-            gw_items = []
-        ignored = getattr(self.win, "_gwtrust_ignored", set())
-        for gw_id, t in gw_items[:2]:
-            if gw_id in ignored:
-                continue
+        for gw_id, t in gw_show:
             name = (t or {}).get("name") or gw_id[:8]
             card = QFrame()
             card.setObjectName("reqcard")
@@ -600,14 +606,18 @@ class HomePage(QWidget):
             self.win.toast("已允许手机上传，等待对方开始传输")
         else:
             peer = self.be.discovery.get_peer(req["from_id"])
-            if peer:
-                try:
-                    http_post_json(peer["ip"], peer["port"], "/api/request/callback", {
-                        "task_id": req["task_id"], "to_id": self.be.cfg["device_id"],
-                        "decision": "allow", "grant_id": grant["grant_id"]})
-                except Exception as e:
-                    self.win.toast(f"回调失败：{e}")
-                    return
+            # V4.9.5：对端离线/回调失败时保留请求并提示（旧实现静默删卡，
+            # 用户以为已接受，发送方苦等 300 秒后失败）
+            if peer is None:
+                self.win.toast("对方当前离线，请求已保留；对方上线后再处理")
+                return
+            try:
+                http_post_json(peer["ip"], peer["port"], "/api/request/callback", {
+                    "task_id": req["task_id"], "to_id": self.be.cfg["device_id"],
+                    "decision": "allow", "grant_id": grant["grant_id"]})
+            except Exception as e:
+                self.win.toast(f"回调失败：{e}，请求已保留")
+                return
             save_requests([r for r in load_requests() if r["task_id"] != req["task_id"]])
         self.refresh_requests()
 
@@ -620,60 +630,87 @@ class HomePage(QWidget):
             save_requests(reqs)
         else:
             peer = self.be.discovery.get_peer(req["from_id"])
-            if peer:
-                try:
-                    http_post_json(peer["ip"], peer["port"], "/api/request/callback", {
-                        "task_id": req["task_id"], "to_id": self.be.cfg["device_id"],
-                        "decision": "deny"})
-                except Exception:
-                    pass
+            if peer is None:
+                self.win.toast("对方当前离线，请求已保留；对方上线后再处理")
+                return
+            try:
+                http_post_json(peer["ip"], peer["port"], "/api/request/callback", {
+                    "task_id": req["task_id"], "to_id": self.be.cfg["device_id"],
+                    "decision": "deny"})
+            except Exception as e:
+                self.win.toast(f"回调失败：{e}，请求已保留")
+                return
             save_requests([r for r in load_requests() if r["task_id"] != req["task_id"]])
         self.win.toast("已拒绝")
         self.refresh_requests()
 
     def refresh_active(self):
-        while self.act_lay.count():
-            item = self.act_lay.takeAt(0)
-            w = item.widget()
-            if w:
-                w.deleteLater()
         tasks = [t for t in self.be.tasks.all_tasks() if t["status"] in ACTIVE_STATES]
         tasks += list(self.be.incoming_views.values())
-        if not tasks:
-            lb = QLabel("暂无进行中的传输")
-            lb.setObjectName("muted")
-            self.act_lay.addWidget(lb)
-            return
-        for t in tasks[:3]:
+        show = tasks[:3]
+        # V4.9.5：任务集合/状态不变时只原位更新进度条，不重建行——
+        # 旧实现每 120ms 全量重建，"取消"按钮点击丢失
+        sig = tuple((t.get("task_id", ""), t.get("status", ""),
+                     t.get("direction", "")) for t in show)
+        if sig != getattr(self, "_act_sig", None):
+            self._act_sig = sig
+            self._act_rows = {}
+            while self.act_lay.count():
+                item = self.act_lay.takeAt(0)
+                w = item.widget()
+                if w:
+                    w.deleteLater()
+            if not show:
+                lb = QLabel("暂无进行中的传输")
+                lb.setObjectName("muted")
+                self.act_lay.addWidget(lb)
+            for t in show:
+                files = t.get("files", [])
+                row = QWidget()
+                rl = QHBoxLayout(row)
+                rl.setContentsMargins(0, 0, 0, 0)
+                rl.setSpacing(8)
+                names = "、".join(f.get("name", "") for f in files[:2])
+                lb = QLabel(f"{names} · {t.get('target_name', '')}")
+                lb.setFixedWidth(220)
+                rl.addWidget(lb)
+                bar = QProgressBar()
+                bar.setFixedHeight(8)
+                bar.setTextVisible(False)
+                bar.setRange(0, 100)
+                rl.addWidget(bar, 1)
+                pct = QLabel("0%")
+                pct.setObjectName("muted")
+                pct.setFixedWidth(38)
+                rl.addWidget(pct)
+                if t.get("direction") == "receive":
+                    # V4.9.5：接收任务没有发送 worker，取消按钮纯装饰——
+                    # 改为状态标签，不再误导用户
+                    tag = QLabel("接收中")
+                    tag.setObjectName("muted")
+                    tag.setFixedWidth(56)
+                    rl.addWidget(tag)
+                else:
+                    cb = button("取消", "ghost", fixed_width=56)
+                    cb.clicked.connect(lambda _, tid=t.get("task_id", ""):
+                                       self.be.engine.request_cancel(tid))
+                    rl.addWidget(cb)
+                self.act_lay.addWidget(row)
+                self._act_rows[t.get("task_id", "")] = (bar, pct)
+            if len(tasks) > 3:
+                more = QLabel(f"另有 {len(tasks) - 3} 项进行中，见全部记录")
+                more.setObjectName("muted")
+                self.act_lay.addWidget(more)
+        for t in show:
+            refs = getattr(self, "_act_rows", {}).get(t.get("task_id", ""))
+            if not refs:
+                continue
             files = t.get("files", [])
             total = sum(f.get("size", 0) for f in files) or 1
             done = sum(f.get("done_bytes", 0) for f in files)
-            row = QWidget()
-            rl = QHBoxLayout(row)
-            rl.setContentsMargins(0, 0, 0, 0)
-            rl.setSpacing(8)
-            names = "、".join(f.get("name", "") for f in files[:2])
-            lb = QLabel(f"{names} · {t.get('target_name', '')}")
-            lb.setFixedWidth(220)
-            rl.addWidget(lb)
-            bar = QProgressBar()
-            bar.setFixedHeight(8)
-            bar.setTextVisible(False)
-            bar.setRange(0, 100)
-            bar.setValue(int(done * 100 / total))
-            rl.addWidget(bar, 1)
-            pct = QLabel(f"{int(done * 100 / total)}%")
-            pct.setObjectName("muted")
-            pct.setFixedWidth(38)
-            rl.addWidget(pct)
-            cb = button("取消", "ghost", fixed_width=56)
-            cb.clicked.connect(lambda _, tid=t.get("task_id", ""): self.be.engine.request_cancel(tid))
-            rl.addWidget(cb)
-            self.act_lay.addWidget(row)
-        if len(tasks) > 3:
-            more = QLabel(f"另有 {len(tasks) - 3} 项进行中，见全部记录")
-            more.setObjectName("muted")
-            self.act_lay.addWidget(more)
+            v = int(done * 100 / total)
+            refs[0].setValue(v)
+            refs[1].setText(f"{v}%")
 
     # ------------------------------------------------------------------
     # 二维码

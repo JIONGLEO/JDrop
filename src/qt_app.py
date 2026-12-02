@@ -198,6 +198,10 @@ class MainWindow(QMainWindow):
             self._changelog.set_theme(self.theme_name)
         if getattr(self, "_mobile_dlg", None):
             self._mobile_dlg.set_theme(self.theme_name)  # V4.9.1 开着的弹窗随主题
+        if getattr(self, "_update_dlg", None):
+            self._update_dlg.set_theme(self.theme_name)  # V4.9.5 更新弹窗不再遗漏
+        if getattr(self, "_chat_dlg", None):
+            self.msg_page.set_theme(self.theme_name)
         if save:
             self.be.cfg["theme_mode"] = mode
             from qt_backend import save_config
@@ -228,7 +232,9 @@ class MainWindow(QMainWindow):
     def _on_refresh(self, keys: set):
         if "messages" in keys:
             self.msg_page.refresh_list()
-            if self.isActiveWindow() and self.stack.currentIndex() == 3:
+            # V4.9.5：对话在独立弹窗里（旧实现 currentIndex()==3 是死分支，
+            # 打开对话期间新消息/进度/回执/撤回全部不上屏）
+            if self._chat_dlg is not None and self._chat_dlg.isVisible():
                 self.msg_page.refresh_chat()
         if keys & {"transfer", "receive"}:
             if self.stack.currentIndex() == 1:
@@ -252,6 +258,9 @@ class MainWindow(QMainWindow):
             self.settings_page.refresh_web_devices()
             if self._mobile_dlg is not None:
                 self._mobile_dlg.refresh_sessions()
+            # V4.9.5：接入码兑换后立即重绘二维码（旧实现桌面仍展示已作废
+            # 的旧码长达 5 分钟，第二台手机扫码必失败）
+            self.home_page._refresh_qr()
         if "mobile_new" in keys:
             # V4.9：手机接入留在传输首页，设备列表增量出现，不再跳聊天窗
             self.home_page.refresh_devices()
@@ -374,7 +383,10 @@ class MainWindow(QMainWindow):
                 pass
         self.tray.setIcon(QIcon(self._tray_pm["normal"]))
         self.tray.setToolTip(APP_NAME)
-        menu = QMenu()
+        # V4.9.5：持引用 + 指定父对象——setContextMenu 不取得所有权，
+        # 旧实现局部 QMenu 可能被 Python 回收导致托盘右键失效
+        menu = QMenu(self)
+        self._tray_menu = menu
         menu.addAction("打开主界面", self.show_front)
         menu.addAction("手机互传（扫码）", self.open_mobile_dialog)
         menu.addAction("打开接收目录", lambda: self.open_path(self.be.cfg["share_dir"]))
@@ -451,7 +463,8 @@ def start_ipc_server(win: MainWindow):
     def serve():
         try:
             srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            # V4.9.5：去掉 SO_REUSEADDR——Windows 上它允许抢占绑定，
+            # 会造成双监听/陌生进程应答，第二次启动"假唤起"窗口永不出现
             srv.bind(("127.0.0.1", core._IPC_PORT))
             srv.listen(4)
             srv.settimeout(1.0)
@@ -494,6 +507,13 @@ def _ipc_wake(cmd: str, conv: str | None = None) -> bool:
 
 
 def _ipc_handle(win: MainWindow, cmd, conv):
+    # V4.9.5：ping（启动器健康检查）不再反复置顶窗口；
+    # quit 供启动器/安装器请求旧实例真正退出（等待传输收尾由 shutdown 负责）
+    if cmd == "ping":
+        return
+    if cmd == "quit":
+        win.quit_app()
+        return
     win.show_front()
     if cmd == "open" and conv:
         win.open_external(conv)
@@ -572,7 +592,15 @@ def main() -> int:
         mutex_handle = single_instance.acquire_mutex()
         if mutex_handle is None:
             # 已有同版实例在运行：经 IPC 唤起其窗口后本进程退出
-            _ipc_wake("front")
+            # V4.9.5：唤起失败（端口被占/其他用户会话）不再静默退出，
+            # 用户"点了没反应"时至少能看到原因
+            if not _ipc_wake("front"):
+                from PySide6.QtWidgets import QMessageBox
+                QMessageBox.information(
+                    None, APP_NAME,
+                    "JDrop 已在运行（可能在其他用户会话或托盘内），"
+                    "但未能唤起其窗口。\n请在任务栏/托盘找到已运行的 JDrop，"
+                    "或退出后重试。")
             return 0
     # 数据迁移（多候选目录时弹 Qt 目录选择）
     try:

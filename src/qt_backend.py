@@ -60,11 +60,23 @@ class Backend:
         self.tasks = TaskManager(self.event_queue)
         self.quota = QuotaManager(self.cfg)
         self.engine = SenderEngine(self, self.tasks)
+        # V4.9.5：retry_task 统一负责重新拉起 worker
+        self.tasks.engine = self.engine
         self.messages = MessageManager(self)
         # V4.8.3：手机网页接入管理器（会话/配对/上传/发件箱）
         self.mobile = mobile_web.get_manager(self)
         # V4.9：统一传输路由 + 跨网关目录同步
         self.router = transfer_router.TransferRouter(self)
+        # V4.9.5：启动对账——清除崩溃/重启泄漏的配额预留
+        # （桌面任务重启即失败、手机上传从 meta 恢复时重新预留，
+        #  仅仍在途的路由暂存保留预留）
+        try:
+            keep = ["rt:" + tid for tid, tr in self.router.transfers.items()
+                  if not all(s.get("state") in transfer_router.TERMINAL
+                             for s in tr.get("targets", {}).values())]
+            self.quota.prune_stale(keep)
+        except Exception:
+            pass
         self.federation = gateway_link.GatewayLink(self)
         # V4.8.3：GitHub 更新检查器
         self.updater = update_checker.UpdateChecker(self)
@@ -338,7 +350,7 @@ class Backend:
                         m["fail_reason"] = "；".join(x for x in msgs if x)[:120]
                         changed = True
             if changed:
-                self.messages._persist()
+                self._persist_messages(force=st in self._MSG_TERMINAL)
         return changed
 
     def add_file_msg(self, pid, direction, files, task_id, status):
@@ -362,9 +374,18 @@ class Backend:
     _TASK_STATUS_TO_MSG = {
         "待发送": "sending", "等待同意": "sending", "等待接收": "sending", "排队": "sending",
         "发送中": "sending", "传输中": "sending", "校验中": "sending", "已暂停": "paused",
-        "重连中": "sending", "已完成": "done", "失败": "failed", "已拒绝": "rejected",
-        "已取消": "cancelled",
+        "重连中": "sending", "等待重连": "sending", "已完成": "done", "失败": "failed",
+        "已拒绝": "rejected", "已取消": "cancelled",
     }
+    _MSG_TERMINAL = ("done", "failed", "cancelled", "rejected")
+
+    def _persist_messages(self, force=False):
+        """V4.9.5：消息库落盘节流——进度事件原先每条都全量原子写，
+        多任务并发时主线程 I/O 风暴、事件泵积压。终态强制落盘。"""
+        now = time.monotonic()
+        if force or now - getattr(self, "_msg_persist_last", 0.0) >= 1.5:
+            self._msg_persist_last = now
+            self.messages._persist()
 
     def update_file_msg(self, task_id, status=None, done=None, path=None, name=None):
         changed = False
@@ -392,7 +413,7 @@ class Backend:
                                 f["path"] = path
                     changed = True
             if changed:
-                self.messages._persist()
+                self._persist_messages(force=status in self._MSG_TERMINAL)
         return changed
 
     def sync_msg_from_task(self, task_id):
@@ -405,10 +426,15 @@ class Backend:
         total = sum(f.get("size", 0) for f in task.get("files", []))
         st = self._TASK_STATUS_TO_MSG.get(task.get("status", ""), task.get("status", ""))
         keys = {task_id}
-        for tid, tr in getattr(self.router, "transfers", {}).items():
-            if any(s.get("task_id") == task_id for s in tr.get("targets", {}).values()):
-                keys.add(tid)
-                return self.sync_msg_from_transfer(tid)
+        # V4.9.5：持路由锁取快照——巡检线程并发 pop 会让主线程迭代崩溃、整泵事件丢失
+        router = getattr(self, "router", None)
+        if router is not None:
+            with router.lock:
+                items = list(router.transfers.items())
+            for tid, tr in items:
+                if any(s.get("task_id") == task_id for s in tr.get("targets", {}).values()):
+                    keys.add(tid)
+                    return self.sync_msg_from_transfer(tid)
         changed = False
         with self.messages.lock:
             for conv in self.messages.store["conversations"].values():
@@ -424,7 +450,7 @@ class Backend:
                         f.get("status", ""), f.get("status", "")) for f in task.get("files", [])}
                     changed = True
             if changed:
-                self.messages._persist()
+                self._persist_messages(force=st in self._MSG_TERMINAL)
         return changed
 
     # ------------------------------------------------------------------
@@ -439,14 +465,17 @@ class Backend:
                 break
             t = ev["type"]
             if t == "incoming_start":
+                # V4.9.5：接收消息按 file_id 建唯一键——旧实现同一发送任务的
+                # 所有文件共享 recv:task_id，进度串扰、第一个完成全部标完成
+                recv_key = "recv:" + ev["file_id"]
                 self.incoming_views[ev["key"]] = {
-                    "task_id": "recv:" + ev["task_id"], "target_id": ev["peer_id"],
+                    "task_id": recv_key, "target_id": ev["peer_id"],
                     "target_name": ev["peer"], "direction": "receive", "status": "传输中",
                     "files": [{"file_id": "recv:" + ev["file_id"], "name": ev["name"],
                                "size": ev["size"], "done_bytes": ev["offset"], "status": "传输中"}]}
                 self.add_file_msg(ev["peer_id"], "in",
                                   [{"name": ev["name"], "size": ev["size"], "path": ""}],
-                                  "recv:" + ev["task_id"], "receiving")
+                                  recv_key, "receiving")
                 refresh.update(("transfer", "messages"))
             elif t == "incoming_progress":
                 v = self.incoming_views.get(ev["key"])
@@ -458,7 +487,10 @@ class Backend:
             elif t == "incoming_end":
                 v = self.incoming_views.pop(ev["key"], None)
                 if v:
-                    self.update_file_msg(v["task_id"], status="done")
+                    # V4.9.5：按真实结果收口——中断/校验失败不再误标"完成"
+                    ok = ev.get("ok", False)
+                    self.update_file_msg(v["task_id"],
+                                         status="done" if ok else "failed")
                 refresh.update(("transfer", "messages"))
             elif t == "received":
                 if self.cfg.get("message_sound", True):
