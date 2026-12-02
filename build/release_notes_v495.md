@@ -57,12 +57,18 @@
 - 防火墙一键修复逐条核验 netsh 退出码；GetTickCount64 restype 修正；旧数据迁移纳入设备/信任/会话/路由文件。
 - PE 固定版本资源与字符串版本统一 4.9.5.0；README/安装器/启动器版本同步。
 
+## macOS（14.0+，恢复同版发布）
+
+- **`JDrop_V4.9.5_macOS_arm64.zip`**（Apple Silicon）/ **`JDrop_V4.9.5_macOS_x86_64.zip`**（Intel）。
+- 解压得到 `JDrop_V4.9.5.app`，拖入「应用程序」；首次打开**右键 → 打开**（未签名）。
+- 内置 Python 3.13.18 原生运行时 + PySide6 6.12.0 universal2，无需安装依赖；与 Windows 版协议完全互通，本版全部修复同样生效。
+
 ## 安装
 
-下载 `JDrop_V4.9.5_Setup.exe` 双击运行（默认 `E:\JDropanzhuang`，可改路径，免管理员）。覆盖安装保留聊天记录与接收文件。SmartScreen 提示未知发布者时选择"仍要运行"。
+Windows：下载 `JDrop_V4.9.5_Setup.exe` 双击运行（默认 `E:\JDropanzhuang`，可改路径，免管理员）。覆盖安装保留聊天记录与接收文件。SmartScreen 提示未知发布者时选择"仍要运行"。
+
+macOS：按芯片下载对应 zip，解压拖入「应用程序」，首次右键 → 打开。
 
 ## 校验
 
-`SHA256SUMS.txt` 列出 JDrop.exe / JDropLauncher.exe / JDrop_V4.9.5_Setup.exe 的 SHA256。
-
-仅发布 Windows x64 包；macOS 停留 V4.8.4（协议互通不受影响）。
+`SHA256SUMS.txt` 列出 JDrop.exe / JDropLauncher.exe / JDrop_V4.9.5_Setup.exe / JDrop_V4.9.5_macOS_arm64.zip / JDrop_V4.9.5_macOS_x86_64.zip 的 SHA256。

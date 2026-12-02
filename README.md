@@ -3,7 +3,7 @@
 > 免服务器、免流量、开箱即用的局域网文件互传与即时通讯工具。**电脑装客户端，手机扫码即用、零安装。**
 
 [![Release](https://img.shields.io/github/v/release/JIONGLEO/JDrop)](https://github.com/JIONGLEO/JDrop/releases)
-[![Platform](https://img.shields.io/badge/release-Windows%20x64%20(macOS%20stay%204.8.4)-blue)]()
+[![Platform](https://img.shields.io/badge/release-Windows%20x64%20%7C%20macOS%2014%2B-blue)]()
 [![Python](https://img.shields.io/badge/python-3.13-blue)]()
 [![Qt](https://img.shields.io/badge/PySide6-6.12-green)]()
 [![License](https://img.shields.io/badge/license-MIT-green)]()
@@ -58,7 +58,7 @@
 - **跨网关身份恢复**：原已授权页面生成一次性恢复码，换网关后 device_id 不变、旧凭证立即失效、历史与待领取保留。
 - **安全加固**：Host/Origin 校验（防 DNS rebinding / 跨站）、网关签名时间窗 + nonce 防重放、暂存按任务隔离 + 配额预检 + 过期/取消清理；上传至网关 ≠ 接收完成，下载确认后才标记完成。
 - **更新链路成熟化**：应用更新前等待传输完成；覆盖后启动健康检查，失败自动回滚旧版；SHA256SUMS 缺失或不符拒绝安装。
-- **发布范围**：本版仅发布 Windows x64 包；macOS 停留 V4.8.4（协议互通不受影响）。
+- **发布范围**：Windows x64 安装器 + macOS 原生 .app（Apple Silicon / Intel，macOS 14+），双平台同版同协议。
 
 ## V4.8.4 引入（延续）
 
@@ -110,12 +110,12 @@
 
 > Release 中的 `JDrop.exe` 资产仅供应用内更新链路下载使用，日常安装请只用 Setup。SmartScreen 可能提示未知发布者，选择"仍要运行"。
 
-### macOS（14.0+，停留 V4.8.4）
+### macOS（14.0+，V4.9.5）
 
-- **`JDrop_V4.8.4_macOS_arm64.zip`**（Apple Silicon）
-- **`JDrop_V4.8.4_macOS_x86_64.zip`**（Intel）
+- **`JDrop_V4.9.5_macOS_arm64.zip`**（Apple Silicon）
+- **`JDrop_V4.9.5_macOS_x86_64.zip`**（Intel）
 
-解压得到 `JDrop_V4.8.4.app`，拖入「应用程序」即可。首次打开请**右键 → 打开**（未签名应用的安全提示）。应用内置 Python 3.13 运行时与 PySide6，无需安装任何依赖。macOS 版与 Windows 版协议完全互通（V4.9 的跨网关互传对 Mac 浏览器同样生效）；macOS 原生包自 V4.9 起暂停更新，停留在 V4.8.4。
+解压得到 `JDrop_V4.9.5.app`，拖入「应用程序」即可。首次打开请**右键 → 打开**（未签名应用的安全提示）。应用内置 Python 3.13 运行时与 PySide6，无需安装任何依赖。macOS 版与 Windows 版协议完全互通，V4.9.5 的全部修复（暂停取消、重试、撤回、配额、网关信任等）对 Mac 同样生效。
 
 **手机接入**：电脑端传输首页右侧常驻二维码（或托盘「手机互传」）→ 手机连同一 Wi-Fi 扫码，直接进入网页传输首页并看到全部可达设备。手机浏览器打开后可"添加到主屏幕"。
 
