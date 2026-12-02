@@ -246,11 +246,17 @@ class TransferPage(QWidget):
             done = sum(f.get("done_bytes", 0) for f in files)
             direction = "发送给" if t.get("direction") == "send" else "接收自"
             names = "、".join(f.get("name", "") for f in files[:2]) + (f" 等 {len(files)} 个" if len(files) > 2 else "")
+            speeds = [f.get("speed") or 0 for f in files]
+            speed = max(speeds) if speeds else 0
+            remain = total - done
+            eta = (remain / speed) if speed > 0 else None
             rows.append({
                 "kind": "active", "task_id": t.get("task_id", ""), "direction": t.get("direction", "send"),
                 "title": names, "subtitle": f"{direction} {t.get('target_name', '')} · "
                                             f"{human_size(done)} / {human_size(total)}",
                 "status": t.get("status", ""), "progress": int(done * 100 / total),
+                "speed": speed if t.get("status") in ("发送中", "传输中") else 0,
+                "eta": eta if t.get("status") in ("发送中", "传输中") else None,
                 "raw": t,
             })
         return rows

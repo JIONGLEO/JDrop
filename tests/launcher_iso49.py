@@ -110,10 +110,10 @@ def main():
     for i in range(0x400, 0x4000, 0x37):
         data[i] ^= 0xFF
     bad.write_bytes(bytes(data))
-    rc = run_launcher(bad, target, "V4.9.3")
+    rc = run_launcher(bad, target, "V4.9.4")
     check("R 坏包应用返回失败", rc != 0, f"rc={rc}")
     check("R 回滚后目标=旧版SHA", sha(target) == old_sha)
-    check("R 回滚后旧版被拉起", ipc_version() .lstrip("vV").lower() == "4.9.3")
+    check("R 回滚后旧版被拉起", ipc_version() .lstrip("vV").lower() == "4.9.4")
     check("R 备份已消耗", not target.with_suffix(".exe.old").exists())
     kill(str(ISO / "JDrop.exe"))
     time.sleep(1.0)
@@ -122,11 +122,11 @@ def main():
     good = ISO / "staged_good.exe"
     shutil.copy2(real, good)
     good_sha = sha(good)
-    rc = run_launcher(good, target, "V4.9.3")
+    rc = run_launcher(good, target, "V4.9.4")
     check("H 应用返回成功", rc == 0, f"rc={rc}")
     check("H 目标=新包SHA", sha(target) == good_sha)
     check("H 健康后无备份残留", not target.with_suffix(".exe.old").exists())
-    check("H 新版IPC应答V4.9.3", ipc_version().lstrip("vV").lower() == "4.9.3")
+    check("H 新版IPC应答V4.9.4", ipc_version().lstrip("vV").lower() == "4.9.4")
     kill(str(ISO / "JDrop.exe"))
     time.sleep(1.0)
 
@@ -143,7 +143,7 @@ def main():
     subprocess.Popen([str(INSTALLED.parent / "JDropLauncher.exe")],
                      cwd=str(INSTALLED.parent), close_fds=True)
     time.sleep(6)
-    check("安装版已恢复运行", ipc_version().lstrip("vV").lower() == "4.9.3")
+    check("安装版已恢复运行", ipc_version().lstrip("vV").lower() == "4.9.4")
     print(f"{passed} passed, {failed} failed", flush=True)
     return 1 if failed else 0
 

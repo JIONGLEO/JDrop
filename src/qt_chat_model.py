@@ -46,6 +46,23 @@ def _bubble_text(m: dict) -> str:
     return "该消息已撤回" if m.get("recalled") else m.get("text", "")
 
 
+# V4.9.4：任务表/路由表写入的中文状态 → 气泡渲染英文状态（此前两边不一致，状态永远显示不出）
+_STATUS_MAP = {
+    "待发送": "sending", "等待同意": "sending", "等待接收": "sending", "排队": "sending",
+    "发送中": "sending", "传输中": "sending", "校验中": "sending", "重连中": "sending",
+    "已暂停": "paused", "已完成": "done", "完成": "done", "已领取": "done",
+    "失败": "failed", "已拒绝": "rejected", "拒绝": "rejected", "已取消": "cancelled",
+    "取消": "cancelled", "待领取": "pending", "过期": "failed",
+    "sending": "sending", "receiving": "sending", "done": "done", "failed": "failed",
+    "paused": "paused", "cancelled": "cancelled", "rejected": "rejected", "pending": "pending",
+    "sent": "done", "delivered": "done", "read": "done",
+}
+
+
+def _norm_status(s) -> str:
+    return _STATUS_MAP.get(str(s or "").strip(), "")
+
+
 class ChatModel(QAbstractListModel):
     open_file = Signal(object)
     menu = Signal(object, object)
@@ -153,6 +170,9 @@ class ChatDelegate(QStyledItemDelegate):
         if kind == "file":
             files = m.get("files", [])[:3]
             h = 12 + 22 * len(files) + (16 if len(m.get("files", [])) > 3 else 0) + 14 + 8
+            if _norm_status(m.get("status")) in ("sending", "paused"):
+                # V4.9.4：进度条独占一行，不与状态文字重叠；>3 文件时还要避开"等 N 个文件"行
+                h += 12 + (12 if len(m.get("files", [])) > 3 else 0)
             w = bubble_w_max
         else:
             f = _msg_font(m)
@@ -241,17 +261,32 @@ class ChatDelegate(QStyledItemDelegate):
         else:
             self._paint_text(q, bubble, m, p, is_out)
         q.drawPixmap(int(av_x), int(top), av)
-        # 发送状态 / 时间（气泡下方，右对齐；ROW_GAP 已为此预留 24px）
+        # 发送状态 / 已读 / 时间（气泡下方，右对齐；ROW_GAP 已为此预留 24px）
+        # V4.9.4：兼容任务表中文状态；文件消息显示 已读/已送达 回执
         f_s = QFont(FONT_FAMILY, 7)
         q.setFont(f_s)
-        status = m.get("status", "")
-        if is_out and status in ("sending", "failed"):
-            q.setPen(QPen(QColor(p["DANGER"] if status == "failed" else p["TEXT_3"])))
-            q.drawText(QRectF(bx, bubble.bottom() + 1, w, 14), Qt.AlignRight | Qt.AlignVCenter,
-                       "发送失败" if status == "failed" else "发送中…")
-        elif is_out and ts:
-            q.setPen(QPen(QColor(p["TEXT_3"])))
-            q.drawText(QRectF(bx, bubble.bottom() + 1, w, 14), Qt.AlignRight | Qt.AlignVCenter, ts)
+        status = _norm_status(m.get("status", ""))
+        if is_out:
+            receipt = m.get("receipt", "")
+            tail = ts
+            if status == "failed":
+                tail = f"发送失败 · {ts}" if ts else "发送失败"
+                q.setPen(QPen(QColor(p["DANGER"])))
+            elif status == "cancelled":
+                tail = f"已取消 · {ts}" if ts else "已取消"
+                q.setPen(QPen(QColor(p["TEXT_3"])))
+            elif status == "sending":
+                tail = f"发送中… {ts}" if ts else "发送中…"
+                q.setPen(QPen(QColor(p["TEXT_3"])))
+            else:
+                if receipt == "read":
+                    tail = f"已读 {ts}" if ts else "已读"
+                elif receipt == "delivered":
+                    tail = f"已送达 {ts}" if ts else "已送达"
+                elif ts:
+                    tail = ts
+                q.setPen(QPen(QColor(p["SUCCESS"] if receipt == "read" else p["TEXT_3"])))
+            q.drawText(QRectF(bx, bubble.bottom() + 1, w, 14), Qt.AlignRight | Qt.AlignVCenter, tail)
         q.restore()
 
     def _paint_text(self, q, bubble: QRectF, m, p, is_out):
@@ -311,34 +346,49 @@ class ChatDelegate(QStyledItemDelegate):
             q.setPen(QPen(QColor(p["TEXT_3"])))
             q.drawText(QRectF(x, y + 66, bubble.width() - 28, 16), Qt.AlignLeft | Qt.AlignVCenter,
                        f"等 {len(files)} 个文件")
-        # 进度 / 状态
-        status = m.get("status", "")
+        # 进度 / 状态 —— V4.9.4：中文状态兼容 + 失败原因 + 暂停/取消态
+        status = _norm_status(m.get("status", ""))
         total = m.get("total", 0) or sum(f.get("size", 0) for f in files) or 1
         done = m.get("done", 0)
-        if status in ("sending", "receiving"):
-            bar_y = bubble.bottom() - 22
+        if status == "sending":
+            bar_y = bubble.bottom() - 30
             q.setBrush(QBrush(QColor(p["HOVER"])))
             q.setPen(Qt.NoPen)
-            q.drawRoundedRect(QRectF(x, bar_y, bubble.width() - 28, 4), 2, 2)
+            q.drawRoundedRect(QRectF(x, bar_y, bubble.width() - 28, 5), 2.5, 2.5)
             pct = max(0, min(100, int(done * 100 / total)))
             if pct > 0:
                 q.setBrush(QBrush(QColor(p["PRIMARY"])))
-                q.drawRoundedRect(QRectF(x, bar_y, (bubble.width() - 28) * pct / 100, 4), 2, 2)
-            label = f"{human_size(done)} / {human_size(total)}"
-            color = p["TEXT_3"]
+                q.drawRoundedRect(QRectF(x, bar_y, (bubble.width() - 28) * pct / 100, 5), 2.5, 2.5)
+            label = f"发送中 {pct}% · {human_size(done)} / {human_size(total)}"
+            color = p["PRIMARY"]
+        elif status == "paused":
+            pct = max(0, min(100, int(done * 100 / total)))
+            label = f"已暂停 {pct}% · {human_size(done)} / {human_size(total)}"
+            color = p["WARNING"]
         elif status == "done":
-            label = f"已完成 · {human_size(total)}"
+            label = f"已发送 · {human_size(total)}"
             color = p["SUCCESS"]
         elif status == "failed":
-            label = "传输失败"
+            reason = m.get("fail_reason", "")
+            label = f"发送失败 · {reason}" if reason else f"发送失败 · {human_size(total)}"
             color = p["DANGER"]
+        elif status == "cancelled":
+            label = f"已取消 · {human_size(total)}"
+            color = p["TEXT_3"]
+        elif status == "rejected":
+            label = "对方已拒绝"
+            color = p["DANGER"]
+        elif status == "pending":
+            label = f"待对方领取 · {human_size(total)}"
+            color = p["WARNING"]
         else:
             label = human_size(total)
             color = p["TEXT_3"]
         f_s = QFont("Microsoft YaHei UI", 8)
         q.setFont(f_s)
         q.setPen(QPen(QColor(color)))
-        q.drawText(QRectF(x, bubble.bottom() - 18, bubble.width() - 28, 16), Qt.AlignLeft | Qt.AlignVCenter, label)
+        q.drawText(QRectF(x, bubble.bottom() - 18, bubble.width() - 28, 16), Qt.AlignLeft | Qt.AlignVCenter,
+                   elide(label, int(bubble.width() - 28), f_s))
 
 
 def chat_view(parent=None) -> QListView:

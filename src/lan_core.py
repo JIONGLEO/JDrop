@@ -70,7 +70,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.9.3"
+APP_VERSION = "V4.9.4"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
@@ -202,6 +202,15 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.9.4", "2026-12-02", [
+        "对话里发出的传输现在全程可见：气泡显示 发送中(进度)/已暂停/已发送/发送失败(原因)/已取消/对方已拒绝/待领取，并显示 已读 / 已送达 回执；之前中文状态未被识别，气泡只显示大小、看不到任何结果。",
+        "记录页不再漏记：每个文件传完即写入「已发送」台账，失败/取消/对方拒绝/目标离线也逐文件记录并带原因（含未轮到发送的文件）；之前只有整包全部成功才记一笔，失败批次在记录页完全看不到。",
+        "局域网传输提速与稳定性：接收端元数据落盘由每 2MiB 一次改为 2 秒节流，发送端进度持久化 250ms 节流；TCP_NODELAY + 4MiB 收发缓冲；准备阶段已算过的摘要不再重算；文件夹与多文件摘要 4 线程并行。1.5GB 单文件端到端（含摘要）实测约 150–190 MB/s。",
+        "UI 修复：正在传输行的进度条改到独立第三行并显示 百分比 · 速度 · 剩余时间，不再压在副标题文字上；对话文件气泡进度条独占一行；已发送记录的状态标签让到按钮左侧不再被遮挡。",
+        "导航角标归位：未读接收记录 + 未读消息的红色角标改挂「记录」（之前挂在「传输」上，但传输页里找不到对应内容）；打开文件或对话后自动清零。",
+        "网关信任请求不再反复打扰也不再「找不到」：每个网关只提醒一次，Toast 可点击直达，传输首页增加常驻卡片「信任 / 忽略」。",
+        "仅发布 Windows x64 包；macOS 停留 V4.8.4。",
+    ]),
     ("V4.9.3", "2026-12-02", [
         "对话中文件气泡点击逻辑重做：单个文件左击直接打开文件，右击弹出 删除记录 / 打开文件夹 / 打开文件；多个文件左击直接打开所在文件夹，右击弹出 打开文件夹 / 删除记录。删除记录仅从对话移除该条消息，不删文件、不影响对方。",
         "修复记录页「删除记录」无响应：原因为任务存储缺少删除接口且已发送记录无行标识；现已真实删除（已接收/已发送/失败任务三类），删除前二次确认，不删文件。",
@@ -1904,12 +1913,19 @@ def scan_folder(root: Path, max_files: int = 10000) -> dict:
                 continue
             rel = fn if not rel_dir_s else f"{rel_dir_s}/{fn}"
             try:
-                size = fp.stat().st_size
+                st_ = fp.stat()
             except OSError:
                 continue
-            files.append({"rel": rel, "size": size, "sha256": sha256_file(fp)})
+            files.append({"rel": rel, "size": st_.st_size, "path": str(fp), "mtime": st_.st_mtime})
             if len(files) >= max_files:
-                return {"dirs": dirs, "files": files}
+                break
+    # V4.9.4 速度：摘要并行计算（4 线程）。121 个大文件原先串行要等数分钟才开始传输。
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        shas = list(ex.map(lambda fi: sha256_file(Path(fi["path"])), files))
+    for fi, sha in zip(files, shas):
+        fi["sha256"] = sha
+        fi.pop("path", None)
     return {"dirs": dirs, "files": files}
 
 
@@ -1930,6 +1946,17 @@ def resume_offset(part_path: Path, meta: dict, size: int, sha: str,
 def make_handler(ctx):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        rbufsize = 4 * 1024 * 1024   # V4.9.4 速度：接收缓冲 4MiB，减少小读次数
+        wbufsize = 256 * 1024
+
+        def setup(self):
+            super().setup()
+            # V4.9.4 速度：接收端 TCP_NODELAY + 4MiB 接收缓冲，与发送端对齐
+            try:
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
+            except OSError:
+                pass
 
         def log_message(self, *args):
             pass
@@ -2326,6 +2353,8 @@ def make_handler(ctx):
             try:
                 received = resume_offset
                 last_push = 0.0
+                last_meta = time.monotonic()
+                meta_dirty = False
                 started = time.monotonic()
                 interrupted = False
                 try:
@@ -2338,21 +2367,40 @@ def make_handler(ctx):
                             out.write(chunk)
                             h.update(chunk)
                             received += len(chunk)
-                            save_json_atomic(meta_path, {
-                                "file_id": file_id, "task_id": task_id,
-                                "from_id": from_id, "name": fname,
-                                "size": declared_size, "sha256": declared_sha,
-                                "offset": received, "updated": time.time()})
+                            # V4.9.4 速度修复：断点元数据改为每 2s 落盘一次（原先每 2MiB 块都
+                            # 原子写+fsync，直接卡在 socket 读循环里，是局域网速度的主要瓶颈）。
+                            # 元数据只用于崩溃后续传，2s 粒度最多重传 2s 数据，可接受。
+                            meta_dirty = True
+                            now_mono = time.monotonic()
+                            if now_mono - last_meta >= 2.0:
+                                last_meta = now_mono
+                                save_json_atomic(meta_path, {
+                                    "file_id": file_id, "task_id": task_id,
+                                    "from_id": from_id, "name": fname,
+                                    "size": declared_size, "sha256": declared_sha,
+                                    "offset": received, "updated": time.time()})
+                                meta_dirty = False
                             now = time.time()
                             if now - last_push >= 0.2:
                                 last_push = now
                                 ctx.event_queue.put({
                                     "type": "incoming_progress", "key": view_key,
-                                    "speed": (received-resume_offset)/max(.001,time.monotonic()-started),
+                                    "speed": (received-resume_offset)/max(.001,now_mono-started),
                                     "file_id": file_id, "done_bytes": received,
                                     "total_bytes": declared_size, "t": now})
+                        out.flush()
                 except Exception:
                     interrupted = True
+                if meta_dirty and received < declared_size:
+                    # 中断且未落盘：补写一次元数据保证续传点准确
+                    try:
+                        save_json_atomic(meta_path, {
+                            "file_id": file_id, "task_id": task_id,
+                            "from_id": from_id, "name": fname,
+                            "size": declared_size, "sha256": declared_sha,
+                            "offset": received, "updated": time.time()})
+                    except Exception:
+                        pass
 
                 if interrupted:
                     # 异常中断：保留 .part 与元数据待续传；释放本次预留（续传时重新预留）
@@ -2748,6 +2796,21 @@ def http_post_json(ip: str, port: int, path: str, payload: dict, timeout: int = 
         return resp.status, {"ok": False, "msg": raw}
 
 
+def friendly_send_error(e: BaseException) -> str:
+    """把连接类异常翻译成用户能读懂的失败原因（V4.9.4）。"""
+    s = str(e)
+    if isinstance(e, ConnectionError) or any(k in s for k in ("10061", "10054", "10053")) \
+            or "refused" in s.lower() or "reset" in s.lower():
+        return "目标设备离线或连接中断"
+    if isinstance(e, socket.timeout) or isinstance(e, TimeoutError) or "timed out" in s.lower() or "超时" in s:
+        return "连接目标设备超时"
+    if "No route" in s or "10051" in s or "10065" in s or "unreachable" in s.lower() or "Name or service" in s:
+        return "无法到达目标设备（网络不可达）"
+    if "WinError" in s:
+        return f"网络错误（{s.split(']')[0].strip('[')}）"
+    return s[:120] or "发送失败"
+
+
 class SenderEngine:
     """发送端：每任务一个 worker，目标维度并发 2，同一目标内文件串行。"""
 
@@ -2782,7 +2845,7 @@ class SenderEngine:
         sem.acquire()
         try:
             if self._is_cancelled(task_id):
-                self.tasks.update(task_id, status=STATUS_CANCELLED)
+                self._finalize_terminal(task_id, STATUS_CANCELLED, "已取消")
                 return
 
             # 目标需要申请：先 /api/request，等待回调
@@ -2803,8 +2866,7 @@ class SenderEngine:
                     http_post_json(task["target_ip"], task["target_port"],
                                    "/api/request", payload)
                 except Exception:
-                    self.tasks.update(task_id, status=STATUS_FAILED,
-                                      message="申请发送失败（目标离线）")
+                    self._finalize_terminal(task_id, STATUS_FAILED, "申请发送失败（目标离线）")
                     return
                 self.tasks.update(task_id, status="等待接收")
                 got = self.tasks.wait_request(task_id, REQUEST_TTL)
@@ -2813,10 +2875,10 @@ class SenderEngine:
                     state = t["request_state"] if t else "已过期"
                     if state in ("null", "等待确认"):
                         state = "已过期"
-                    self.tasks.update(task_id, status=STATUS_REFUSED
-                                      if state == "已拒绝" else STATUS_FAILED,
-                                      request_state=state,
-                                      message="对方未允许本次发送")
+                    self._finalize_terminal(
+                        task_id,
+                        STATUS_REFUSED if state == "已拒绝" else STATUS_FAILED,
+                        "对方未允许本次发送")
                     return
 
             self.tasks.update(task_id, status="排队")
@@ -2838,24 +2900,54 @@ class SenderEngine:
 
             speed_win = deque(maxlen=30)
             self.tasks.update(task_id, status="传输中")
+            recorded: set = set()
             for f in task["files"]:
                 if self._is_cancelled(task_id):
-                    self.tasks.update(task_id, status=STATUS_CANCELLED)
+                    self._finalize_terminal(task_id, STATUS_CANCELLED, "已取消")
                     return
                 if f.get("status") == "已完成":
                     continue
                 ok, reason = self._send_one(task, f, speed_win)
                 if not ok:
-                    self.tasks.set_file(task_id, f["file_id"], status=STATUS_FAILED)
-                    self.tasks.update(task_id, status=STATUS_FAILED, message=reason)
+                    # V4.9.4：失败/取消都写台账——记录页必须能看见"发了什么、结果如何"
+                    if self._is_cancelled(task_id):
+                        self._finalize_terminal(task_id, STATUS_CANCELLED, "已取消")
+                    else:
+                        self._finalize_terminal(task_id, STATUS_FAILED, reason)
                     return
                 self.tasks.set_file(task_id, f["file_id"], status="已完成",
                                     done_bytes=f["size"])
+                self._record_sent(task_id, only_status="已完成", skip=recorded)
+                recorded.add(f["file_id"])
             self.tasks.update(task_id, status="已完成")
-            # 写发送台账
-            self._record_sent(task)
+            self._emit_terminal(task_id)
         finally:
             sem.release()
+
+    def _finalize_terminal(self, task_id: str, status: str, message: str = ""):
+        """V4.9.4：任务进入非完成终态的统一收口。
+        - 把所有未完成的文件标成同一终态（否则后面未轮到的文件永远停在"排队"，
+          记录页/对话框都看不到它们）；
+        - 全量写台账（已完成的保留"已送达"，其余按终态）；
+        - 推 task_terminal 事件让对话框/记录页立刻刷新。"""
+        t = self.tasks.get(task_id)
+        if not t:
+            return
+        file_status = STATUS_CANCELLED if status == STATUS_CANCELLED else (
+            STATUS_REFUSED if status == STATUS_REFUSED else STATUS_FAILED)
+        for f in t.get("files", []):
+            if f.get("status") != "已完成":
+                self.tasks.set_file(task_id, f["file_id"], status=file_status)
+        self.tasks.update(task_id, status=status, message=message)
+        self._record_sent(task_id)
+        self._emit_terminal(task_id)
+
+    def _emit_terminal(self, task_id: str):
+        """V4.9.4：任务终态显式推事件，对话框/记录页同步收口。"""
+        t = self.tasks.get(task_id)
+        if t:
+            self.tasks.event_queue.put({"type": "task_terminal", "task_id": task_id,
+                                        "status": t.get("status", "")})
 
     def _negotiate_resume(self, task: dict, f: dict) -> int:
         """向接收端协商断点偏移；失败/无残留返回 0。"""
@@ -2879,12 +2971,17 @@ class SenderEngine:
         path = Path(f["path"])
         if not path.is_file():
             return False, "本地文件不存在或已被删除"
-        # 发送前校验源文件未变（大小 + 摘要），变更/删除则拒绝续发
+        # 发送前校验源文件未变，变更/删除则拒绝续发
+        # V4.9.4 速度：准备阶段已算过 sha256，这里不再对整个文件重算（1.2GB 多读两遍）；
+        # 改为"大小 + 修改时间 + 文件名"三重比对，任一变化才回退到全量摘要校验。
         try:
-            cur_size = path.stat().st_size
+            st_ = path.stat()
+            cur_size = st_.st_size
             if cur_size != f["size"]:
                 return False, "源文件大小已变化，已取消发送"
-            if sha256_file(path) != f["sha256"]:
+            if f.get("src_mtime") and abs(float(f["src_mtime"]) - st_.st_mtime) < 0.01:
+                pass   # 未修改，沿用准备阶段摘要
+            elif sha256_file(path) != f["sha256"]:
                 return False, "源文件内容已变更，已取消发送"
         except Exception as e:
             return False, f"源文件校验失败：{e}"
@@ -2898,6 +2995,18 @@ class SenderEngine:
         try:
             conn = http.client.HTTPConnection(
                 task["target_ip"], task["target_port"], timeout=60)
+            # V4.9.4 速度：TCP_NODELAY 关 Nagle（2MiB 块本身就是大包，Nagle 只增加延迟），
+            # 发送缓冲提到 4MiB 减少阻塞等待
+            try:
+                conn.connect()
+                sock = conn.sock
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 * 1024 * 1024)
+                except OSError:
+                    pass
+            except Exception:
+                pass
             rel = f.get("rel", "")
             headers = {
                 "Content-Type": "application/octet-stream",
@@ -2922,6 +3031,7 @@ class SenderEngine:
 
             sent = 0
             t0 = time.time()
+            last_push = 0.0
             with open(path, "rb") as fp:
                 if resume_offset > 0:
                     fp.seek(resume_offset)
@@ -2949,12 +3059,17 @@ class SenderEngine:
                             speed = (b1 - b0) / dt
                     f["speed"] = speed
                     f["eta"] = (f["size"] - done) / speed if speed > 0 else None
-                    self.tasks.set_file(task_id, f["file_id"], done_bytes=done,
-                                         speed=speed, eta=f["eta"])
-                    self.ctx.event_queue.put({
-                        "type": "progress", "task_id": task_id,
-                        "file_id": f["file_id"], "done_bytes": done,
-                        "total_bytes": f["size"], "t": time.time()})
+                    # V4.9.4 速度：进度/事件节流到每 250ms 一次（原先每 2MiB 块都持久化整个
+                    # 任务 JSON + 推事件，与 UI 线程争锁；千兆下 1.2GB 要写 600 次）
+                    now_t = time.monotonic()
+                    if now_t - last_push >= 0.25 or done >= f["size"]:
+                        last_push = now_t
+                        self.tasks.set_file(task_id, f["file_id"], done_bytes=done,
+                                            speed=speed, eta=f["eta"])
+                        self.ctx.event_queue.put({
+                            "type": "progress", "task_id": task_id,
+                            "file_id": f["file_id"], "done_bytes": done,
+                            "total_bytes": f["size"], "t": time.time()})
             resp = conn.getresponse()
             raw = resp.read().decode("utf-8", "ignore")
             conn.close()
@@ -2971,23 +3086,47 @@ class SenderEngine:
                     conn.close()
             except Exception:
                 pass
-            return False, str(e)
+            # V4.9.4：对话里给用户看的是可读原因，不裸露 WinError/套接字错误码
+            return False, friendly_send_error(e)
 
-    def _record_sent(self, task: dict):
+    _FILE_STATUS_TO_RECORD = {"已完成": "已送达", STATUS_FAILED: "发送失败",
+                              STATUS_CANCELLED: "已取消", STATUS_REFUSED: "已拒绝"}
+
+    def _record_sent(self, task_id: str, only_status=None, skip: set = ()):
+        """V4.9.4：写发送台账（幂等，按 file_id 去重）。
+        - 每个文件完成即落一条（不再等整包成功），失败/取消也落一条带状态；
+        - 从 TaskManager 实时读取，不依赖 worker 持有的快照。"""
+        task = self.tasks.get(task_id)
+        if not task:
+            return
         records = load_json(SENT_RECORDS_PATH, [])
+        existing = {r.get("id") for r in records}
         now = now_str()
-        for f in task["files"]:
-            if f.get("status") != "已完成":
+        n = 0
+        for f in task.get("files", []):
+            fid = f.get("file_id")
+            if not fid or fid in existing or fid in skip:
+                continue
+            st = f.get("status")
+            rec_status = self._FILE_STATUS_TO_RECORD.get(st)
+            if rec_status is None:
+                continue
+            if only_status is not None and st != only_status:
                 continue
             records.append({
-                "id": f["file_id"], "name": f["name"],
-                "target_name": task["target_name"],
-                "target_ip": task["target_ip"],
-                "target_port": task["target_port"],
-                "time": now, "size": f["size"],
-                "status": "已送达", "sender_id": self.ctx.cfg["device_id"],
+                "id": fid, "name": f.get("name", ""),
+                "target_name": task.get("target_name", ""),
+                "target_ip": task.get("target_ip", ""),
+                "target_port": task.get("target_port", 0),
+                "time": now, "size": f.get("size", 0),
+                "status": rec_status, "sender_id": self.ctx.cfg["device_id"],
+                "task_id": task_id,
+                "fail_reason": task.get("message", "") if st == STATUS_FAILED else "",
             })
-        save_json_atomic(SENT_RECORDS_PATH, records)
+            existing.add(fid)
+            n += 1
+        if n:
+            save_json_atomic(SENT_RECORDS_PATH, records)
 
 
 def recall_file(record: dict, device_id: str, on_done):
@@ -3451,7 +3590,11 @@ class MessageManager:
                 return False, "UNTRUSTED", "回执设备与消息接收方不匹配"
             if status not in ("delivered", "read"):
                 return False, "BAD_REQUEST", "回执状态非法"
-            if "targets" in m:
+            if m.get("kind") == "file" and m.get("direction") == "out":
+                # V4.9.4：文件消息的 status 承载传输状态，已读回执单独存 receipt，互不覆盖
+                if m.get("receipt") != "read":
+                    m["receipt"] = status
+            elif "targets" in m:
                 if m["targets"][from_id] != "read":
                     m["targets"][from_id] = status
             elif m.get("status") != "read":

@@ -116,6 +116,7 @@ class MainWindow(QMainWindow):
         rl.addWidget(self.avatar_me)
         lay.addWidget(rail)
         # 页面（V4.9.2：传输首页 / 记录 / 设置；对话仅以设备双击弹窗承载）
+        self._gwtrust_ignored = set()   # V4.9.4：本次运行内忽略的网关信任请求
         self.stack = QStackedWidget()
         self.home_page = HomePage(self)
         self._chat_dlg = None
@@ -209,8 +210,20 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------
     def _on_unread_changed(self, unread: int):
-        self.nav_btns["transfer"].set_badge(unread)
+        self._refresh_badges()
         self._update_tray()
+
+    def _refresh_badges(self):
+        """V4.9.4：导航角标只挂"记录"= 未读接收记录 + 未读消息。
+        之前未读消息挂在"传输"上，但传输页（设备列表）里没有任何对应内容，用户看到红点却找不到东西。"""
+        from qt_backend import RECV_RECORDS_PATH
+        try:
+            unread_recv = sum(1 for r in core.load_json(RECV_RECORDS_PATH, {}).values() if r.get("unread"))
+        except Exception:
+            unread_recv = 0
+        n = unread_recv + int(self.be.messages.unread_total())
+        self.nav_btns["records"].set_badge(n)
+        self.nav_btns["transfer"].set_badge(0)
 
     def _on_refresh(self, keys: set):
         if "messages" in keys:
@@ -222,8 +235,10 @@ class MainWindow(QMainWindow):
                 self.transfer_page.refresh()
             self.home_page.refresh_active()
             self.home_page.refresh_requests()
-        if "records" in keys and self.stack.currentIndex() == 1:
-            self.transfer_page.refresh()
+        if "records" in keys:
+            self._refresh_badges()   # V4.9.4：记录页已读/新接收 → 角标同步
+            if self.stack.currentIndex() == 1:
+                self.transfer_page.refresh()
         if "devices" in keys:
             self.home_page.refresh_devices()
         if "gwtrust" in keys:
@@ -251,19 +266,20 @@ class MainWindow(QMainWindow):
             self._on_update_event()
 
     def _ask_gw_trust(self):
-        """V4.9：跨网关信任首次桌面一次确认，后续记忆（规范 §10.3）。"""
-        from qt_dialogs import confirm
+        """V4.9.4：跨网关信任请求——每个网关只提醒一次（可点击 Toast + 系统通知），
+        常驻确认卡片在传输首页（HomePage.refresh_requests），不再弹模态框反复打扰。"""
+        seen = getattr(self, "_gwtrust_seen", None)
+        if seen is None:
+            seen = self._gwtrust_seen = set()
         for gw_id, t in list(self.be.federation.pending_offer.items()):
-            name = t.get("name") or gw_id[:8]
-            if confirm(self, "建立网关信任",
-                       f"局域网网关「{name}」请求与本机建立信任，用于跨网关设备互传。\n"
-                       f"仅在你认识该电脑时确认；确认后记忆，不再重复询问。",
-                       ok_text="确认信任", theme=self.theme_name):
-                self.be.federation.confirm_trust(gw_id)
-                self.toast(f"已信任网关 {name}")
-            else:
-                self.be.federation.pending_offer.pop(gw_id, None)
-            break
+            if gw_id in seen or gw_id in self._gwtrust_ignored:
+                continue
+            seen.add(gw_id)
+            name = (t or {}).get("name") or gw_id[:8]
+            text = f"电脑「{name}」请求建立网关信任 · 点击确认"
+            self.toast(text, on_click=lambda: self.open_external("gwtrust:"))
+            self._notify("网关信任请求", f"「{name}」想与本机建立信任（跨网关互传）。点击查看", "gwtrust", "gwtrust:")
+        self.home_page.refresh_requests()
 
     def _on_update_event(self):
         """V4.8.3：更新链路事件 → 弹窗/进度/就绪。"""
@@ -283,8 +299,7 @@ class MainWindow(QMainWindow):
 
     def _slow_tick(self):
         self._update_tray()
-        unread = self.be.messages.unread_total()
-        self.nav_btns["transfer"].set_badge(unread)
+        self._refresh_badges()
         if self.stack.currentIndex() == 0:
             self.home_page.refresh_devices()
 
@@ -309,14 +324,17 @@ class MainWindow(QMainWindow):
             self.open_path(conv[5:])
         elif conv.startswith("dir:"):
             self.open_path(conv[4:])
+        elif conv.startswith("gwtrust:"):   # V4.9.4：网关信任请求 → 传输首页常驻卡片
+            self.switch("transfer")
+            self.home_page.refresh_requests()
         else:
             self.goto_chat(conv)
 
     def open_path(self, path):
         self.transfer_page.open_path(path)
 
-    def toast(self, text: str):
-        self.toast_lbl.show_text(text)
+    def toast(self, text: str, on_click=None):
+        self.toast_lbl.show_text(text, on_click=on_click)
 
     def open_mobile_dialog(self):
         """V4.8.3：手机互传二维码弹窗。"""

@@ -296,6 +296,7 @@ class TaskDelegate(QStyledItemDelegate):
     """行内操作按钮（打开 / 目录 / 暂停 / 取消 / 重试）由 Delegate 自绘并处理点击，
     点击通过 Signal 回传 row 与 action。"""
     ROW_H = 72
+    ROW_H_ACTIVE = 100  # V4.9.4：传输中行加高，进度条独占一行，不再压副标题
     action = Signal(object, str)
     toggle = Signal(object)  # V4.9.3 勾选切换
 
@@ -305,6 +306,9 @@ class TaskDelegate(QStyledItemDelegate):
     checkable = True  # 由页面按 tab 切换
 
     def sizeHint(self, opt, idx):
+        r = idx.data(Qt.UserRole) if idx.isValid() else None
+        if r and r.get("kind") == "active":
+            return QSize(600, self.ROW_H_ACTIVE)
         return QSize(600, self.ROW_H)
 
     def _buttons_for(self, r) -> list:
@@ -426,18 +430,33 @@ class TaskDelegate(QStyledItemDelegate):
         q.setPen(QPen(QColor(p["TEXT_3"])))
         q.drawText(QRectF(tx, rect.top() + 36, 520, 18), Qt.AlignLeft | Qt.AlignVCenter,
                    elide(r.get("subtitle", ""), 520, f_s))
-        # 进度条（active）
+        # 进度条（active）——V4.9.4：独占第三行，右侧显示百分比与速度
         if r.get("kind") == "active":
-            bar_rect = QRectF(tx, rect.bottom() - 18, 300, 4)
+            is_active_row = True
+            pct = max(0, min(100, int(r.get("progress") or 0)))
+            bar_w = min(360, max(160, int(rect.width() * 0.45)))
+            bar_rect = QRectF(tx, rect.top() + 62, bar_w, 6)
             q.setBrush(QBrush(QColor(p["HOVER"])))
             q.setPen(Qt.NoPen)
-            q.drawRoundedRect(bar_rect, 2, 2)
-            pct = max(0, min(100, int(r.get("progress") or 0)))
+            q.drawRoundedRect(bar_rect, 3, 3)
             if pct > 0:
                 q.setBrush(QBrush(QColor(p["PRIMARY"])))
-                q.drawRoundedRect(QRectF(bar_rect.x(), bar_rect.y(), bar_rect.width() * pct / 100, 4), 2, 2)
+                q.drawRoundedRect(QRectF(bar_rect.x(), bar_rect.y(), bar_rect.width() * pct / 100, 6), 3, 3)
+            f_p = QFont("Microsoft YaHei UI", 8)
+            q.setFont(f_p)
+            q.setPen(QPen(QColor(p["TEXT_2"])))
+            speed = r.get("speed")
+            eta = r.get("eta")
+            lbl = f"{pct}%"
+            if speed:
+                lbl += f" · {human_size(speed)}/s"
+            if eta and isinstance(eta, (int, float)) and eta > 0:
+                lbl += f" · 剩余 {int(eta // 60)}:{int(eta % 60):02d}"
+            q.drawText(QRectF(bar_rect.right() + 10, rect.top() + 54, 220, 22),
+                       Qt.AlignLeft | Qt.AlignVCenter, lbl)
         # 状态 pill
         st = r.get("status", "")
+        btns = self._buttons_for(r)
         if st:
             pill = qt_theme.status_pill(st, p)
             color = {"pill_ok": p["SUCCESS"], "pill_err": p["DANGER"], "pill_warn": p["WARNING"],
@@ -448,14 +467,16 @@ class TaskDelegate(QStyledItemDelegate):
             q.setFont(f_st)
             fm = QFontMetrics(f_st)
             w = fm.horizontalAdvance(st) + 14
-            px = rect.right() - 16 - w
+            # V4.9.4：有操作按钮时 pill 让到按钮左侧，不再被按钮压住
+            btns_left = rect.right() - 16 - (len(btns) * self.BTN_W + (len(btns) - 1) * self.BTN_GAP) \
+                if btns else rect.right() - 16
+            px = min(rect.right() - 16 - w, btns_left - 10 - w)
             q.setBrush(QBrush(QColor(bg)))
             q.setPen(Qt.NoPen)
             q.drawRoundedRect(QRectF(px, rect.top() + 14, w, 20), 4, 4)
             q.setPen(QPen(QColor(color)))
             q.drawText(QRectF(px, rect.top() + 14, w, 20), Qt.AlignCenter, st)
         # 操作按钮
-        btns = self._buttons_for(r)
         if btns:
             x = rect.right() - 16
             f_b = QFont("Microsoft YaHei UI", 8)
@@ -480,7 +501,7 @@ def task_view(parent=None) -> QListView:
     v = QListView(parent)
     v.setModel(TaskModel(parent))
     v.setItemDelegate(TaskDelegate(parent))
-    v.setUniformItemSizes(True)
+    v.setUniformItemSizes(False)  # V4.9.4：传输中行高于历史行
     v.setSelectionMode(QAbstractItemView.NoSelection)
     v.setMouseTracking(True)
     v.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
@@ -526,11 +547,17 @@ def build_sent_rows() -> list:
     rows = []
     for i, r in enumerate(load_json(SENT_RECORDS_PATH, [])):
         # V4.9.3：sent 记录为 list 无稳定 id，用索引定位（单次渲染内一致，删除按内容匹配）
+        st = r.get("status", "")
+        # V4.9.4：失败/取消的发送也在台账里可见（带原因），不再只有"已送达"
+        pill = {"发送失败": "失败", "已取消": "已取消"}.get(st, "")
+        reason = r.get("fail_reason", "")
+        sub = f"发给 {r.get('target_name', '')} · {r.get('time', '')} · {human_size(r.get('size', 0))}"
+        if reason and pill:
+            sub += f" · {reason}"
         rows.append({
             "kind": "sent", "rid": r.get("id") or f"idx:{i}", "ridx": i,
-            "raw": r, "title": r.get("name", ""),
-            "subtitle": f"发给 {r.get('target_name', '')} · {r.get('time', '')} · {human_size(r.get('size', 0))}",
-            "status": "", "path": "", "time": r.get("time", ""),
+            "raw": r, "title": r.get("name", ""), "subtitle": sub,
+            "status": pill, "path": "", "time": r.get("time", ""),
         })
     rows.sort(key=lambda x: x["time"], reverse=True)
     return rows[:500]

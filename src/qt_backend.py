@@ -196,6 +196,7 @@ class Backend:
 
     def build_and_start(self, files, targets, message="", conversation=None):
         prepared, dirs = [], []
+        singles = []
         for fp in files:
             p = Path(fp)
             try:
@@ -207,12 +208,25 @@ class Backend:
                         prepared.append({"file_id": str(uuid.uuid4()),
                                          "name": Path(ff["rel"]).name, "path": str(p / ff["rel"]),
                                          "rel": f"{base}/{ff['rel']}", "size": ff["size"],
-                                         "sha256": ff["sha256"], "done_bytes": 0, "status": "排队"})
+                                         "sha256": ff["sha256"], "done_bytes": 0, "status": "排队",
+                                         "src_mtime": ff.get("mtime", 0)})
                 else:
-                    size = p.stat().st_size
-                    prepared.append({"file_id": str(uuid.uuid4()), "name": p.name,
-                                     "path": str(p), "rel": p.name, "size": size,
-                                     "sha256": sha256_file(p), "done_bytes": 0, "status": "排队"})
+                    singles.append(p)
+            except Exception as e:
+                self.event_queue.put({"type": "send_prepared", "error": str(e)})
+                return
+        # V4.9.4 速度：多个散文件的摘要并行计算（4 线程），不再逐个串行等待
+        if singles:
+            from concurrent.futures import ThreadPoolExecutor
+            def _hash_one(p: Path):
+                st_ = p.stat()
+                return {"file_id": str(uuid.uuid4()), "name": p.name,
+                        "path": str(p), "rel": p.name, "size": st_.st_size,
+                        "sha256": sha256_file(p), "done_bytes": 0, "status": "排队",
+                        "src_mtime": st_.st_mtime}
+            try:
+                with ThreadPoolExecutor(max_workers=4) as ex:
+                    prepared.extend(ex.map(_hash_one, singles))
             except Exception as e:
                 self.event_queue.put({"type": "send_prepared", "error": str(e)})
                 return
@@ -283,6 +297,50 @@ class Backend:
     # ------------------------------------------------------------------
     # 会话内文件消息（本地记录，不上协议）
     # ------------------------------------------------------------------
+    _SUB_STATE_TO_MSG = {"排队": "sending", "待分发": "sending", "传输中": "sending", "完成": "done",
+                         "失败": "failed", "待领取": "pending", "已领取": "done", "取消": "cancelled",
+                         "拒绝": "rejected", "过期": "failed"}
+
+    def sync_msg_from_transfer(self, transfer_id):
+        """V4.9.4：网页/路由传输（tr）→ 对话消息状态。按各目标状态聚合取最差；原生目标深挖其任务进度。"""
+        if not transfer_id:
+            return False
+        tr = self.router.get(transfer_id)
+        if not tr:
+            return False
+        subs = list(tr.get("targets", {}).values())
+        states, done, msgs = [], 0, []
+        for s in subs:
+            st = s.get("state", "")
+            states.append(self._SUB_STATE_TO_MSG.get(st, "sending"))
+            if st == "失败":
+                msgs.append(s.get("msg", ""))
+            t = self.tasks.get(s.get("task_id", "")) if s.get("task_id") else None
+            if t:
+                done += sum(f.get("done_bytes", 0) for f in t.get("files", []))
+                if t.get("status") == "失败":
+                    msgs.append(t.get("message", ""))
+                    states.append("failed")
+            elif st == "完成":
+                done += sum(f.get("size", 0) for f in tr.get("files", []))
+        order = ["failed", "rejected", "cancelled", "sending", "pending", "done"]
+        st = next((s for s in order if s in states), "sending")
+        total = sum(f.get("size", 0) for f in tr.get("files", [])) * max(1, len(subs))
+        changed = False
+        with self.messages.lock:
+            for conv in self.messages.store["conversations"].values():
+                for m in conv.get("messages", []):
+                    if m.get("kind") == "file" and m.get("task_id") == transfer_id:
+                        m["status"] = st
+                        m["done"] = min(done, total or done)
+                        if total:
+                            m["total"] = total
+                        m["fail_reason"] = "；".join(x for x in msgs if x)[:120]
+                        changed = True
+            if changed:
+                self.messages._persist()
+        return changed
+
     def add_file_msg(self, pid, direction, files, task_id, status):
         entry = {
             "message_id": str(uuid.uuid4()), "kind": "file", "direction": direction,
@@ -300,8 +358,18 @@ class Backend:
             self.messages._persist()
         return entry
 
+    # V4.9.4：任务表中文状态 → 对话消息英文状态（此前两边各说各话，对话永远显示不出状态）
+    _TASK_STATUS_TO_MSG = {
+        "待发送": "sending", "等待同意": "sending", "等待接收": "sending", "排队": "sending",
+        "发送中": "sending", "传输中": "sending", "校验中": "sending", "已暂停": "paused",
+        "重连中": "sending", "已完成": "done", "失败": "failed", "已拒绝": "rejected",
+        "已取消": "cancelled",
+    }
+
     def update_file_msg(self, task_id, status=None, done=None, path=None, name=None):
         changed = False
+        if status is not None and task_id:
+            status = self._TASK_STATUS_TO_MSG.get(status, status)
         with self.messages.lock:
             for conv in self.messages.store["conversations"].values():
                 for m in conv.get("messages", []):
@@ -322,6 +390,38 @@ class Backend:
                         for f in m.get("files", []):
                             if not name or f.get("name") == name:
                                 f["path"] = path
+                    changed = True
+            if changed:
+                self.messages._persist()
+        return changed
+
+    def sync_msg_from_task(self, task_id):
+        """V4.9.4：任务终态/进度 → 对话消息（状态、进度、失败原因），单一入口。
+        同时匹配 task_id 与所属 transfer_id（路由传输的原生子任务按 transfer 挂在对话里）。"""
+        task = self.tasks.get(task_id)
+        if not task or task.get("direction") != "send":
+            return False
+        done = sum(f.get("done_bytes", 0) for f in task.get("files", []))
+        total = sum(f.get("size", 0) for f in task.get("files", []))
+        st = self._TASK_STATUS_TO_MSG.get(task.get("status", ""), task.get("status", ""))
+        keys = {task_id}
+        for tid, tr in getattr(self.router, "transfers", {}).items():
+            if any(s.get("task_id") == task_id for s in tr.get("targets", {}).values()):
+                keys.add(tid)
+                return self.sync_msg_from_transfer(tid)
+        changed = False
+        with self.messages.lock:
+            for conv in self.messages.store["conversations"].values():
+                for m in conv.get("messages", []):
+                    if m.get("kind") != "file" or m.get("task_id") not in keys:
+                        continue
+                    m["status"] = st
+                    m["done"] = done
+                    m["total"] = total
+                    failed = [f.get("name", "") for f in task.get("files", []) if f.get("status") == "失败"]
+                    m["fail_reason"] = task.get("message", "") or (f"{len(failed)} 个文件发送失败" if failed else "")
+                    m["file_states"] = {f.get("name", ""): self._TASK_STATUS_TO_MSG.get(
+                        f.get("status", ""), f.get("status", "")) for f in task.get("files", [])}
                     changed = True
             if changed:
                 self.messages._persist()
@@ -404,10 +504,11 @@ class Backend:
             elif t == "mobile_inbox":
                 refresh.update(("messages", "webdevices"))
             elif t == "transfer_update":
+                if self.sync_msg_from_transfer(ev.get("transfer_id", "")):
+                    refresh.add("messages")
                 refresh.update(("transfer", "records", "devices"))
             elif t == "gw_trust_request":
-                refresh.add("gwtrust")
-                statuses.append(f"网关 {ev.get('name', '')} 请求建立信任，请在设置中确认")
+                refresh.add("gwtrust")   # V4.9.4：提示由主窗口负责（可点击 Toast 一次 + 首页常驻卡片），不再逐次刷状态
             elif t == "message_in":
                 if not self.cfg.get("message_mute", False):
                     if self.cfg.get("message_sound", True):
@@ -418,12 +519,18 @@ class Backend:
                 refresh.add("messages")
             elif t in ("message_status", "message_recalled"):
                 refresh.add("messages")
-            elif t in ("progress", "task_update"):
-                task = self.tasks.get(ev.get("task_id", ""))
-                if task and task.get("direction") == "send":
-                    done = sum(f.get("done_bytes", 0) for f in task.get("files", []))
-                    self.update_file_msg(task["task_id"], status=task.get("status"), done=done)
+            elif t in ("progress", "task_update", "task_terminal"):
+                # V4.9.4：发送任务 → 对话消息单一同步入口（状态/进度/失败原因）
+                if t != "progress" and self.sync_msg_from_task(ev.get("task_id", "")):
                     refresh.add("messages")
+                elif t == "progress":
+                    task = self.tasks.get(ev.get("task_id", ""))
+                    if task and task.get("direction") == "send":
+                        done = sum(f.get("done_bytes", 0) for f in task.get("files", []))
+                        self.update_file_msg(task["task_id"], done=done)
+                        refresh.add("messages")
+                if t == "task_terminal":
+                    refresh.update(("transfer", "records"))
                 refresh.add("transfer")
             elif t == "send_prepared":
                 msg = self.submit_prepared(ev)

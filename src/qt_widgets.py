@@ -396,6 +396,7 @@ class Toast(QLabel):
         super().__init__(parent)
         self.setObjectName("toast")
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._on_click = None
         self.hide()
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -406,7 +407,17 @@ class Toast(QLabel):
         self._anim.setDuration(160)
         self._anim.finished.connect(self._after_fade)
 
-    def show_text(self, text: str, ms: int = 2400):
+    def show_text(self, text: str, ms: int = 2400, on_click=None):
+        """V4.9.4：on_click 不为空时 Toast 可点击（手型光标、常驻直到点击或超时），
+        用于"网关请求信任"这类需要用户进一步操作的提示。"""
+        self._on_click = on_click
+        if on_click:
+            self.setAttribute(Qt.WA_TransparentForMouseEvents, False)
+            self.setCursor(Qt.PointingHandCursor)
+            ms = max(ms, 10000)
+        else:
+            self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            self.unsetCursor()
         self.setText(text)
         self.adjustSize()
         host = self.parentWidget()
@@ -433,6 +444,16 @@ class Toast(QLabel):
         self._timer.stop()
         self._anim.stop()
         self.hide()
+
+    def mousePressEvent(self, ev):
+        cb = getattr(self, "_on_click", None)
+        if cb and ev.button() == Qt.LeftButton:
+            self._on_click = None
+            self.dismiss()
+            cb()
+            ev.accept()
+            return
+        super().mousePressEvent(ev)
 
 
 # ---------------------------------------------------------------------------

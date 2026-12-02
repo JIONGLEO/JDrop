@@ -333,6 +333,8 @@ def status_pill(status: str, p: dict) -> str:
         return "pill_err"
     if s in ("已暂停", "等待重连", "等待同意", "等待确认", "paused", "pending"):
         return "pill_warn"
+    if s in ("已取消", "cancelled", "取消"):
+        return "pill_muted"
     if s in ("传输中", "发送中", "校验中", "排队", "待发送", "receiving", "sending"):
         return "pill_info"
     return "pill_muted"

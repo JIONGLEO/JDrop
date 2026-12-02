@@ -528,7 +528,6 @@ class HomePage(QWidget):
             if w:
                 w.deleteLater()
         reqs = [r for r in load_requests() if r.get("state") == "等待确认"]
-        self.req_host.setVisible(bool(reqs))
         p = palette(self._theme)
         for req in reqs[:3]:
             card = QFrame()
@@ -550,6 +549,44 @@ class HomePage(QWidget):
             nob.clicked.connect(lambda _, r=req: self._deny(r))
             rl.addWidget(nob)
             self.req_lay.addWidget(card)
+        # V4.9.4：跨网关信任请求常驻卡片（之前只有一闪而过的 Toast/模态框，用户"找不到"）
+        gw_items = []
+        try:
+            gw_items = list(getattr(self.be.federation, "pending_offer", {}).items())
+        except Exception:
+            gw_items = []
+        ignored = getattr(self.win, "_gwtrust_ignored", set())
+        for gw_id, t in gw_items[:2]:
+            if gw_id in ignored:
+                continue
+            name = (t or {}).get("name") or gw_id[:8]
+            card = QFrame()
+            card.setObjectName("reqcard")
+            card.setStyleSheet(f"QFrame#reqcard {{ background: {p['CARD']}; "
+                               f"border: 1px solid {p['WARNING']}; border-radius: 10px; }}")
+            rl = QHBoxLayout(card)
+            rl.setContentsMargins(12, 8, 12, 8)
+            lb = QLabel(f"信任请求：电脑「{name}」想与本机建立网关信任（用于跨网关设备互传）")
+            lb.setWordWrap(True)
+            rl.addWidget(lb, 1)
+            okb = button("信任", "primary", fixed_width=64)
+            okb.clicked.connect(lambda _, g=gw_id, n=name: self._gw_trust(g, n))
+            rl.addWidget(okb)
+            nob = button("忽略", "ghost", fixed_width=64)
+            nob.clicked.connect(lambda _, g=gw_id: self._gw_ignore(g))
+            rl.addWidget(nob)
+            self.req_lay.addWidget(card)
+        self.req_host.setVisible(self.req_lay.count() > 0)
+
+    def _gw_trust(self, gw_id: str, name: str):
+        if self.be.federation.confirm_trust(gw_id):
+            self.win.toast(f"已信任网关 {name}")
+        self.win._gwtrust_ignored.discard(gw_id)
+        self.refresh_requests()
+
+    def _gw_ignore(self, gw_id: str):
+        self.win._gwtrust_ignored.add(gw_id)
+        self.refresh_requests()
 
     def _allow(self, req: dict):
         grant = create_grant(req["task_id"], req["from_id"], self.be.cfg["device_id"],

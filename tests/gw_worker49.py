@@ -79,6 +79,34 @@ class Ctl(http.server.BaseHTTPRequestHandler):
                 out["data"] = tr
             elif cmd == "all_transfers":
                 out["data"] = be.router.transfers
+            elif cmd == "tasks":   # V4.9.4
+                out["data"] = {k: {"status": v.get("status"), "message": v.get("message", ""),
+                                   "files": [{kk: f.get(kk) for kk in ("name", "status", "size", "done_bytes")}
+                                             for f in v.get("files", [])]}
+                               for k, v in be.tasks.tasks.items()}
+            elif cmd == "sent_records":   # V4.9.4
+                import lan_core as _c
+                out["data"] = _c.load_json(_c.SENT_RECORDS_PATH, [])
+            elif cmd == "recv_records":   # V4.9.4
+                import lan_core as _c
+                out["data"] = _c.load_json(_c.RECV_RECORDS_PATH, {})
+            elif cmd == "messages":   # V4.9.4：仅文件消息关键字段
+                out["data"] = {k: [{kk: m.get(kk) for kk in ("message_id", "kind", "direction", "status",
+                                                            "receipt", "done", "total", "task_id",
+                                                            "fail_reason", "files")}
+                                   for m in v.get("messages", []) if m.get("kind") == "file"]
+                               for k, v in be.messages.store.get("conversations", {}).items()}
+            elif cmd == "receipt":   # V4.9.4：模拟对端已读回执（与 /api/message/receipt 同一入口）
+                ok, code, msg = be.messages.apply_receipt(req["mid"], req["from_id"], req.get("status", "read"))
+                out["data"] = {"ok": ok, "code": code, "msg": msg}
+            elif cmd == "drain_events":   # V4.9.4：走与 UI 完全相同的后端事件泵
+                n = 0
+                for _ in range(50):
+                    refresh, notes, statuses = be.process_events()
+                    if not refresh and not notes and not statuses:
+                        break
+                    n += 1
+                out["data"] = {"n": n}
             elif cmd == "sign":
                 body = req.get("body", "").encode()
                 out["data"] = {"headers": be.federation._signed_headers(
