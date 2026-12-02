@@ -41,7 +41,7 @@ u._download()
 check("下载+SHA256 校验通过 ready", u.state == "ready", f"{u.state} {u.error}")
 if u.downloaded_path:
     got = hashlib.sha256(Path(u.downloaded_path).read_bytes()).hexdigest()
-    want = hashlib.sha256(Path(r"E:\JDrop\V4.9\dist\JDrop.exe").read_bytes()).hexdigest()
+    want = hashlib.sha256((Path(__file__).resolve().parents[1] / "dist" / "JDrop.exe").read_bytes()).hexdigest()
     check("下载包与本地构建 SHA 一致", got == want, got[:16])
 print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
 sys.exit(1 if FAIL else 0)
