@@ -70,7 +70,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.9.2"
+APP_VERSION = "V4.9.3"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
@@ -202,8 +202,14 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.9.3", "2026-12-02", [
+        "对话中文件气泡点击逻辑重做：单个文件左击直接打开文件，右击弹出 删除记录 / 打开文件夹 / 打开文件；多个文件左击直接打开所在文件夹，右击弹出 打开文件夹 / 删除记录。删除记录仅从对话移除该条消息，不删文件、不影响对方。",
+        "修复记录页「删除记录」无响应：原因为任务存储缺少删除接口且已发送记录无行标识；现已真实删除（已接收/已发送/失败任务三类），删除前二次确认，不删文件。",
+        "记录页新增批量操作：行前勾选框、全选/取消全选、删除所选、一键清空传输记录；进行中的任务自动跳过不受影响。",
+        "头像库重设计：仅保留 猫、狗、猪、牛、羊、熊猫、狮子、蜜蜂、青蛙、老鹰、兔子、鲨鱼 12 个形象，每个支持 自然本色/樱花粉/薄荷蓝 3 种换肤；旧版头像/配色 ID 自动映射到新形象，无需重新设置。",
+        "仅发布 Windows x64 包；macOS 停留 V4.8.4。",
+    ]),
     ("V4.9.2", "2026-12-02", [
-        "消息页移除：对话仅保留在传输页设备处，双击设备弹出简要对话框；导航保持 传输/记录/设置。",
         "设备右键菜单：查看消息、查看往来传输文件（记录页按设备过滤）、备注、从首页删除（仅隐藏，设置→局域网设备仍检测并可恢复显示）。",
         "记录页操作重做：移除复制路径/标为已读，改为 打开文件/打开文件夹/删除记录 三选项（行内按钮+右键菜单+双击打开）；删除记录仅删历史不删文件；打开即自动已读。",
         "修复设置页按钮白底白字显示不清：根因为滚动区视口/内容 widget 的 widget 级样式与 autoFill/palette 缓存问题，已统一修复，浅色/深色全控件清晰。",
@@ -514,10 +520,9 @@ def load_config() -> dict:
     avatar_id = _str(raw.get("avatar_id"), "")
     eye_color_id = _str(raw.get("eye_color_id"), "")
     if avatar_library is not None:
-        if not avatar_library.is_valid_avatar(avatar_id):
-            avatar_id = avatar_library.DEFAULT_AVATAR_ID
-        if not avatar_library.is_valid_eye_color(eye_color_id):
-            eye_color_id = avatar_library.DEFAULT_EYE_COLOR_ID
+        # V4.9.3：旧版（V4.7.x 15 形象/6 配色）ID 映射到保留形象；未知值回退默认（规范 11.4）
+        avatar_id = avatar_library.normalize_avatar(avatar_id)
+        eye_color_id = avatar_library.normalize_eye_color(eye_color_id)
     else:
         avatar_id = avatar_id or "cat"
         eye_color_id = eye_color_id or "blue"
@@ -1585,6 +1590,8 @@ def revoke_web_share():
 STATUS_CHAIN = ["待发送", "等待接收", "排队", "传输中", "校验中", "已完成"]
 STATUS_PAUSED = "已暂停"
 STATUS_RECONNECT = "等待重连"
+ACTIVE_STATES = ("待发送", "等待同意", "等待接收", "排队", "发送中", "传输中",
+                 "校验中", STATUS_PAUSED, STATUS_RECONNECT)
 STATUS_CANCELLED = "已取消"
 STATUS_REFUSED = "已拒绝"
 STATUS_FAILED = "失败"
@@ -1631,6 +1638,41 @@ class TaskManager:
     def all_tasks(self) -> list:
         with self.lock:
             return list(self.tasks.values())
+
+    def remove_task(self, task_id: str) -> bool:
+        """V4.9.3：删除单条任务记录（仅终态；进行中不允许）。"""
+        with self.lock:
+            t = self.tasks.get(task_id)
+            if not t or t.get("status") in ACTIVE_STATES:
+                return False
+            del self.tasks[task_id]
+            self._persist()
+            return True
+
+    def remove_tasks(self, ids) -> int:
+        """V4.9.3：批量删除终态任务，返回删除条数。"""
+        ids = set(ids)
+        n = 0
+        with self.lock:
+            for tid in list(self.tasks):
+                if tid in ids and self.tasks[tid].get("status") not in ACTIVE_STATES:
+                    del self.tasks[tid]
+                    n += 1
+            if n:
+                self._persist()
+        return n
+
+    def clear_terminal(self) -> int:
+        """V4.9.3：清空全部终态任务（进行中保留）。"""
+        n = 0
+        with self.lock:
+            for tid in list(self.tasks):
+                if self.tasks[tid].get("status") not in ACTIVE_STATES:
+                    del self.tasks[tid]
+                    n += 1
+            if n:
+                self._persist()
+        return n
 
     def create_task(self, direction: str, target_id: str, target_name: str,
                      target_ip: str, target_port: int, files: list,
@@ -3462,6 +3504,31 @@ class MessageManager:
             return True, "OK_PARTIAL", f"已撤回（{delivered}/{len(targets)} 位已同步）"
         return True, "OK", "已撤回"
 
+    def delete_message(self, message_id: str, from_id: str = "") -> bool:
+        """V4.9.3 本地删除一条消息记录（仅本机，不同步对端，不删文件）。"""
+        with self.lock:
+            for c in self.store.get("conversations", {}).values():
+                msgs = c.get("messages", [])
+                for i, m in enumerate(msgs):
+                    if m.get("message_id") == message_id:
+                        msgs.pop(i)
+                        self._persist()
+                        return True
+        return False
+
+    def delete_messages(self, ids) -> int:
+        ids = set(ids)
+        with self.lock:
+            n = 0
+            for c in self.store.get("conversations", {}).values():
+                msgs = c.get("messages", [])
+                keep = [m for m in msgs if m.get("message_id") not in ids]
+                n += len(msgs) - len(keep)
+                c["messages"] = keep
+            if n:
+                self._persist()
+        return n
+
     def _send_recall(self, peer_id: str, message_id: str, from_id: str) -> bool:
         """向对端推送消息撤回；对端不在线返回 False（不阻塞、不重试）。"""
         peer = self.app.discovery.get_peer(peer_id) if self.app.discovery else None
@@ -3487,8 +3554,9 @@ class MessageManager:
             # 向对方回送已读回执（逐条）
             for m in conv.get("messages", []):
                 if m.get("direction") == "in" and m.get("status") != "read":
-                    self._send_receipt(m["from_id"], m["message_id"], "read")
                     m["status"] = "read"
+                    if m.get("from_id"):   # V4.9.3 自查：缺 from_id 的旧/损坏消息不再让打开会话崩溃
+                        self._send_receipt(m["from_id"], m["message_id"], "read")
             self._persist()
 
     def clear_conversation(self, peer_id: str):

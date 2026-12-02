@@ -297,9 +297,12 @@ class TaskDelegate(QStyledItemDelegate):
     点击通过 Signal 回传 row 与 action。"""
     ROW_H = 72
     action = Signal(object, str)
+    toggle = Signal(object)  # V4.9.3 勾选切换
 
-    # 按钮区域定义：每个按钮宽 56，高 28，右侧内边距 16，间距 6
+    # 按钮区域定义：每个按钮宽 76，高 28，右侧内边距 16，间距 6
     BTN_W, BTN_H, BTN_GAP = 76, 28, 6
+    CHECK_X = 14  # 勾选框圆心 x（相对行左）
+    checkable = True  # 由页面按 tab 切换
 
     def sizeHint(self, opt, idx):
         return QSize(600, self.ROW_H)
@@ -337,11 +340,19 @@ class TaskDelegate(QStyledItemDelegate):
             x -= self.BTN_GAP
         return None
 
+    def _hit_check(self, r, pos, rect):
+        if not (self.checkable and r.get("kind") in ("received", "sent", "failed")):
+            return False
+        return QRectF(rect.left() + 2, rect.center().y() - 11, 24, 22).contains(pos)
+
     def editorEvent(self, event, model, opt, idx):
         r = idx.data(Qt.UserRole)
         if not r:
             return False
         if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            if self._hit_check(r, event.position(), opt.rect):
+                self.toggle.emit(r)
+                return True
             key = self._hit_button(r, event.position(), opt.rect)
             if key:
                 self.action.emit(r, key)
@@ -373,6 +384,22 @@ class TaskDelegate(QStyledItemDelegate):
         q.setBrush(QBrush(QColor(p["CARD"])))
         q.setPen(QPen(QColor(p["BORDER"]), 1))
         q.drawRoundedRect(QRectF(rect), 10, 10)
+        # V4.9.3 勾选框（仅历史类：received/sent/failed）
+        sel_on = bool(r.get("_sel"))
+        if self.checkable and r.get("kind") in ("received", "sent", "failed"):
+            cx, cy = rect.left() + 14, rect.center().y()
+            if sel_on:
+                q.setBrush(QBrush(QColor(p["PRIMARY"])))
+                q.setPen(Qt.NoPen)
+                q.drawEllipse(QPointF(cx, cy), 7, 7)
+                q.setPen(QPen(QColor(p["TEXT_ON_PRIMARY"]), 2))
+                q.drawLine(QPointF(cx - 3.5, cy), QPointF(cx - 1, cy + 2.5))
+                q.drawLine(QPointF(cx - 1, cy + 2.5), QPointF(cx + 3.5, cy - 2.5))
+            else:
+                q.setBrush(Qt.NoBrush)
+                q.setPen(QPen(QColor(p["BORDER_STRONG"]), 1.5))
+                q.drawEllipse(QPointF(cx, cy), 7, 7)
+            rect = rect.adjusted(22, 0, 0, 0)  # 内容右移让出勾选框
         # 图标
         ic_name = qt_icons.file_icon_name(r.get("title", "")) if r.get("kind") != "active" else (
             "upload" if r.get("direction") == "send" else "download")
@@ -497,9 +524,11 @@ def build_received_rows() -> list:
 
 def build_sent_rows() -> list:
     rows = []
-    for r in load_json(SENT_RECORDS_PATH, []):
+    for i, r in enumerate(load_json(SENT_RECORDS_PATH, [])):
+        # V4.9.3：sent 记录为 list 无稳定 id，用索引定位（单次渲染内一致，删除按内容匹配）
         rows.append({
-            "kind": "sent", "title": r.get("name", ""),
+            "kind": "sent", "rid": r.get("id") or f"idx:{i}", "ridx": i,
+            "raw": r, "title": r.get("name", ""),
             "subtitle": f"发给 {r.get('target_name', '')} · {r.get('time', '')} · {human_size(r.get('size', 0))}",
             "status": "", "path": "", "time": r.get("time", ""),
         })

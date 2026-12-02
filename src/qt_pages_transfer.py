@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+import json
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, QPoint
@@ -69,11 +70,33 @@ class TransferPage(QWidget):
         self.view = task_view(self)
         self.delegate = self.view.itemDelegate()
         self.delegate.action.connect(self._on_action)
+        self.delegate.toggle.connect(self._toggle_sel)
         self.view.setContextMenuPolicy(Qt.CustomContextMenu)
         self.view.customContextMenuRequested.connect(self._menu_at)
         self.stack.addWidget(self.empty)
         self.stack.addWidget(self.view)
         lay.addWidget(self.stack, 1)
+        # V4.9.3 批量操作条（历史类 tab 显示）
+        self._sel: set = set()
+        self.sel_bar = QFrame()
+        sl = QHBoxLayout(self.sel_bar)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(8)
+        self.sel_count = QLabel("已选 0 项")
+        self.sel_count.setObjectName("muted")
+        sl.addWidget(self.sel_count)
+        sl.addStretch(1)
+        self.select_all_btn = button("全选", "ghost", fixed_width=64)
+        self.select_all_btn.clicked.connect(self.select_all)
+        sl.addWidget(self.select_all_btn)
+        self.batch_del_btn = button("删除所选", "danger_soft", fixed_width=96)
+        self.batch_del_btn.clicked.connect(self.batch_delete)
+        sl.addWidget(self.batch_del_btn)
+        self.clear_all_btn = button("清空全部记录", "ghost", fixed_width=120)
+        self.clear_all_btn.clicked.connect(self.clear_all)
+        sl.addWidget(self.clear_all_btn)
+        self.sel_bar.hide()
+        lay.addWidget(self.sel_bar)
         self.set_theme(self._theme)
 
     # ------------------------------------------------------------------
@@ -92,6 +115,110 @@ class TransferPage(QWidget):
         self.refresh()
 
     def switch(self, key: str):
+        self._sel.clear()
+        self.refresh()
+
+    # ------------------------------------------------------------------
+    # V4.9.3 批量选择 / 删除
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _row_key(r) -> str:
+        if r.get("kind") == "received":
+            return "r:" + str(r.get("rid"))
+        if r.get("kind") == "sent":
+            return "s:" + str(r.get("rid"))
+        return "t:" + str(r.get("task_id"))
+
+    def _update_sel_count(self):
+        self.sel_count.setText(f"已选 {len(self._sel)} 项")
+        self.batch_del_btn.setEnabled(bool(self._sel))
+
+    def _toggle_sel(self, r):
+        k = self._row_key(r)
+        if k in self._sel:
+            self._sel.discard(k)
+        else:
+            self._sel.add(k)
+        self._apply_sel_flags()
+
+    def _apply_sel_flags(self):
+        """把 _sel 写回模型行并重绘（勾选状态由行内 _sel 标志驱动）。"""
+        model: TaskModel = self.view.model()
+        for r in model._rows:
+            r["_sel"] = self._row_key(r) in self._sel
+        self._update_sel_count()
+        self.view.viewport().update()
+
+    def _current_rows(self):
+        return list(self.view.model()._rows)
+
+    def select_all(self):
+        if self._sel == {self._row_key(r) for r in self._current_rows()}:
+            self._sel.clear()
+        else:
+            self._sel = {self._row_key(r) for r in self._current_rows()}
+        self._apply_sel_flags()
+
+    def _delete_rows(self, rows) -> int:
+        """按行类型分派真实删除，返回条数。"""
+        n = 0
+        recv_ids = {r["rid"] for r in rows if r.get("kind") == "received" and r.get("rid")}
+        sent_rows = [r for r in rows if r.get("kind") == "sent"]
+        task_ids = [r["task_id"] for r in rows if r.get("kind") in ("failed", "active") and r.get("task_id")]
+        if recv_ids:
+            recs = load_json(RECV_RECORDS_PATH, {})
+            for rid in recv_ids:
+                if recs.pop(rid, None) is not None:
+                    n += 1
+            save_json_atomic(RECV_RECORDS_PATH, recs)
+        if sent_rows:
+            lst = load_json(SENT_RECORDS_PATH, [])
+            want_ids = {r["rid"] for r in sent_rows if r.get("rid") and not str(r["rid"]).startswith("idx:")}
+            want_raw = {json.dumps(r.get("raw"), sort_keys=True, ensure_ascii=False) for r in sent_rows if r.get("raw")}
+            keep = []
+            for item in lst:
+                if item.get("id") in want_ids or json.dumps(item, sort_keys=True, ensure_ascii=False) in want_raw:
+                    n += 1
+                    continue
+                keep.append(item)
+            save_json_atomic(SENT_RECORDS_PATH, keep)
+        if task_ids:
+            n += self.be.tasks.remove_tasks(task_ids)
+        return n
+
+    def _delete_record(self, r):
+        from qt_dialogs import confirm
+        if not confirm(self, "删除记录", "仅删除这条传输记录，不会删除已接收/已发送的文件本身。确定删除？",
+                       ok_text="删除", danger=True, theme=self._theme):
+            return
+        n = self._delete_rows([r])
+        self._sel.discard(self._row_key(r))
+        self.win.toast(f"已删除 {n} 条记录（文件保留）" if n else "删除失败：该记录可能正在进行中")
+
+    def batch_delete(self):
+        from qt_dialogs import confirm
+        rows = [r for r in self._current_rows() if self._row_key(r) in self._sel]
+        if not rows:
+            return
+        if not confirm(self, "删除所选", f"删除所选 {len(rows)} 条记录？不会删除文件本身。进行中的任务会被跳过。",
+                       ok_text="删除", danger=True, theme=self._theme):
+            return
+        n = self._delete_rows(rows)
+        self._sel.clear()
+        self.win.toast(f"已删除 {n} 条记录（文件保留）")
+        self.refresh()
+
+    def clear_all(self):
+        from qt_dialogs import confirm
+        if not confirm(self, "清空全部记录",
+                       "清空已接收、已发送、失败任务的全部记录？不会删除任何文件；进行中的任务保留。此操作不可撤销。",
+                       ok_text="全部清空", danger=True, theme=self._theme):
+            return
+        save_json_atomic(RECV_RECORDS_PATH, {})
+        save_json_atomic(SENT_RECORDS_PATH, [])
+        n = self.be.tasks.clear_terminal()
+        self._sel.clear()
+        self.win.toast(f"已清空全部记录（进行中 {n} 条任务保留）" if n else "已清空全部记录")
         self.refresh()
 
     def set_peer_filter(self, name):
@@ -158,6 +285,12 @@ class TransferPage(QWidget):
         if self._peer_name:
             pn = self._peer_name.lower()
             rows = [r for r in rows if pn in str(r.get("subtitle", "")).lower()]
+        hist = key in ("received", "sent", "failed")
+        self.delegate.checkable = hist
+        for r in rows:
+            r["_sel"] = self._row_key(r) in self._sel
+        self.sel_bar.setVisible(hist and bool(rows))
+        self._update_sel_count()
         model: TaskModel = self.view.model()
         model.set_rows(rows)
         self.stack.setCurrentIndex(1 if rows else 0)
@@ -197,41 +330,46 @@ class TransferPage(QWidget):
             pass
         self.refresh()
 
-    def _delete_record(self, r):
-        from qt_dialogs import confirm
-        if not confirm(self, "删除记录", "仅删除这条传输记录，不会删除已接收/已发送的文件本身。确定删除？",
-                       ok_text="删除", danger=True, theme=self._theme):
-            return
-        path = RECV_RECORDS_PATH if r.get("kind") == "received" else SENT_RECORDS_PATH
-        recs = load_json(path, {})
-        rid = r.get("rid")
-        if rid and rid in recs:
-            del recs[rid]
-            save_json_atomic(path, recs)
-        self.win.toast("记录已删除（文件保留）")
-
     def _menu_at(self, pos: QPoint):
         idx = self.view.indexAt(pos)
+        mm = QMenu(self)
         if not idx.isValid():
+            # 空白处右键：批量操作
+            if self.seg.current() in ("received", "sent", "failed") and self._current_rows():
+                mm.addAction("全选 / 取消全选", self.select_all)
+                if self._sel:
+                    mm.addAction(f"删除所选（{len(self._sel)}）", self.batch_delete)
+                mm.addAction("清空全部记录", self.clear_all)
+                mm.exec(self.view.viewport().mapToGlobal(pos))
             return
         r = idx.data(Qt.UserRole)
-        mm = QMenu(self)
+        if r.get("kind") in ("received", "sent", "failed"):
+            if self._row_key(r) in self._sel:
+                mm.addAction("取消选择此条", lambda: self._toggle_sel(r))
+            else:
+                mm.addAction("选择此条", lambda: self._toggle_sel(r))
+            mm.addSeparator()
         if r.get("kind") in ("received", "sent"):
             if r.get("path") and not r.get("missing"):
                 mm.addAction("打开文件", lambda: self._on_action(r, "open"))
+            if r.get("path"):
                 mm.addAction("打开文件夹", lambda: self._on_action(r, "dir"))
             mm.addAction("删除记录", lambda: self._on_action(r, "delrec"))
         elif r.get("kind") == "failed":
             if r.get("direction") == "send":
                 mm.addAction("重试", lambda: (self.be.tasks.retry_task(r.get("task_id", "")), self.refresh()))
-            mm.addAction("删除记录", lambda: (self.be.tasks.remove_task(r.get("task_id", "")), self.refresh()))
+            mm.addAction("删除记录", lambda: self._on_action(r, "delrec"))
         elif r.get("kind") == "active":
             if r.get("direction") == "send":
                 paused = r.get("status") == "已暂停"
                 mm.addAction("继续" if paused else "暂停", lambda: self._on_action(r, "pause"))
                 mm.addAction("取消", lambda: self._on_action(r, "cancel"))
-        if mm.actions():
-            mm.exec(self.view.viewport().mapToGlobal(pos))
+        mm.addSeparator()
+        mm.addAction("全选 / 取消全选", self.select_all)
+        if self._sel:
+            mm.addAction(f"删除所选（{len(self._sel)}）", self.batch_delete)
+        mm.addAction("清空全部记录", self.clear_all)
+        mm.exec(self.view.viewport().mapToGlobal(pos))
 
     def open_path(self, path):
         try:

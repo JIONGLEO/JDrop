@@ -576,9 +576,14 @@ class MessagePage(QWidget):
     def _bubble_menu(self, m, global_pos):
         mm = QMenu(self)
         if m.get("kind") == "file":
-            mm.addAction("打开文件 / 目录", lambda: self.open_file_msg(m))
-            mm.addAction("复制文件名", lambda: (QGuiApplication.clipboard().setText(
-                "、".join(f["name"] for f in m.get("files", []))), self.win.toast("已复制")))
+            single = len(m.get("files", [])) <= 1
+            if single:
+                mm.addAction("删除记录", lambda: self.delete_file_msg(m))
+                mm.addAction("打开文件夹", lambda: self.open_file_dir(m))
+                mm.addAction("打开文件", lambda: self.open_file_msg(m))
+            else:
+                mm.addAction("打开文件夹", lambda: self.open_file_dir(m))
+                mm.addAction("删除记录", lambda: self.delete_file_msg(m))
         else:
             mm.addAction("复制", lambda: (QGuiApplication.clipboard().setText(m.get("text", "")),
                                          self.win.toast("已复制")))
@@ -589,12 +594,35 @@ class MessagePage(QWidget):
                 mm.addAction("重试", lambda: self.retry_batch(m["batch_id"]))
         mm.exec(global_pos)
 
+    def delete_file_msg(self, m):
+        from qt_dialogs import confirm
+        if not confirm(self, "删除记录", "仅从对话中删除这条文件消息，不会删除文件本身，也不会影响对方。确定删除？",
+                       ok_text="删除", danger=True, theme=self._theme):
+            return
+        if self.be.messages.delete_message(m.get("message_id", "")):
+            self.win.toast("记录已删除（文件保留）")
+        else:
+            self.win.toast("删除失败：消息不存在")
+        self.refresh_chat(force=True)
+
+    def open_file_dir(self, m):
+        for f in m.get("files", []):
+            path = f.get("path", "")
+            if path:
+                self.win.open_path(str(Path(path).parent))
+                return
+        self.win.open_path(self.be.cfg["share_dir"])
+
     def open_file_msg(self, m):
+        """V4.9.3 左击：单文件打开文件，多文件打开文件夹。"""
+        if len(m.get("files", [])) > 1:
+            return self.open_file_dir(m)
         for f in m.get("files", []):
             path = f.get("path", "")
             if path and Path(path).exists():
                 self.win.open_path(path)
                 return
+        self.win.toast("文件已不存在")
         self.win.open_path(self.be.cfg["share_dir"])
 
     def retry_batch(self, batch_id):

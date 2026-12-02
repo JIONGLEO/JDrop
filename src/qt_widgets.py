@@ -42,18 +42,14 @@ def _pil_to_pixmap(img) -> QPixmap:
 
 def avatar_pixmap(peer: dict, size: int, theme: str, dpr: float = 1.0) -> QPixmap:
     """按 (avatar_id, palette, size, theme, dpr) 缓存。圆形裁切。"""
-    aid = peer.get("avatar_id") or avatar_library.DEFAULT_AVATAR_ID
-    if not avatar_library.is_valid_avatar(aid):
-        aid = avatar_library.DEFAULT_AVATAR_ID
-    pal = peer.get("eye_color_id") or avatar_library.DEFAULT_EYE_COLOR_ID
-    if not avatar_library.is_valid_eye_color(pal):
-        pal = avatar_library.DEFAULT_EYE_COLOR_ID
+    aid = avatar_library.normalize_avatar(peer.get("avatar_id"))
+    pal = avatar_library.normalize_eye_color(peer.get("eye_color_id"))
     key = (aid, pal, int(size), theme, round(dpr, 2))
     pm = _AVATAR_CACHE.get(key)
     if pm is not None:
         return pm
     px = int(size * dpr)
-    img = avatar_library.render(aid, px, pal)
+    img = avatar_library.render(aid, px, pal, theme)
     pm = _pil_to_pixmap(img)
     # 圆形遮罩
     mask = QPixmap(pm.size())

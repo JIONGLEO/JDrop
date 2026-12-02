@@ -158,12 +158,8 @@ class SettingsPage(QWidget):
         r.add(self.nick)
         cl.addWidget(r)
         cfg = self.be.cfg
-        self._pick_aid = cfg.get("avatar_id") or avatar_library.DEFAULT_AVATAR_ID
-        if not avatar_library.is_valid_avatar(self._pick_aid):
-            self._pick_aid = avatar_library.DEFAULT_AVATAR_ID
-        self._pick_pal = cfg.get("eye_color_id") or avatar_library.DEFAULT_EYE_COLOR_ID
-        if not avatar_library.is_valid_eye_color(self._pick_pal):
-            self._pick_pal = avatar_library.DEFAULT_EYE_COLOR_ID
+        self._pick_aid = avatar_library.normalize_avatar(cfg.get("avatar_id"))
+        self._pick_pal = avatar_library.normalize_eye_color(cfg.get("eye_color_id"))
         r = SettingRow("头像", "")
         self.avatar_preview = Avatar(56)
         r.add(self.avatar_preview)
@@ -180,8 +176,11 @@ class SettingsPage(QWidget):
             b.setCursor(Qt.PointingHandCursor)
             b.setToolTip(avatar_library.AVATAR_NAMES.get(aid, aid))
             b.clicked.connect(lambda _, a=aid: self._pick_avatar(a))
-            grid.addWidget(b, i // 8, i % 8)
+            grid.addWidget(b, i // 6, i % 6)
             self.avatar_btns[aid] = b
+        for c in range(6):   # V4.9.3：列按按钮尺寸紧凑排布，右侧留白而非均分整行
+            grid.setColumnMinimumWidth(c, 62)
+        grid.setColumnStretch(6, 1)
         cl.addLayout(grid)
         # 配色
         r = SettingRow("配色", avatar_library.PALETTE_NAMES.get(self._pick_pal, ""))
