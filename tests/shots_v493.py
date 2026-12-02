@@ -184,9 +184,8 @@ def s2b():
     grab(cd, "v493_14_chat_dialog_dark.png")
     cd.hide()
     win.close()
-    be.shutdown()
-    bridge.stop()
-    app.quit()
+    print("ALL_SHOTS_DONE", flush=True)
+    os._exit(0)   # be.shutdown() 会挂起；进程残留会占用 UDP 39876（V4.9.4 教训），截图完直接强退
 
 
 QTimer.singleShot(2500, s1)

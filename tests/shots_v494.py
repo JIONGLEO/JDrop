@@ -200,10 +200,15 @@ def s2(cd):
     grab(cd2, "v494_06b_chat_sending_failed_dark.png")
     cd2.hide()
     win.close()
-    be.shutdown()
-    bridge.stop()
-    app.quit()
+    # V4.9.4 教训：be.shutdown() 会 join 不结束后台线程而永久挂起，进程残留占住 UDP 39876，
+    # 导致正式版绑不上发现端口、看不到局域网设备。截图脚本一律直接强退，不走 shutdown。
+    print("ALL_SHOTS_DONE", flush=True)
+    os._exit(0)
 
 
 QTimer.singleShot(100, s1)
-app.exec()
+try:
+    app.exec()
+finally:
+    sys.stdout.flush()
+    os._exit(0)
