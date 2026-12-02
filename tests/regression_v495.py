@@ -19,7 +19,7 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parents[1]
 TMP = BASE / "tests" / "tmp_reg495"
 shutil.rmtree(TMP, ignore_errors=True)
-TMP.mkdir(parents=True)
+TMP.mkdir(parents=True, exist_ok=True)
 os.environ["LOCALAPPDATA"] = str(TMP / "unit")
 os.environ["JDROP_NO_MSG"] = "1"
 sys.path.insert(0, str(BASE / "src"))
@@ -252,6 +252,18 @@ def unit_launcher():
           target.with_suffix(".exe.old").read_bytes() == b"OLD-VERSION")
     check("U13 版本归一化 v4.9.5.0 == V4.9.5",
           launcher._ver_tuple("v4.9.5.0") == launcher._ver_tuple("V4.9.5"))
+    # 降级防护：用真实构建产物验证（无构建产物时跳过）
+    built = BASE / "dist" / "JDrop.exe"
+    if built.is_file():
+        v = launcher._exe_version(built)
+        check("U13 PE 版本资源可读", v == (4, 9, 5, 0), str(v))
+        staged2 = TMP / "staged_real.exe"
+        target2 = TMP / "target_real.exe"
+        shutil.copyfile(built, staged2)
+        shutil.copyfile(built, target2)
+        ok = launcher.apply_update(staged2, target2,
+                                   expect_sha=sha(staged2.read_bytes()), restart=False)
+        check("U13 同版/旧版更新包拒绝应用（遗留 pending 不降级）", not ok)
 
 
 def unit_gateway_auth():

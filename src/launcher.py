@@ -71,6 +71,53 @@ def _launch(target: Path):
                      | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
 
 
+def _exe_version(path: Path) -> tuple:
+    """V4.9.5：读取 PE 固定版本资源（4 元组）；失败返回 ()。"""
+    if os.name != "nt" or not path.is_file():
+        return ()
+    try:
+        ver = ctypes.windll.version
+        size = ver.GetFileVersionInfoSizeW(str(path), None)
+        if not size:
+            return ()
+        buf = ctypes.create_string_buffer(size)
+        if not ver.GetFileVersionInfoW(str(path), 0, size, buf):
+            return ()
+        ptr = ctypes.c_void_p()
+        length = ctypes.c_uint()
+        if not ver.VerQueryValueW(buf, "\\", ctypes.byref(ptr), ctypes.byref(length)):
+            return ()
+
+        class VS_FIXEDFILEINFO(ctypes.Structure):
+            _fields_ = [("dwSignature", ctypes.c_uint32),
+                        ("dwStrucVersion", ctypes.c_uint32),
+                        ("dwFileVersionMS", ctypes.c_uint32),
+                        ("dwFileVersionLS", ctypes.c_uint32),
+                        ("dwProductVersionMS", ctypes.c_uint32),
+                        ("dwProductVersionLS", ctypes.c_uint32),
+                        ("dwFileFlagsMask", ctypes.c_uint32),
+                        ("dwFileFlags", ctypes.c_uint32),
+                        ("dwFileOS", ctypes.c_uint32),
+                        ("dwFileType", ctypes.c_uint32),
+                        ("dwFileSubtype", ctypes.c_uint32),
+                        ("dwFileDateMS", ctypes.c_uint32),
+                        ("dwFileDateLS", ctypes.c_uint32)]
+        ffi = ctypes.cast(ptr, ctypes.POINTER(VS_FIXEDFILEINFO)).contents
+        ms, ls = ffi.dwFileVersionMS, ffi.dwFileVersionLS
+        return (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)
+    except Exception:
+        return ()
+
+
+def _stale_update(staged: Path, target: Path) -> bool:
+    """V4.9.5：更新包版本不高于当前目标 → 遗留清单，禁止应用。
+
+    场景：旧版应用内更新失败留下 pending.json（指向旧版包），
+    用户随后手动安装了更新版；快捷方式补完时若盲目应用会把新版降级回旧版。"""
+    sv, tv = _exe_version(staged), _exe_version(target)
+    return bool(sv) and bool(tv) and sv <= tv
+
+
 IPC_PORT = 39877          # 与 lan_core._IPC_PORT 一致（启动器不 import lan_core）
 HEALTH_MAX = 45.0         # V4.9.5：PyInstaller 冷启动 + 杀毒扫描可能超 25s
 
@@ -176,6 +223,10 @@ def apply_update(staged: Path, target: Path, expect_sha: str = "",
     if actual.lower() != expect_sha.lower():
         _msg("更新包 SHA256 校验不符，已拒绝应用。", error=True)
         return False
+    # V4.9.5：降级防护——更新包不高于当前版本时拒绝应用
+    if _stale_update(staged, target):
+        _msg("更新包版本不高于当前已安装版本，已跳过（遗留更新清单）。", error=False)
+        return False
     # 等待主程序退出（V4.9.5：先经 IPC 请求旧实例退出，不再干等 90 秒）
     if not _writable(target):
         _ipc_quit()
@@ -273,8 +324,11 @@ def main() -> int:
         try:
             pmeta = json.loads(pending.read_text("utf-8"))
             staged, target = Path(pmeta["src"]), Path(pmeta["dst"])
-            if apply_update(staged, target, str(pmeta.get("sha256", "")), restart=False,
-                            expect_version=str(pmeta.get("version", ""))):
+            # V4.9.5：遗留清单指向旧版包（用户已手动装新版）→ 静默清除，绝不降级
+            if _stale_update(staged, target):
+                pending.unlink()
+            elif apply_update(staged, target, str(pmeta.get("sha256", "")), restart=False,
+                              expect_version=str(pmeta.get("version", ""))):
                 pending.unlink()
         except Exception:
             # V4.9.5：损坏 pending 不再静默永久跳过——告知用户并隔离坏文件

@@ -121,6 +121,9 @@ begin
   begin
     Manifest := '{"installer":"JDrop_V4.9.5_Setup","version":"4.9.5"}';
     SaveStringToFile(ExpandConstant('{app}\install.json'), Manifest, False);
+    // V4.9.5：清除旧版遗留的待应用更新清单——否则启动器补完时会把
+    // 刚装好的新版覆盖回旧版更新包（降级）
+    DeleteFile(ExpandConstant('{app}\pending.json'));
   end;
 end;
 
