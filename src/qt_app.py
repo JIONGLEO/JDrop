@@ -17,7 +17,8 @@ from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QSize, QRectF, QTranslato
 from PySide6.QtGui import (QIcon, QFont, QGuiApplication, QCursor, QAction,
                            QPixmap, QColor, QPainter, QBrush, QPen, QPalette)
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-                               QLabel, QStackedWidget, QFrame, QMenu, QSystemTrayIcon)
+                               QLabel, QStackedWidget, QFrame, QMenu, QSystemTrayIcon,
+                               QScrollArea)
 
 import qt_theme
 from qt_theme import palette, build_qss, theme_palette
@@ -114,16 +115,16 @@ class MainWindow(QMainWindow):
             if e.button() == Qt.LeftButton else None
         rl.addWidget(self.avatar_me)
         lay.addWidget(rail)
-        # 页面（V4.9：传输首页 / 记录 / 设置；通信页保留为深链与发文字次级入口）
+        # 页面（V4.9.2：传输首页 / 记录 / 设置；对话仅以设备双击弹窗承载）
         self.stack = QStackedWidget()
         self.home_page = HomePage(self)
-        self.msg_page = MessagePage(self)
+        self._chat_dlg = None
+        self.msg_page = MessagePage(self, compact=True)
         self.transfer_page = TransferPage(self)
         self.settings_page = SettingsPage(self)
         self.stack.addWidget(self.home_page)
         self.stack.addWidget(self.transfer_page)
         self.stack.addWidget(self.settings_page)
-        self.stack.addWidget(self.msg_page)
         lay.addWidget(self.stack, 1)
         self.setCentralWidget(root)
         self.toast_lbl = Toast(root)
@@ -131,7 +132,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------
     def switch(self, key: str):
-        idx = {"transfer": 0, "records": 1, "settings": 2, "message": 3}[key]
+        idx = {"transfer": 0, "records": 1, "settings": 2}[key]
         self.stack.setCurrentIndex(idx)
         for k, b in self.nav_btns.items():
             b.setChecked(k == key)
@@ -143,8 +144,21 @@ class MainWindow(QMainWindow):
             self.settings_page.switch(self.settings_page.stack.currentIndex())
 
     def goto_chat(self, pid: str):
-        self.switch("message")
+        # V4.9.2：简要对话弹窗（消息页不再作为导航页面）
+        if self._chat_dlg is None:
+            from PySide6.QtWidgets import QDialog
+            d = QDialog(self)
+            d.setObjectName("chatDlg")
+            d.resize(780, 620)
+            vl = QVBoxLayout(d)
+            vl.setContentsMargins(0, 0, 0, 0)
+            vl.addWidget(self.msg_page)
+            self._chat_dlg = d
         self.msg_page.select(pid)
+        self._chat_dlg.setWindowTitle(f"对话 · {self.msg_page.title_name.text()}")
+        self._chat_dlg.show()
+        self._chat_dlg.raise_()
+        self._chat_dlg.activateWindow()
 
     def apply_theme(self, mode: str, save: bool = False):
         self.theme_mode = mode
@@ -152,6 +166,21 @@ class MainWindow(QMainWindow):
         self.p = palette(self.theme_name)
         QApplication.instance().setStyleSheet(build_qss(self.p))
         QApplication.instance().setPalette(theme_palette(self.p))  # V4.9.1 深色防白块
+        # V4.9.2：滚动区视口palette缓存不随应用palette刷新，强制重polish+同步，
+        # 且不得给viewport设widget级stylesheet（会级联覆盖子孙按钮背景并冻结palette）
+        for w in QApplication.instance().allWidgets():
+            if isinstance(w, QScrollArea):
+                vp = w.viewport()
+                vp.setAutoFillBackground(False)
+                vp.style().unpolish(vp)
+                vp.style().polish(vp)
+                vp.setPalette(QApplication.instance().palette())
+                vp.update()
+                cw = w.widget()  # setWidget 会置 autoFill=True 且 palette 不随主题刷新
+                if cw is not None:
+                    cw.setAutoFillBackground(False)
+                    cw.setPalette(QApplication.instance().palette())
+                    cw.update()
         qt_icons.clear_cache()
         p = self.p
         for k, b in self.nav_btns.items():

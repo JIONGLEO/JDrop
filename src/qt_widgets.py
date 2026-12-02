@@ -523,12 +523,12 @@ class SettingRow(QWidget):
 def scroll_area(widget: QWidget) -> QScrollArea:
     sa = QScrollArea()
     sa.viewport().setAutoFillBackground(False)  # V4.9.1 深色防白块
-    sa.viewport().setStyleSheet("background: transparent;")  # 覆盖主题切换缓存底色
     sa.setWidgetResizable(True)
     sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
     sa.setFrameShape(QFrame.NoFrame)
     widget.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
     sa.setWidget(widget)
+    widget.setAutoFillBackground(False)  # V4.9.2 setWidget 默认置True会按旧palette填色
     return sa
 
 

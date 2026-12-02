@@ -50,10 +50,21 @@ def main():
         home._clear_pending()
         win.switch("records")
         check("记录页标题与搜索", win.transfer_page.search.isVisible())
+        from qt_models import TaskDelegate
+        _d = TaskDelegate()
+        _keys = [k for k, _ in _d._buttons_for({"kind": "received", "path": "x", "rid": "r"})]
+        check("记录三选项取代旧两按钮", _keys == ["open", "dir", "delrec"], str(_keys))
+        win.be.cfg.setdefault("hidden_devices", []).append("smoke-hide")
+        home._dev_sig = ""
+        home.refresh_devices()
+        check("首页删除=隐藏生效", "smoke-hide" not in home._rows)
+        win.settings_page._unhide_all()
+        check("设置可恢复首页显示", not win.be.cfg.get("hidden_devices"))
         win.switch("settings")
-        win.switch("message")
-        check("通信深链仍可达", win.stack.currentIndex() == 3)
         win.goto_chat("web:nonexist")
+        check("对话以弹窗承载且不再占导航页", win._chat_dlg is not None
+              and win.stack.currentIndex() == 2)
+        win._chat_dlg.hide()
         win.switch("transfer")
         home.refresh()
         win.grab().save(str(Path(__file__).parent / "v49c_home_light.png"))

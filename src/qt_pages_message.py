@@ -262,10 +262,11 @@ class EmojiPopup(QMenu):
 class MessagePage(QWidget):
     unread_changed = Signal(int)  # 未读总数变化（已读标记后立即通知主窗口刷新导航徽标）
 
-    def __init__(self, win):
+    def __init__(self, win, compact: bool = False):
         super().__init__()
         self.win = win
         self.be = win.be
+        self._compact = compact
         self.selected: str | None = None
         self.multi_mode = False
         self.checked: set = set()
@@ -308,6 +309,8 @@ class MessagePage(QWidget):
         self.conv_view.customContextMenuRequested.connect(self._conv_menu)
         ll.addWidget(self.conv_view, 1)
         lay.addWidget(left)
+        if compact:  # V4.9.2：会话列表移除，对话仅由设备双击弹窗承载
+            left.hide()
         # ---------------- 右：聊天区 ----------------
         right = QFrame()
         right.setObjectName("chatbg")
@@ -512,6 +515,8 @@ class MessagePage(QWidget):
                              if s["id"] == self.selected[4:]), None)
                 if sess:
                     sub = f"网页设备 · {'在线' if sess['online'] else '离线'} · {sess['ip']}"
+                    if name == self.selected:
+                        name = sess["name"]  # V4.9.2 新会话无历史时显示设备名而非内部key
                 else:
                     sub = "网页设备 · 已断开"
             else:

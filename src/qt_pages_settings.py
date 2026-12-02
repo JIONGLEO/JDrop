@@ -341,6 +341,12 @@ class SettingsPage(QWidget):
                                     QTimer.singleShot(1500, self.refresh_devices)))
         row.addWidget(rb)
         cl.addLayout(row)
+        # V4.9.2：首页右键删除=隐藏，检测不受影响，可在此恢复
+        r = SettingRow("首页隐藏的设备", "首页右键删除的设备仍在这里检测；恢复后重新出现在首页")
+        self.unhide_btn = button("恢复显示", "default", fixed_width=110)
+        self.unhide_btn.clicked.connect(self._unhide_all)
+        r.add(self.unhide_btn)
+        cl.addWidget(r)
         c2, cl2 = card("手动连接", "对方未出现在列表时，按 IP 直接连接")
         l.addWidget(c2)
         r = SettingRow("地址", "")
@@ -408,6 +414,16 @@ class SettingsPage(QWidget):
         rows = [dict(peer_id=p["id"], name=self.be.peer_display(p), peer=p, ip=p["ip"], port=p["port"],
                      manual=p["id"].startswith("manual:")) for p in peers]
         self.member_view.model().set_rows(rows)
+        n = len(self.be.cfg.get("hidden_devices", []))
+        self.unhide_btn.setText(f"恢复显示（{n}）" if n else "恢复显示")
+
+    def _unhide_all(self):
+        self.be.cfg["hidden_devices"] = []
+        save_config(self.be.cfg)
+        self.win.home_page._dev_sig = ""
+        self.win.home_page.refresh_devices()
+        self.refresh_devices()
+        self.win.toast("已恢复首页显示")
 
     def manual_connect(self):
         ip = self.manual_ip.text().strip()

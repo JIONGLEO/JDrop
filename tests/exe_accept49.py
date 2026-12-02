@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
-SETUP = DIST / "JDrop_V4.9.1_Setup.exe"
+SETUP = DIST / "JDrop_V4.9.2_Setup.exe"
 INSTALL = Path(r"E:\JDropanzhuang")
 SHOTS = ROOT / "tests"
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -114,7 +114,7 @@ def main():
         if ver:
             break
         time.sleep(0.5)
-    check("IPC 版本=V4.9.1", ver == "V4.9.1", ver)
+    check("IPC 版本=V4.9.2", ver == "V4.9.2", ver)
     if hwnd:
         size = shot(hwnd, "v49f_01_exe_home.png")
         check("首页真屏截图>=900x600", size[0] >= 900 and size[1] >= 600, size)

@@ -17,7 +17,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
                                QScrollArea, QStackedWidget, QProgressBar, QComboBox,
-                               QFileDialog, QInputDialog, QSizePolicy)
+                               QFileDialog, QInputDialog, QSizePolicy, QMenu)
 
 import lan_core as core
 import network_tools
@@ -40,6 +40,7 @@ class _DeviceRow(QFrame):
         self.dev = dev
         self.setObjectName("devrow")
         self.setCursor(Qt.PointingHandCursor)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)  # V4.9.2 右键菜单
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 8, 12, 8)
         lay.setSpacing(10)
@@ -183,7 +184,6 @@ class HomePage(QWidget):
         lay.addWidget(h)
         self.dev_area = QScrollArea()
         self.dev_area.viewport().setAutoFillBackground(False)  # V4.9.1 深色防白块
-        self.dev_area.viewport().setStyleSheet("background: transparent;")
         self.dev_area.setWidgetResizable(True)
         self.dev_area.setFrameShape(QFrame.NoFrame)
         self.dev_area.setMinimumHeight(120)
@@ -193,6 +193,7 @@ class HomePage(QWidget):
         self.dev_lay.setSpacing(6)
         self.dev_lay.addStretch(1)
         self.dev_area.setWidget(self.dev_host)
+        self.dev_host.setAutoFillBackground(False)  # V4.9.2 深色防白块
         lay.addWidget(self.dev_area, 1)
 
         act = QHBoxLayout()
@@ -407,6 +408,12 @@ class HomePage(QWidget):
     # ------------------------------------------------------------------
     def refresh_devices(self):
         dirs = self.be.device_directory()
+        # V4.9.2：首页删除=本地隐藏，不影响设置页检测；备注优先显示
+        hidden = set(self.be.cfg.get("hidden_devices", []))
+        dirs = [d for d in dirs if d["id"] not in hidden]
+        notes = self.be.cfg.get("notes", {})
+        for d in dirs:
+            d["name"] = notes.get(d.get("ip")) or notes.get(d["id"]) or d["name"]
         dirs.sort(key=lambda d: (not d["online"], d["name"]))
         sig = "|".join(f"{d['id']}:{int(d['online'])}:{d['name']}" for d in dirs)
         self.me_name.setText(self.be.host_name)
@@ -429,6 +436,8 @@ class HomePage(QWidget):
                 row = _DeviceRow(d, self._theme)
                 row.clicked.connect(self._toggle_dev)
                 row.double.connect(self._open_chat)
+                row.customContextMenuRequested.connect(
+                    lambda pos, r=row: self._dev_menu(r, pos))
                 self.dev_lay.addWidget(row)
                 self._rows[d["id"]] = row
             self.dev_lay.addStretch(1)
@@ -461,6 +470,46 @@ class HomePage(QWidget):
             row._apply_style(self._theme, did in self.selected)
         self.sel_lbl.setText(f"已选 {len(self.selected)} 台")
         self.send_btn.setEnabled(bool(self._online_selected()))
+
+    def _dev_menu(self, row, pos):
+        dev = row.dev
+        mm = QMenu(self)
+        mm.addAction("查看消息", lambda: self._open_chat(dev["id"]))
+        mm.addAction("查看往来传输文件", lambda: self._peer_records(dev))
+        mm.addAction("备注", lambda: self._edit_note(dev))
+        mm.addAction("从首页删除", lambda: self._hide_dev(dev))
+        mm.exec(row.mapToGlobal(pos))
+
+    def _peer_records(self, dev):
+        self.win.switch("records")
+        self.win.transfer_page.set_peer_filter(dev["name"])
+
+    def _edit_note(self, dev):
+        notes = self.be.cfg.setdefault("notes", {})
+        old = notes.get(dev.get("ip")) or notes.get(dev["id"]) or ""
+        text, ok = QInputDialog.getText(self, "编辑设备备注",
+                                        f"为 {dev['name']} 设置备注（留空清除）：", text=old)
+        if not ok:
+            return
+        val = text.strip()
+        notes[dev["id"]] = val
+        if dev.get("ip"):
+            notes[dev["ip"]] = val
+        save_config(self.be.cfg)
+        self._dev_sig = ""
+        self.refresh_devices()
+        self.win.msg_page.refresh_list()
+        self.win.toast("备注已保存" if val else "备注已清除")
+
+    def _hide_dev(self, dev):
+        lst = self.be.cfg.setdefault("hidden_devices", [])
+        if dev["id"] not in lst:
+            lst.append(dev["id"])
+        save_config(self.be.cfg)
+        self.selected.discard(dev["id"])
+        self._dev_sig = ""
+        self.refresh_devices()
+        self.win.toast("已从首页删除；设置 → 局域网设备中仍可检测并恢复显示")
 
     def _open_chat(self, did: str):
         dev = next((d for d in self.be.device_directory() if d["id"] == did), None)

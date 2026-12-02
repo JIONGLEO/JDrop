@@ -299,7 +299,7 @@ class TaskDelegate(QStyledItemDelegate):
     action = Signal(object, str)
 
     # 按钮区域定义：每个按钮宽 56，高 28，右侧内边距 16，间距 6
-    BTN_W, BTN_H, BTN_GAP = 58, 28, 6
+    BTN_W, BTN_H, BTN_GAP = 76, 28, 6
 
     def sizeHint(self, opt, idx):
         return QSize(600, self.ROW_H)
@@ -314,14 +314,12 @@ class TaskDelegate(QStyledItemDelegate):
                 btns.append(("cancel", "取消"))
             return btns
         if kind in ("received", "sent"):
+            # V4.9.2：三选项——打开文件 / 打开文件夹 / 删除记录（移除复制路径/标为已读）
             btns = []
             if r.get("path") and not r.get("missing"):
-                btns.append(("open", "打开"))
-                btns.append(("dir", "目录"))
-            if r.get("path"):
-                btns.append(("copy", "复制路径"))
-            if r.get("unread") and r.get("rid"):
-                btns.append(("read", "标为已读"))
+                btns.append(("open", "打开文件"))
+                btns.append(("dir", "打开文件夹"))
+            btns.append(("delrec", "删除记录"))
             return btns
         if kind == "failed":
             return [("retry", "重试")] if r.get("direction") == "send" and r.get("status") == "失败" else []
@@ -349,6 +347,10 @@ class TaskDelegate(QStyledItemDelegate):
                 self.action.emit(r, key)
                 return True
             # 整行左键：打开（仅历史类）
+            if r.get("kind") in ("received", "sent") and r.get("path") and not r.get("missing"):
+                self.action.emit(r, "open")
+                return True
+        elif event.type() == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton:
             if r.get("kind") in ("received", "sent") and r.get("path") and not r.get("missing"):
                 self.action.emit(r, "open")
                 return True

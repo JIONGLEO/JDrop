@@ -48,6 +48,12 @@ class TransferPage(QWidget):
         self.search.textChanged.connect(lambda _: self.refresh())
         self.search.setFixedWidth(220)
         head.addWidget(self.search)
+        # V4.9.2：设备右键"查看往来传输文件"进入的过滤芯片
+        self._peer_name = None
+        self.peer_chip = button("", "ghost", fixed_width=200)
+        self.peer_chip.hide()
+        self.peer_chip.clicked.connect(lambda: self.set_peer_filter(None))
+        head.addWidget(self.peer_chip)
         self.open_dir_btn = button("打开接收目录", "soft", icon="folder-open", fixed_width=134)
         self.open_dir_btn.clicked.connect(lambda: self.open_path(self.be.cfg["share_dir"]))
         head.addWidget(self.open_dir_btn)
@@ -86,6 +92,15 @@ class TransferPage(QWidget):
         self.refresh()
 
     def switch(self, key: str):
+        self.refresh()
+
+    def set_peer_filter(self, name):
+        self._peer_name = name or None
+        if name:
+            self.peer_chip.setText(f"仅看与 {name} 的往来 ✕")
+            self.peer_chip.show()
+        else:
+            self.peer_chip.hide()
         self.refresh()
 
     def _tab_label(self, key: str, n: int) -> str:
@@ -140,6 +155,9 @@ class TransferPage(QWidget):
             rows = [r for r in rows
                     if kw in str(r.get("title", "")).lower()
                     or kw in str(r.get("subtitle", "")).lower()]
+        if self._peer_name:
+            pn = self._peer_name.lower()
+            rows = [r for r in rows if pn in str(r.get("subtitle", "")).lower()]
         model: TaskModel = self.view.model()
         model.set_rows(rows)
         self.stack.setCurrentIndex(1 if rows else 0)
@@ -165,21 +183,32 @@ class TransferPage(QWidget):
         elif action == "open":
             if r.get("path"):
                 self.open_path(r["path"])
+            if r.get("unread") and r.get("rid"):  # V4.9.2 打开即已读，取代标为已读按钮
+                recs = load_json(RECV_RECORDS_PATH, {})
+                if r["rid"] in recs:
+                    recs[r["rid"]]["unread"] = False
+                    save_json_atomic(RECV_RECORDS_PATH, recs)
         elif action == "dir":
             if r.get("path"):
                 self.open_path(str(Path(r["path"]).parent))
-        elif action == "copy":
-            QGuiApplication.clipboard().setText(r.get("path", ""))
-            self.win.toast("路径已复制")
-        elif action == "read":
-            recs = load_json(RECV_RECORDS_PATH, {})
-            if r.get("rid") in recs:
-                recs[r["rid"]]["unread"] = False
-                save_json_atomic(RECV_RECORDS_PATH, recs)
-            self.refresh()
+        elif action == "delrec":
+            self._delete_record(r)
         elif action == "menu":
             pass
         self.refresh()
+
+    def _delete_record(self, r):
+        from qt_dialogs import confirm
+        if not confirm(self, "删除记录", "仅删除这条传输记录，不会删除已接收/已发送的文件本身。确定删除？",
+                       ok_text="删除", danger=True, theme=self._theme):
+            return
+        path = RECV_RECORDS_PATH if r.get("kind") == "received" else SENT_RECORDS_PATH
+        recs = load_json(path, {})
+        rid = r.get("rid")
+        if rid and rid in recs:
+            del recs[rid]
+            save_json_atomic(path, recs)
+        self.win.toast("记录已删除（文件保留）")
 
     def _menu_at(self, pos: QPoint):
         idx = self.view.indexAt(pos)
@@ -189,14 +218,18 @@ class TransferPage(QWidget):
         mm = QMenu(self)
         if r.get("kind") in ("received", "sent"):
             if r.get("path") and not r.get("missing"):
-                mm.addAction("打开", lambda: self.open_path(r["path"]))
-                mm.addAction("打开所在目录", lambda: self.open_path(str(Path(r["path"]).parent)))
-            if r.get("path"):
-                mm.addAction("复制路径", lambda: (QGuiApplication.clipboard().setText(r["path"]),
-                                             self.win.toast("路径已复制")))
-        elif r.get("kind") == "failed" and r.get("direction") == "send":
-            mm.addAction("重试", lambda: (self.be.tasks.retry_task(r.get("task_id", "")), self.refresh()))
-            mm.addAction("移除记录", lambda: (self.be.tasks.remove_task(r.get("task_id", "")), self.refresh()))
+                mm.addAction("打开文件", lambda: self._on_action(r, "open"))
+                mm.addAction("打开文件夹", lambda: self._on_action(r, "dir"))
+            mm.addAction("删除记录", lambda: self._on_action(r, "delrec"))
+        elif r.get("kind") == "failed":
+            if r.get("direction") == "send":
+                mm.addAction("重试", lambda: (self.be.tasks.retry_task(r.get("task_id", "")), self.refresh()))
+            mm.addAction("删除记录", lambda: (self.be.tasks.remove_task(r.get("task_id", "")), self.refresh()))
+        elif r.get("kind") == "active":
+            if r.get("direction") == "send":
+                paused = r.get("status") == "已暂停"
+                mm.addAction("继续" if paused else "暂停", lambda: self._on_action(r, "pause"))
+                mm.addAction("取消", lambda: self._on_action(r, "cancel"))
         if mm.actions():
             mm.exec(self.view.viewport().mapToGlobal(pos))
 

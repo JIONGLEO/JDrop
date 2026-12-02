@@ -105,7 +105,6 @@ class MobileDialog(QDialog):
         lay.addWidget(h)
         self.sess_area = QScrollArea()
         self.sess_area.viewport().setAutoFillBackground(False)  # V4.9.1 深色防白块
-        self.sess_area.viewport().setStyleSheet("background: transparent;")
         self.sess_area.setWidgetResizable(True)
         self.sess_area.setFrameShape(QFrame.NoFrame)
         self.sess_host = QWidget()
@@ -114,6 +113,7 @@ class MobileDialog(QDialog):
         self.sess_lay.setSpacing(6)
         self.sess_lay.addStretch(1)
         self.sess_area.setWidget(self.sess_host)
+        self.sess_host.setAutoFillBackground(False)  # V4.9.2 深色防白块
         lay.addWidget(self.sess_area, 1)
 
         self._timer = QTimer(self)

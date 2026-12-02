@@ -70,7 +70,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.9.1"
+APP_VERSION = "V4.9.2"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
@@ -202,6 +202,14 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.9.2", "2026-12-02", [
+        "消息页移除：对话仅保留在传输页设备处，双击设备弹出简要对话框；导航保持 传输/记录/设置。",
+        "设备右键菜单：查看消息、查看往来传输文件（记录页按设备过滤）、备注、从首页删除（仅隐藏，设置→局域网设备仍检测并可恢复显示）。",
+        "记录页操作重做：移除复制路径/标为已读，改为 打开文件/打开文件夹/删除记录 三选项（行内按钮+右键菜单+双击打开）；删除记录仅删历史不删文件；打开即自动已读。",
+        "修复设置页按钮白底白字显示不清：根因为滚动区视口/内容 widget 的 widget 级样式与 autoFill/palette 缓存问题，已统一修复，浅色/深色全控件清晰。",
+        "自查冗余：会话列表/多选/通信栏次级入口随消息页移除；复制路径/标为已读死逻辑清除。传输协议与安全校验不变。",
+        "仅发布 Windows x64 包；macOS 停留 V4.8.4。",
+    ]),
     ("V4.9.1", "2026-12-01", [
         "修复深色主题下滚动区视口残留白色底块（设备列表/设置/会话管理等所有 QScrollArea），深色全界面统一暗色层级；二维码白底为扫码必需予以保留。",
         "提示 toast 改为顶部居中，不再遮挡底部正在传输进度条与取消按钮。",

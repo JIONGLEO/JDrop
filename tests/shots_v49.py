@@ -41,11 +41,14 @@ gw = GW(TMP, "shotpeer")
 
 def grab(name):
     from PySide6.QtCore import QEvent
-    for _ in range(3):
+    for _ in range(6):
         app.processEvents()
         app.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.sendPostedEvents(None, QEvent.PolishRequest)
+        app.sendPostedEvents(None, QEvent.LayoutRequest)
     win.layout().activate()
     win.home_page.layout().activate()
+    win.settings_page.layout().activate()
     app.processEvents()
     win.grab().save(str(OUT / name))
     print("SHOT", name, flush=True)
@@ -120,15 +123,47 @@ def step2b():
 
 
 def step3():
+    # V4.9.2：设备双击简要对话弹窗
+    snaps = be.mobile.snapshot()
+    if snaps:
+        win.goto_chat("web:" + snaps[0]["id"])
+        cd = win._chat_dlg
+        cd.setAttribute(Qt.WA_DontShowOnScreen, True)
+        cd.show()
+        for _ in range(4):
+            app.processEvents()
+        cd.grab().save(str(OUT / "v49f_02b_chat_dialog.png"))
+        print("SHOT v49f_02b_chat_dialog.png", flush=True)
+        cd.hide()
     win.apply_theme("dark", save=False)
     win.home_page.refresh()
     grab("v49f_04_home_dark.png")
     win.apply_theme("light", save=False)
     win.switch("records")
     grab("v49f_05_records.png")
+    # V4.9.2：已接收页三选项按钮目视
+    from qt_backend import RECV_RECORDS_PATH, save_json_atomic
+    demo = TMP / "demo_received.txt"
+    demo.write_text("demo", encoding="utf-8")
+    save_json_atomic(RECV_RECORDS_PATH, {"demo1": {
+        "name": "demo_received.txt", "path": str(demo), "from": "iPhone 15（验收）",
+        "time": "2026-12-02 10:00", "size": 4, "unread": True}})
+    win.transfer_page.seg._btns["received"].click()
+    grab("v49f_05b_records_received.png")
+    win.transfer_page.seg._btns["active"].click()
     win.switch("settings")
     win.settings_page.switch(7)
     grab("v49f_06_settings_about.png")
+    # V4.9.2：外观页+组合框弹窗（浅色按钮/弹窗底色目视）
+    win.settings_page.switch(6)
+    app.processEvents()
+    cb = win.settings_page.theme_combo
+    cb.showPopup()
+    for _ in range(4):
+        app.processEvents()
+    grab("v49f_06e_appearance_popup.png")
+    cb.hidePopup()
+    win.settings_page.switch(7)
     # V4.9.1：深色逐页目视验收（记录/设置）
     win.apply_theme("dark", save=False)
     win.switch("records")
