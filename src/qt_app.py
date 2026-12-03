@@ -13,7 +13,7 @@ import socket
 import sys
 import threading
 
-from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QSize, QRectF, QTranslator
+from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QSize, QRectF, QTranslator, QAbstractNativeEventFilter
 from PySide6.QtGui import (QIcon, QFont, QGuiApplication, QCursor, QAction,
                            QPixmap, QColor, QPainter, QBrush, QPen, QPalette)
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -26,9 +26,8 @@ import qt_icons
 from qt_widgets import (NavButton, Toast, button, set_tool_icon, app_logo_pixmap, avatar_pixmap)
 from qt_backend import (Backend, EventBridge, system_notify, single_instance, load_requests,
                         user_data, network_tools, RECV_RECORDS_PATH, load_json)
-from qt_pages_message import MessagePage
-from qt_pages_transfer import TransferPage
 from qt_pages_home import HomePage
+from qt_pages_transfer import TransferPage
 from qt_pages_settings import SettingsPage
 from qt_dialogs import ChangelogDialog
 import lan_core as core
@@ -61,7 +60,6 @@ class MainWindow(QMainWindow):
         self.apply_theme(self.theme_mode, save=False)
         # 事件桥接
         self.bridge.refresh.connect(self._on_refresh)
-        self.msg_page.unread_changed.connect(self._on_unread_changed)
         self.bridge.notify.connect(self._notify)
         self.bridge.status.connect(self.toast)
         self.bridge.start()
@@ -70,7 +68,6 @@ class MainWindow(QMainWindow):
         self._slow.setInterval(1500)
         self._slow.timeout.connect(self._slow_tick)
         self._slow.start()
-        self.msg_page.refresh_list()
         self.transfer_page.refresh()
 
     # ------------------------------------------------------------------
@@ -115,12 +112,10 @@ class MainWindow(QMainWindow):
             if e.button() == Qt.LeftButton else None
         rl.addWidget(self.avatar_me)
         lay.addWidget(rail)
-        # 页面（V4.9.2：传输首页 / 记录 / 设置；对话仅以设备双击弹窗承载）
+        # 页面（V4.9.6：传输首页 / 记录（含消息页签）/ 设置；对话弹窗删除，一切以传输为主）
         self._gwtrust_ignored = set()   # V4.9.4：本次运行内忽略的网关信任请求
         self.stack = QStackedWidget()
         self.home_page = HomePage(self)
-        self._chat_dlg = None
-        self.msg_page = MessagePage(self, compact=True)
         self.transfer_page = TransferPage(self)
         self.settings_page = SettingsPage(self)
         self.stack.addWidget(self.home_page)
@@ -144,22 +139,11 @@ class MainWindow(QMainWindow):
         if key == "settings":
             self.settings_page.switch(self.settings_page.stack.currentIndex())
 
-    def goto_chat(self, pid: str):
-        # V4.9.2：简要对话弹窗（消息页不再作为导航页面）
-        if self._chat_dlg is None:
-            from PySide6.QtWidgets import QDialog
-            d = QDialog(self)
-            d.setObjectName("chatDlg")
-            d.resize(780, 620)
-            vl = QVBoxLayout(d)
-            vl.setContentsMargins(0, 0, 0, 0)
-            vl.addWidget(self.msg_page)
-            self._chat_dlg = d
-        self.msg_page.select(pid)
-        self._chat_dlg.setWindowTitle(f"对话 · {self.msg_page.title_name.text()}")
-        self._chat_dlg.show()
-        self._chat_dlg.raise_()
-        self._chat_dlg.activateWindow()
+    def goto_records(self, peer_name: str = ""):
+        """V4.9.6：设备双击/通知直达记录页（对话弹窗已删除，统一在记录中显示）。"""
+        self.switch("records")
+        if peer_name:
+            self.transfer_page.set_peer_filter(peer_name)
 
     def apply_theme(self, mode: str, save: bool = False):
         self.theme_mode = mode
@@ -187,7 +171,6 @@ class MainWindow(QMainWindow):
         for k, b in self.nav_btns.items():
             b.set_theme(self.theme_name)
             b._recolor()
-        self.msg_page.set_theme(self.theme_name)
         self.home_page.set_theme(self.theme_name)
         self.transfer_page.set_theme(self.theme_name)
         self.settings_page.set_theme(self.theme_name)
@@ -200,8 +183,6 @@ class MainWindow(QMainWindow):
             self._mobile_dlg.set_theme(self.theme_name)  # V4.9.1 开着的弹窗随主题
         if getattr(self, "_update_dlg", None):
             self._update_dlg.set_theme(self.theme_name)  # V4.9.5 更新弹窗不再遗漏
-        if getattr(self, "_chat_dlg", None):
-            self.msg_page.set_theme(self.theme_name)
         if save:
             self.be.cfg["theme_mode"] = mode
             from qt_backend import save_config
@@ -231,11 +212,11 @@ class MainWindow(QMainWindow):
 
     def _on_refresh(self, keys: set):
         if "messages" in keys:
-            self.msg_page.refresh_list()
-            # V4.9.5：对话在独立弹窗里（旧实现 currentIndex()==3 是死分支，
-            # 打开对话期间新消息/进度/回执/撤回全部不上屏）
-            if self._chat_dlg is not None and self._chat_dlg.isVisible():
-                self.msg_page.refresh_chat()
+            # V4.9.6：消息统一在记录页；记录页可见时刷新消息页签，并同步角标
+            self._refresh_badges()
+            if self.stack.currentIndex() == 1 and \
+                    self.transfer_page.seg.current() == "messages":
+                self.transfer_page.refresh()
         if keys & {"transfer", "receive"}:
             if self.stack.currentIndex() == 1:
                 self.transfer_page.refresh()
@@ -337,7 +318,8 @@ class MainWindow(QMainWindow):
             self.switch("transfer")
             self.home_page.refresh_requests()
         else:
-            self.goto_chat(conv)
+            # V4.9.6：对话弹窗删除——消息直达记录页
+            self.goto_records()
 
     def open_path(self, path):
         self.transfer_page.open_path(path)
@@ -519,6 +501,29 @@ def _ipc_handle(win: MainWindow, cmd, conv):
         win.open_external(conv)
 
 
+class _QuitMsgFilter(QAbstractNativeEventFilter):
+    """V4.9.6：识别 single_instance 的 JDropForceQuit 自定义窗口消息。
+    托盘模式下 WM_CLOSE 被 closeEvent 吞掉（hide 不退出），旧实例退出请求
+    曾因此 5 秒超时后被强杀。收到本消息 = 真正退出。"""
+
+    def __init__(self, win):
+        super().__init__()
+        self._win = win
+        self._msg = single_instance._force_quit_msg()
+
+    def nativeEventFilter(self, eventType, message):
+        if eventType == "windows_generic_MSG" and self._msg:
+            try:
+                import ctypes.wintypes as wt
+                m = wt.MSG.from_address(int(message))
+                if m.message == self._msg:
+                    self._win.bridge.post(self._win.quit_app)
+                    return True, 0
+            except Exception:
+                pass
+        return False, 0
+
+
 def _install_qt_translator(app: QApplication) -> bool:
     """加载 Qt 官方简体中文翻译：使输入框右键标准菜单（撤销/重做/剪切/复制/粘贴/全选）、
     QFileDialog / QMessageBox 等内置文案显示中文。源码运行取 site-packages，
@@ -618,6 +623,17 @@ def main() -> int:
             lambda conv: bridge.post(lambda c=conv: win.open_external(c)))
         system_notify.set_main_dispatch(lambda fn: bridge.post(fn))
     start_ipc_server(win)
+    # V4.9.6：优雅退出三件套——IPC quit 钩子 + 自定义退出消息原生过滤器
+    if single_instance and sys.platform == "win32":
+        single_instance.IPC_QUIT_HOOK = lambda: core._ipc_send({"cmd": "quit"})
+        app.installNativeEventFilter(_QuitMsgFilter(win))
+    # V4.9.6：macOS 程序坞点击无法打开页面——窗口隐藏到托盘后，点击程序坞
+    # 图标只激活应用不显示窗口；监听激活状态，激活即恢复主窗口
+    if sys.platform == "darwin":
+        def _on_activated(state):
+            if state == Qt.ApplicationActive and not win.isVisible():
+                win.show_front()
+        app.applicationStateChanged.connect(_on_activated)
     win.show()
     if be.http_error:
         win.toast(f"HTTP 服务启动失败：{be.http_error}")

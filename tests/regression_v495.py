@@ -245,18 +245,29 @@ def unit_launcher():
     ok = launcher.apply_update(staged, target, expect_sha="", restart=False)
     check("U13 缺 SHA256 拒绝应用（fail-closed）", not ok and
           target.read_bytes() == b"OLD-VERSION")
+    # V4.9.6：版本资源不可读一律拒绝（fail-closed，降级防护不再被绕过）
     ok = launcher.apply_update(staged, target,
                                expect_sha=sha(b"NEW-VERSION"), restart=False)
-    check("U13 校验通过正常覆盖 + 旧版备份", ok and
-          target.read_bytes() == b"NEW-VERSION" and
-          target.with_suffix(".exe.old").read_bytes() == b"OLD-VERSION")
-    check("U13 版本归一化 v4.9.5.0 == V4.9.5",
-          launcher._ver_tuple("v4.9.5.0") == launcher._ver_tuple("V4.9.5"))
+    check("U13 版本资源不可读拒绝应用（fail-closed）", not ok and
+          target.read_bytes() == b"OLD-VERSION")
+    orig_ver = launcher._exe_version
+    launcher._exe_version = lambda p: (9, 0, 0, 0) if p.name.startswith("staged") \
+        else (4, 9, 0, 0)
+    try:
+        ok = launcher.apply_update(staged, target,
+                                   expect_sha=sha(b"NEW-VERSION"), restart=False)
+        check("U13 校验通过正常覆盖 + 旧版备份", ok and
+              target.read_bytes() == b"NEW-VERSION" and
+              target.with_suffix(".exe.old").read_bytes() == b"OLD-VERSION")
+    finally:
+        launcher._exe_version = orig_ver
+    check("U13 版本归一化 v4.9.6.0 == V4.9.6",
+          launcher._ver_tuple("v4.9.6.0") == launcher._ver_tuple("V4.9.6"))
     # 降级防护：用真实构建产物验证（无构建产物时跳过）
     built = BASE / "dist" / "JDrop.exe"
     if built.is_file():
         v = launcher._exe_version(built)
-        check("U13 PE 版本资源可读", v == (4, 9, 5, 0), str(v))
+        check("U13 PE 版本资源可读", v == (4, 9, 6, 0), str(v))
         staged2 = TMP / "staged_real.exe"
         target2 = TMP / "target_real.exe"
         shutil.copyfile(built, staged2)
@@ -271,6 +282,7 @@ def unit_gateway_auth():
     gl.lock = threading.RLock()
     gl.trust = {"gw1": {"secret": "s", "confirmed": True}}
     gl._nonce = {}
+    gl._boot_ts = time.time()   # V4.9.6
     body = b"{}"
     ts = str(int(time.time()))
     sig = gateway_link._sign("s", "gw1", ts, "n1", "POST", "/api/gw/sync",

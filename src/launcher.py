@@ -113,9 +113,13 @@ def _stale_update(staged: Path, target: Path) -> bool:
     """V4.9.5：更新包版本不高于当前目标 → 遗留清单，禁止应用。
 
     场景：旧版应用内更新失败留下 pending.json（指向旧版包），
-    用户随后手动安装了更新版；快捷方式补完时若盲目应用会把新版降级回旧版。"""
+    用户随后手动安装了更新版；快捷方式补完时若盲目应用会把新版降级回旧版。
+    V4.9.6：任一侧版本资源不可读一律拒绝应用（fail-closed）——
+    旧实现 `bool(sv) and bool(tv)` 缺版本时放行，降级防护被整体绕过。"""
     sv, tv = _exe_version(staged), _exe_version(target)
-    return bool(sv) and bool(tv) and sv <= tv
+    if not sv or not tv:
+        return True
+    return sv <= tv
 
 
 IPC_PORT = 39877          # 与 lan_core._IPC_PORT 一致（启动器不 import lan_core）
@@ -179,6 +183,13 @@ def _finish_health(target: Path, backup: Path, relaunch: bool = True,
     V4.9.5：回滚前先请求新实例退出并等待文件可写；回滚失败如实报错，
     不再吞掉 OSError 谎称"已回滚"。"""
     if _health_ok(expect_version=expect_version):
+        try:
+            backup.unlink()
+        except OSError:
+            pass
+        return True
+    # V4.9.6：慢盘 / 杀毒全量扫描首启超时误判——先重试一次再回滚
+    if _health_ok(timeout=30.0, expect_version=expect_version):
         try:
             backup.unlink()
         except OSError:
@@ -315,6 +326,19 @@ def main() -> int:
                 pending.unlink()
             except OSError:
                 pass
+        else:
+            # V4.9.6：失败即隔离 pending（不再每次启动重放失败流程），
+            # 并回拉旧版主程序——机器上不能"没有任何 JDrop 在运行"
+            try:
+                if pending.is_file():
+                    pending.rename(pending.with_suffix(".json.bad"))
+            except OSError:
+                pass
+            if target.is_file():
+                try:
+                    _launch(target)
+                except Exception:
+                    pass
         return 0 if ok else 1
 
     # 快捷方式入口：先应用遗留更新，再启动

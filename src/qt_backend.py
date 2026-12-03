@@ -380,14 +380,28 @@ class Backend:
     _MSG_TERMINAL = ("done", "failed", "cancelled", "rejected")
 
     def _persist_messages(self, force=False):
-        """V4.9.5：消息库落盘节流——进度事件原先每条都全量原子写，
-        多任务并发时主线程 I/O 风暴、事件泵积压。终态强制落盘。"""
+        """V4.9.6：只置脏标记——旧实现在 messages.lock 内做全量原子写，
+        大消息库时每次落盘都是全局停顿。真正写盘由 process_events 末尾
+        的 _flush_messages 在锁外执行。终态强制落盘。"""
+        self._msg_dirty = True
+        if force:
+            self._msg_force = True
+
+    def _flush_messages(self):
+        if not getattr(self, "_msg_dirty", False):
+            return
         now = time.monotonic()
-        if force or now - getattr(self, "_msg_persist_last", 0.0) >= 1.5:
+        if getattr(self, "_msg_force", False) or \
+                now - getattr(self, "_msg_persist_last", 0.0) >= 1.5:
             self._msg_persist_last = now
+            self._msg_dirty = False
+            self._msg_force = False
             self.messages._persist()
 
-    def update_file_msg(self, task_id, status=None, done=None, path=None, name=None):
+    def update_file_msg(self, task_id, status=None, done=None, path=None, name=None,
+                        file_id=None):
+        """V4.9.6：新增 file_id 精确匹配（recv:file_id 键）——同名文件并发接收
+        不再互相串写状态与路径；文件名匹配仅在无 file_id/task_id 时兜底。"""
         changed = False
         if status is not None and task_id:
             status = self._TASK_STATUS_TO_MSG.get(status, status)
@@ -396,8 +410,11 @@ class Backend:
                 for m in conv.get("messages", []):
                     if m.get("kind") != "file":
                         continue
-                    hit = (task_id and m.get("task_id") == task_id)
-                    if not hit and name and m.get("direction") == "in" and \
+                    hit = bool(task_id and m.get("task_id") == task_id)
+                    if not hit and file_id:
+                        hit = m.get("task_id") == "recv:" + file_id
+                    if not hit and not task_id and not file_id and name and \
+                            m.get("direction") == "in" and \
                             m.get("status") in ("receiving", "sending") and \
                             any(f.get("name") == name for f in m.get("files", [])):
                         hit = True
@@ -412,8 +429,11 @@ class Backend:
                             if not name or f.get("name") == name:
                                 f["path"] = path
                     changed = True
-            if changed:
-                self._persist_messages(force=status in self._MSG_TERMINAL)
+        if changed:
+            force = status in self._MSG_TERMINAL
+            self._persist_messages(force=force)
+            if force:
+                self._flush_messages()
         return changed
 
     def sync_msg_from_task(self, task_id):
@@ -458,11 +478,26 @@ class Backend:
     # ------------------------------------------------------------------
     def process_events(self):
         refresh, notes, statuses = set(), [], []
+        # V4.9.6：先取批 + 合流——进度类事件按 (type,task,key,file) 只保留最新，
+        # 小文件碎片洪泛时事件泵不再积压；同键 transfer_update 幂等可合并
+        raw = []
         for _ in range(400):
             try:
-                ev = self.event_queue.get_nowait()
+                raw.append(self.event_queue.get_nowait())
             except queue.Empty:
                 break
+        drop = set()
+        last_idx = {}
+        for i, ev in enumerate(raw):
+            t = ev.get("type")
+            if t in ("progress", "incoming_progress", "transfer_update"):
+                k = (t, ev.get("task_id"), ev.get("key"), ev.get("file_id"))
+                if k in last_idx:
+                    drop.add(last_idx[k])
+                last_idx[k] = i
+        for _i, ev in enumerate(raw):
+            if _i in drop:
+                continue
             t = ev["type"]
             if t == "incoming_start":
                 # V4.9.5：接收消息按 file_id 建唯一键——旧实现同一发送任务的
@@ -495,11 +530,22 @@ class Backend:
             elif t == "received":
                 if self.cfg.get("message_sound", True):
                     play_alert()
+                recs = load_json(RECV_RECORDS_PATH, {})
+                # V4.9.6：路径优先按 task_id/记录 id 精确取，再按名称兜底——
+                # 同名文件并发接收不再互相取错路径
                 path = ""
-                for rec in load_json(RECV_RECORDS_PATH, {}).values():
-                    if rec.get("name") == ev["name"] and rec.get("path"):
+                tid = ev.get("task_id", "")
+                for rec in recs.values():
+                    if tid and rec.get("task_id") == tid and rec.get("path"):
                         path = rec["path"]
-                self.update_file_msg(None, status="done", path=path, name=ev["name"])
+                        break
+                if not path:
+                    for rec in recs.values():
+                        if rec.get("name") == ev["name"] and rec.get("path"):
+                            path = rec["path"]
+                            break
+                self.update_file_msg(None, status="done", path=path, name=ev["name"],
+                                     file_id=ev.get("id", ""))
                 conv = ("file:" + path) if path and Path(path).exists() else ("dir:" + self.cfg["share_dir"])
                 notes.append((f"收到 {ev['from']} 的文件",
                               f"{ev['name']}（{human_size(ev['size'])}）已保存，点击打开",
@@ -599,6 +645,8 @@ class Backend:
                 elif t == "update_error":
                     statuses.append(f"更新失败：{ev.get('error', '')}")
                 refresh.add("update")
+        # V4.9.6：消息库脏标记统一在锁外落盘
+        self._flush_messages()
         return refresh, notes, statuses
 
     # ------------------------------------------------------------------

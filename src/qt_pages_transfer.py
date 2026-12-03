@@ -15,7 +15,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, Signal, QPoint
 from PySide6.QtGui import QGuiApplication, QCursor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QMenu,
-                               QStackedWidget, QSizePolicy)
+                               QStackedWidget, QSizePolicy, QListWidget, QListWidgetItem)
 
 import qt_theme
 from qt_theme import palette
@@ -28,7 +28,9 @@ from lan_core import APP_NAME, APP_VERSION, ACTIVE_STATES
 
 
 class TransferPage(QWidget):
-    TABS = [("active", "正在传输"), ("received", "已接收"), ("sent", "已发送"), ("failed", "失败任务")]
+    # V4.9.6：消息统一进记录页（对话弹窗删除，一切以传输为主）
+    TABS = [("active", "正在传输"), ("received", "已接收"), ("sent", "已发送"),
+            ("failed", "失败任务"), ("messages", "消息")]
 
     def __init__(self, win):
         super().__init__()
@@ -75,6 +77,11 @@ class TransferPage(QWidget):
         self.view.customContextMenuRequested.connect(self._menu_at)
         self.stack.addWidget(self.empty)
         self.stack.addWidget(self.view)
+        # V4.9.6：消息页签（文字消息平铺列表；对话弹窗已删除）
+        self.msg_list = QListWidget()
+        self.msg_list.setFrameShape(QFrame.NoFrame)
+        self.msg_list.setSpacing(2)
+        self.stack.addWidget(self.msg_list)
         lay.addWidget(self.stack, 1)
         # V4.9.3 批量操作条（历史类 tab 显示）
         self._sel: set = set()
@@ -280,8 +287,39 @@ class TransferPage(QWidget):
                 })
         return rows
 
+    def _message_rows(self) -> list:
+        """V4.9.6：全部文字消息平铺（新→旧）；对话弹窗删除后的统一入口。"""
+        rows = []
+        store = self.be.messages.store.get("conversations", {})
+        names = {}
+        try:
+            names = {d["id"]: d["name"] for d in self.be.device_directory()}
+        except Exception:
+            pass
+        for pid, conv in store.items():
+            peer = conv.get("peer_name") or names.get(pid) or str(pid)
+            for m in conv.get("messages", []):
+                if m.get("kind") == "file":
+                    continue
+                ts = m.get("ts", 0)
+                import time as _t
+                tstr = _t.strftime("%m-%d %H:%M", _t.localtime(ts)) if ts else ""
+                rows.append({
+                    "kind": "message", "pid": pid, "message_id": m.get("message_id", ""),
+                    "title": str(m.get("text", "")),
+                    "subtitle": f"{peer} · {tstr}" + ("（我发出）" if m.get("direction") == "out" else ""),
+                    "status": "", "time": ts, "raw": m,
+                })
+        rows.sort(key=lambda x: x.get("time", 0), reverse=True)
+        return rows[:500]
+
     def refresh(self):
         key = self.seg.current()
+        if key == "messages":
+            self._render_messages()
+            self.stack.setCurrentIndex(2)
+            self.sel_bar.hide()
+            return
         counts = {"active": len(self._active_rows()), "received": len(build_received_rows()),
                   "sent": len(build_sent_rows()), "failed": len(self._failed_rows())}
         # 分段计数
@@ -313,6 +351,23 @@ class TransferPage(QWidget):
             self.empty._sub = {"active": "从传输首页选择文件即可开始", "received": "同事发送文件后会出现在这里",
                                "sent": "你发送的文件会记录在这里", "failed": "一切顺利"}[key]
             self.empty.update()
+
+    def _render_messages(self):
+        rows = self._message_rows()
+        kw = self.search.text().strip().lower()
+        if kw:
+            rows = [r for r in rows if kw in r["title"].lower() or kw in r["subtitle"].lower()]
+        if self._peer_name:
+            pn = self._peer_name.lower()
+            rows = [r for r in rows if pn in r["subtitle"].lower()]
+        self.msg_list.clear()
+        for r in rows:
+            it = QListWidgetItem(f"{r['title']}\n{r['subtitle']}")
+            self.msg_list.addItem(it)
+        if not rows:
+            self.msg_list.addItem("暂无文字消息。传输首页「发文字 / 链接」或对话文件备注会出现在这里。")
+        if "messages" in self.seg._btns:
+            self.seg._btns["messages"].setText(self._tab_label("messages", len(rows)))
 
     # ------------------------------------------------------------------
     def _on_action(self, r, action: str):
@@ -366,6 +421,9 @@ class TransferPage(QWidget):
                 mm.addAction("打开文件", lambda: self._on_action(r, "open"))
             if r.get("path"):
                 mm.addAction("打开文件夹", lambda: self._on_action(r, "dir"))
+            if r.get("kind") == "sent":
+                # V4.9.6：文件撤回入口（对话弹窗删除后统一在记录页操作）
+                mm.addAction("撤回文件", lambda: self._recall(r))
             mm.addAction("删除记录", lambda: self._on_action(r, "delrec"))
         elif r.get("kind") == "failed":
             if r.get("direction") == "send":
@@ -382,6 +440,23 @@ class TransferPage(QWidget):
             mm.addAction(f"删除所选（{len(self._sel)}）", self.batch_delete)
         mm.addAction("清空全部记录", self.clear_all)
         mm.exec(self.view.viewport().mapToGlobal(pos))
+
+    def _recall(self, r):
+        """V4.9.6：记录页撤回已发送文件（复用 lan_core.recall_file）。"""
+        import lan_core as core
+        raw = dict(r.get("raw") or {})
+        if not raw.get("target_ip") or not raw.get("target_port"):
+            self.win.toast("该记录缺少目标地址，无法撤回")
+            return
+        if raw.get("status") not in ("已送达", "已完成", ""):
+            self.win.toast("仅已送达的文件可撤回")
+            return
+
+        def _done(ok, msg):
+            self.win.bridge.post(lambda: self.win.toast(
+                "文件已撤回（对方已移入回收站）" if ok else f"撤回失败：{msg}"))
+        core.recall_file(raw, self.be.cfg["device_id"], _done)
+        self.win.toast("撤回请求已发送…")
 
     def open_path(self, path):
         try:

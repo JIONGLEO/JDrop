@@ -10,6 +10,7 @@ JDrop · 局域网传输助手 LAN Core V4.8.3
 版本：V4.7.2  署名：小囧同学
 """
 
+import copy
 import ctypes
 import hashlib
 import html
@@ -70,7 +71,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.9.5"
+APP_VERSION = "V4.9.6"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
@@ -202,6 +203,23 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.9.6", "2026-12-03", [
+        "一切以传输为主：对话弹窗彻底移除，文字消息统一进入记录页「消息」页签；设备双击直达该设备的往来记录。",
+        "文件可撤回：记录页「已发送」右键新增「撤回文件」，对方在线即可把已送达文件撤回（对方移入回收站）。",
+        "文件可携带文字备注：发送前填写备注（最多 200 字），随传输头送达，双方记录页都会显示。",
+        "传输速度优化：手机下载缓冲 64KB→1MB；进度事件按任务合流（小文件洪泛不再积压事件泵）；消息库改为脏标记合并落盘且不再持锁写盘；路由分发/巡检的磁盘与跨网关 I/O 移出全局锁（慢网关不再拖垮全部传输）。",
+        "修复发送线程异常静默死亡（任务永久卡「传输中」）：任何未捕获异常现在都会落到失败终态并释放并发槽。",
+        "修复「等待接收」阶段取消失灵：取消即时收口，不再空等 300 秒占用并发槽。",
+        "修复进度写入与持久化并发竞态导致的任务状态丢失（重启后回退）。",
+        "修复升级时旧实例被强杀：退出请求改走 IPC quit + 自定义退出消息，托盘模式不再吞掉退出请求。",
+        "macOS：修复程序坞点击无法打开窗口（激活即恢复主窗口）；单实例锁改 fcntl/O_EXCL 真互斥（旧实现两个实例可同时运行）；应用内互斥锁移入用户数据目录。",
+        "更新链路加固：更新包或本机版本资源不可读时拒绝应用（降级防护不再被绕过）；更新失败自动回拉旧版并隔离失败清单；健康检查失败先重试再回滚。",
+        "安全加固：跨网关中继 sender_id 绑定校验、分块文件名与任务声明一致性校验、文件摘要缺失拒绝交付；恢复码按网关限速防穷举；nonce 重启后旧签名拒绝重放；手机下载改一次性票据（长期凭证不再进入 URL）；恢复凭证探测限流。",
+        "手机端：断点续传恢复不再丢失目标路由（带目标的续传正确送达目标设备）；上传完成与分片写入互斥；init 未分片的僵尸上传定期清理。",
+        "修复对话满 300 条后新消息不再自动滚动；修复并发同名接收时气泡互相串写状态与路径；修复目录传输中途新增文件时首页卡片标签不刷新。",
+        "首页可见「局域网发现不可用」警告（UDP 39876 被占用时不再无提示）；修复发现限流清理策略可被伪造源 IP 击穿；修复磁盘空间检查不扣减在途临时文件。",
+        "双平台同版发布：Windows x64 安装器 + macOS 原生 .app（Apple Silicon / Intel，macOS 14+）。",
+    ]),
     ("V4.9.5", "2026-12-02", [
         "修复暂停中取消导致全局发送停摆：取消现在会唤醒暂停等待并释放并发槽；重试按钮真正重新发送（只重传未完成文件，不再把已送达文件重复发一遍）。",
         "修复网页→电脑传输成功 24 小时后被误判失败：路由巡检状态对齐，暂存与配额正常释放，成功结果不再被过期清理覆盖。",
@@ -1252,8 +1270,15 @@ class DiscoveryService:
                         "UDP storm from %s: blocked 10s", src_ip)
                     continue
             if len(self._udp_rate) > 4096:
-                self._udp_rate.clear()
-                self._udp_blocked.clear()
+                # V4.9.6：只淘汰过期窗口，不再 clear() 一刀切——
+                # 旧实现连 _udp_blocked 一起清空，熔断中的攻击源立即复活，
+                # 攻击者轮换伪造源 IP 即可周期性重置所有限流
+                for ip, win in list(self._udp_rate.items()):
+                    if now_m - win[0] > 2.0:
+                        self._udp_rate.pop(ip, None)
+                for ip, until in list(self._udp_blocked.items()):
+                    if now_m >= until:
+                        self._udp_blocked.pop(ip, None)
             try:
                 msg = json.loads(data.decode("utf-8"))
                 if msg.get("type") != "announce":
@@ -1850,7 +1875,9 @@ class TaskManager:
                 self._persist()
 
     def _persist(self):
-        save_json_atomic(TASKS_PATH, self.tasks)
+        # V4.9.6：序列化前深拷贝快照——worker 线程对 done_bytes/speed/eta 为无锁直写，
+        # 直接 dump 可能撞上 dict 尺寸变化抛 RuntimeError 被 save 吞掉（持久化静默丢失）
+        save_json_atomic(TASKS_PATH, copy.deepcopy(self.tasks))
 
     def get(self, task_id: str):
         with self.lock:
@@ -1908,6 +1935,7 @@ class TaskManager:
             "target_ip": target_ip,
             "target_port": target_port,
             "message": message,
+            "note": str(message or "")[:200],   # V4.9.6：随文件的文字备注（失败原因改写 message 后仍在）
             "grant_id": "",
             "request_state": "null",
             "status": "待发送",
@@ -1951,9 +1979,11 @@ class TaskManager:
     def wait_request(self, task_id: str, timeout: float):
         # V4.9.5：回调可能先于事件注册到达（自动批准/极快点击），
         # 注册前后都检查终态，避免"已允许"仍空等 300 秒判过期
+        # V4.9.6：已取消也是终态——request_cancel 会置状态并唤醒事件
+        terminal = ("已允许", "已拒绝", "已取消")
         with self.lock:
             t = self.tasks.get(task_id)
-            if t and t.get("request_state") in ("已允许", "已拒绝"):
+            if t and t.get("request_state") in terminal:
                 return True
             ev = self._request_events.get(task_id)
             if ev is None:
@@ -1963,7 +1993,7 @@ class TaskManager:
         with self.lock:
             self._request_events.pop(task_id, None)
             t = self.tasks.get(task_id)
-            if t and t.get("request_state") in ("已允许", "已拒绝"):
+            if t and t.get("request_state") in terminal:
                 return True
         return ok
 
@@ -2521,6 +2551,7 @@ def make_handler(ctx):
             fname = safe_name
 
             rel_raw = urllib.parse.unquote(headers.get("X-Rel-Path", "") or "")
+            note = clamp_display_name(urllib.parse.unquote(headers.get("X-Note", "") or ""))[:200]
             # V4.9.5：授权清单按相对路径建键，文件夹内同名文件不再互相串扰
             file_meta["rel"] = rel_raw
             rel_parent = rel_raw.rsplit("/", 1)[0] if "/" in rel_raw else ""
@@ -2590,6 +2621,12 @@ def make_handler(ctx):
             # 传输前磁盘空间检查（并发预留由配额层负责）
             try:
                 free = shutil.disk_usage(share_dir).free
+                # V4.9.6：扣减本目录全部 .part 在途占用——并发上传不再超卖磁盘
+                for pp in share_dir.glob("*.part"):
+                    try:
+                        free -= pp.stat().st_size
+                    except OSError:
+                        pass
             except Exception:
                 free = expected_length
             if expected_length > free:
@@ -2729,6 +2766,7 @@ def make_handler(ctx):
                         "size": received,
                         "unread": True,
                         "task_id": task_id,
+                        "note": note,   # V4.9.6：发送方随文件携带的文字备注
                     }
                 update_json(RECV_RECORDS_PATH, {}, _put_record)
                 ctx.event_queue.put({
@@ -3118,6 +3156,18 @@ class SenderEngine:
         ev = self._pause.get(task_id)
         if ev is not None:
             ev.set()
+        # V4.9.6："等待接收"阶段取消——置终态并唤醒 wait_request 事件，
+        # worker 不再空等 REQUEST_TTL（300s）占住并发槽
+        try:
+            with self.tasks.lock:
+                t = self.tasks.tasks.get(task_id)
+                if t and t.get("request_state") == "等待确认":
+                    t["request_state"] = "已取消"
+                    t["updated"] = now_str()
+                    self.tasks._persist()
+            self.tasks.wake_request(task_id)
+        except Exception:
+            pass
 
     def clear_flags(self, task_id: str):
         """V4.9.5：重试前清除取消/暂停残留（旧实现 _cancel 只增不减）。"""
@@ -3193,6 +3243,9 @@ class SenderEngine:
                     if self._is_cancelled(task_id):
                         self._finalize_terminal(task_id, STATUS_CANCELLED, "已取消")
                     else:
+                        # V4.9.6：内部哨兵串不再原样漏给用户
+                        if reason == "NEED_CONFIRM":
+                            reason = "对方授权已失效，请重新发送申请"
                         self._finalize_terminal(task_id, STATUS_FAILED, reason)
                     return
                 self.tasks.set_file(task_id, f["file_id"], status="已完成",
@@ -3201,6 +3254,16 @@ class SenderEngine:
                 recorded.add(f["file_id"])
             self.tasks.update(task_id, status="已完成")
             self._emit_terminal(task_id)
+        except Exception as exc:
+            # V4.9.6：worker 顶层兜底——任何未捕获异常不能再让线程静默死亡
+            # （任务永久卡"传输中"、不发终态、占住并发槽）
+            network_tools.log.error("sender worker crashed: %s", exc, exc_info=True)
+            try:
+                self._finalize_terminal(
+                    task_id, STATUS_FAILED,
+                    f"内部错误：{exc.__class__.__name__}")
+            except Exception:
+                pass
         finally:
             sem.release()
             # V4.9.5：终态后清理标志，避免 _cancel/_pause 无界增长与重试残留
@@ -3233,6 +3296,10 @@ class SenderEngine:
             state = t.get("request_state") if t else "已过期"
             if state in ("null", "等待确认"):
                 state = "已过期"
+            # V4.9.6：等待中取消即时收口，不再卡满 300 秒占并发槽
+            if state == "已取消" or self._is_cancelled(task_id):
+                self._finalize_terminal(task_id, STATUS_CANCELLED, "已取消")
+                return False
             self._finalize_terminal(
                 task_id,
                 STATUS_REFUSED if state == "已拒绝" else STATUS_FAILED,
@@ -3340,6 +3407,10 @@ class SenderEngine:
                 "X-Sha256": f["sha256"],
                 "X-Resume": "1" if resume_offset > 0 else "0",
             }
+            # V4.9.6：文件可携带文字备注（随传输头送达，接收台账/记录页显示）
+            note = str(task.get("note", "") or task.get("message", "") or "").strip()
+            if note:
+                headers["X-Note"] = urllib.parse.quote(note[:200])
             if task.get("grant_id"):
                 headers["X-Grant-Id"] = task["grant_id"]
             remaining = f["size"] - resume_offset
@@ -3449,6 +3520,7 @@ class SenderEngine:
                     "time": now, "size": f.get("size", 0),
                     "status": rec_status, "sender_id": self.ctx.cfg["device_id"],
                     "task_id": task_id,
+                    "note": str(task.get("note", "") or "")[:200],   # V4.9.6
                     "fail_reason": task.get("message", "") if st == STATUS_FAILED else "",
                 })
                 existing.add(fid)

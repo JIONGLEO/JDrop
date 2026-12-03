@@ -577,10 +577,15 @@ class MessagePage(QWidget):
         me = {"avatar_id": self.be.cfg.get("avatar_id", ""),
               "eye_color_id": self.be.cfg.get("eye_color_id", ""), "name": self.be.host_name}
         self.chat_model.set_context(me, peer)
-        before = len(self.chat_model.messages())
-        self.chat_model.set_messages(msgs)
-        if len(msgs) > before or force:
+        # V4.9.6：满 300 条后 len(msgs)==len(model) 恒等，旧条件永不触发滚动；
+        # 改为比较最后一条消息 id + 会话切换
+        last_id = msgs[-1].get("message_id") if msgs else None
+        if self.selected != getattr(self, "_last_conv", None) or last_id != getattr(
+                self, "_last_msg_id", None) or force:
+            self._last_conv = self.selected
+            self._last_msg_id = last_id
             QTimer.singleShot(30, self._scroll_bottom)
+        self.chat_model.set_messages(msgs)
         self.refresh_requests()
 
     def _scroll_bottom(self):

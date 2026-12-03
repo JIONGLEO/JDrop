@@ -1,8 +1,8 @@
-; JDrop V4.9 安装器 —— Inno Setup 标准向导
+﻿; JDrop V4.9 安装器 —— Inno Setup 标准向导
 ; 单一分发产物：双击 → 选目录 → 安装 → 自动启动；覆盖安装保留用户数据。
 #define MyAppName "JDrop"
 #define MyAppSubtitle "局域网传输助手"
-#define MyAppVersion "4.9.5"
+#define MyAppVersion "4.9.6"
 #define MyAppPublisher "小囧同学"
 #define MyAppURL "https://github.com/JIONGLEO/JDrop"
 #define MyAppExeName "JDrop.exe"
@@ -22,7 +22,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 OutputDir=..\dist
-OutputBaseFilename=JDrop_V4.9.5_Setup
+OutputBaseFilename=JDrop_V4.9.6_Setup
 SetupIconFile=..\resources\app_icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName} · {#MyAppSubtitle}
@@ -32,11 +32,11 @@ WizardStyle=modern
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-VersionInfoVersion=4.9.5
+VersionInfoVersion=4.9.6
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} · {#MyAppSubtitle} 安装程序
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=4.9.5
+VersionInfoProductVersion=4.9.6
 ; 运行中检测：主程序持有该互斥量；安装时自动请求关闭旧版
 ; V4.9.5：补 Global\ 前缀——旧名在会话本地命名空间查不到 Global 锁，卸载检测永不命中
 AppMutex=Global\LAN_Drop_XiaoJiong_SingleInstance
@@ -119,7 +119,7 @@ begin
   // 旧版只释放 exe，全新安装被误判为便携版导致无法覆盖更新）
   if CurStep = ssPostInstall then
   begin
-    Manifest := '{"installer":"JDrop_V4.9.5_Setup","version":"4.9.5"}';
+    Manifest := '{"installer":"JDrop_V4.9.6_Setup","version":"4.9.6"}';
     SaveStringToFile(ExpandConstant('{app}\install.json'), Manifest, False);
     // V4.9.5：清除旧版遗留的待应用更新清单——否则启动器补完时会把
     // 刚装好的新版覆盖回旧版更新包（降级）

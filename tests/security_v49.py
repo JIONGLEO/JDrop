@@ -236,6 +236,9 @@ def main():
     staged.write_bytes(good)
     ok = launcher.apply_update(staged, target, expect_sha=sha(b"wrong"), restart=False)
     check("启动器 SHA 不符拒绝", not ok and target.read_bytes() == b"OLD-VERSION")
+    # V4.9.6：版本资源不可读 fail-closed——桩版本后正常覆盖
+    real_ver = launcher._exe_version
+    launcher._exe_version = lambda p: (9, 0, 0, 0) if p.name == "new.exe" else (4, 9, 0, 0)
     staged.write_bytes(good)
     ok = launcher.apply_update(staged, target, expect_sha=sha(good), restart=False)
     backup = target.with_suffix(".exe.old")
@@ -250,6 +253,7 @@ def main():
     ok = launcher._finish_health(target, backup, relaunch=False)
     check("健康通过清理备份", ok and not backup.exists())
     launcher._health_ok = real_health
+    launcher._exe_version = real_ver
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:

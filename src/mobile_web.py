@@ -71,6 +71,8 @@ class MobileWebManager:
         self.uploads: dict = {}     # upload_id -> 状态（内存 + .part.meta 落盘）
         self._pair_attempts: dict = {}  # ip -> [count, first_ts] 防爆破
         self._chunk_locks: dict = {}    # V4.9.5：uid -> 分片写锁
+        self._outbox_cache: dict = {}   # V4.9.6：sid -> (ts, outbox 快照)
+        self._dl_tickets: dict = {}     # V4.9.6：ticket -> (sid, fid, expires)
         # V4.9.5：重启后从 .part.meta 恢复未完成上传（续传承诺不再落空），
         # 并定期清扫孤儿 .part（吊销/过期），释放磁盘与配额预留
         self._restore_uploads()
@@ -106,7 +108,10 @@ class MobileWebManager:
                     "state": "receiving", "grant_id": "",
                     "received": part.stat().st_size,
                     "created": float(meta.get("updated", time.time())),
-                    "reserved": False, "view_key": "", "targets": [],
+                    "reserved": False, "view_key": "",
+                    # V4.9.6：恢复 targets——否则带路由目标的续传 finish
+                    # 会误走"本机落盘"分支，文件没有送到目标设备
+                    "targets": [str(t) for t in meta.get("targets", []) if t],
                     "device_id": sess.get("device_id", "")}
         except Exception as e:
             core.log_crash("mobile_restore_uploads", e)
@@ -125,6 +130,18 @@ class MobileWebManager:
             return
         with self.lock:
             active = set(self.uploads)
+        # V4.9.6：init 后从未收到分片的上传（内存条目）超龄清扫——
+        # 旧实现只扫 .part.meta，self.uploads/_chunk_locks 永久增长
+        now_t = time.time()
+        with self.lock:
+            stale_mem = [uid for uid, up in self.uploads.items()
+                         if now_t - float(up.get("created", now_t)) > UPLOAD_STALE
+                         and not self._part_path(uid).exists()]
+        for uid in stale_mem:
+            self._release_upload(uid)
+            with self.lock:
+                self.uploads.pop(uid, None)
+                self._chunk_locks.pop(uid, None)
         for meta_p in share.glob(". *.part.meta"):
             meta = core.load_json(meta_p, {})
             uid = str(meta.get("file_id", ""))
@@ -161,6 +178,8 @@ class MobileWebManager:
 
     def _pair_rate_ok(self, ip: str) -> bool:
         now = time.time()
+        if len(self._pair_attempts) > 4096:
+            self._pair_attempts.clear()   # V4.9.6：防伪造 IP 撑爆内存
         bucket = self._pair_attempts.setdefault(ip, [0, now])
         if now - bucket[1] > 60:
             bucket[0], bucket[1] = 0, now
@@ -390,18 +409,22 @@ class MobileWebManager:
                 self.registry.revoke(did)   # 吊销长期凭证：立即拒绝所有新请求
             self._persist()
         # 清理该会话未完成上传的预留与 .part 残留
-        for uid, up in list(self.uploads.items()):
-            if up.get("sid") == sid:
-                self._release_upload(uid)
-                for p in (self._part_path(uid), self._meta_path(uid)):
-                    try:
-                        if p.exists():
-                            p.unlink()
-                    except OSError:
-                        pass
-                with self.lock:
-                    self.uploads.pop(uid, None)
-                    self._chunk_locks.pop(uid, None)
+        # V4.9.6：锁内先收集，锁外处理——裸迭代 self.uploads 与并发
+        # upload_chunk/finish 的字典写竞争会抛 RuntimeError
+        with self.lock:
+            stale_uids = [uid for uid, up in self.uploads.items()
+                          if up.get("sid") == sid]
+        for uid in stale_uids:
+            self._release_upload(uid)
+            for p in (self._part_path(uid), self._meta_path(uid)):
+                try:
+                    if p.exists():
+                        p.unlink()
+                except OSError:
+                    pass
+            with self.lock:
+                self.uploads.pop(uid, None)
+                self._chunk_locks.pop(uid, None)
         self.ctx.event_queue.put({"type": "mobile_session", "action": "revoked",
                                   "sid": sid, "device_id": did,
                                   "name": s.get("name", "")})
@@ -446,15 +469,26 @@ class MobileWebManager:
                 return False, "会话不存在或已断开", 0
             s.setdefault("outbox", []).extend(prepared)
             self._persist()
+        self._outbox_cache.pop(sid, None)   # V4.9.6：推入后失效缓存
         return True, f"已推送 {len(prepared)} 个文件", len(prepared)
 
     def outbox(self, sid: str) -> list:
+        # V4.9.6：2s 结果缓存——exists 对每条目 stat，巡检(3s)×前端轮询(5s)
+        # 放大后是热点；结果仅在极短窗口内可能过期，无实质影响
+        now = time.monotonic()
+        cached = self._outbox_cache.get(sid)
+        if cached and now - cached[0] < 2.0:
+            return cached[1]
         with self.lock:
             s = self.sessions.get(sid) or {}
-            return [{"id": f["id"], "name": f["name"], "size": f["size"],
-                     "added": f.get("added", 0),
-                     "exists": Path(f["path"]).is_file()}
-                    for f in s.get("outbox", [])]
+            result = [{"id": f["id"], "name": f["name"], "size": f["size"],
+                       "added": f.get("added", 0),
+                       "exists": Path(f["path"]).is_file()}
+                      for f in s.get("outbox", [])]
+        if len(self._outbox_cache) > 256:
+            self._outbox_cache.clear()
+        self._outbox_cache[sid] = (now, result)
+        return result
 
     def outbox_file(self, sid: str, fid: str) -> dict | None:
         with self.lock:
@@ -462,6 +496,23 @@ class MobileWebManager:
             for f in s.get("outbox", []):
                 if f["id"] == fid:
                     return dict(f)
+        return None
+
+    def new_dl_ticket(self, sid: str, fid: str) -> str:
+        """V4.9.6：一次性下载票据（60 秒）——长期凭证不再进 URL
+        （浏览器历史/代理日志/Referrer 均可泄露）。"""
+        now = time.time()
+        for k in [k for k, v in self._dl_tickets.items() if v[2] < now]:
+            self._dl_tickets.pop(k, None)
+        ticket = secrets.token_urlsafe(24)
+        self._dl_tickets[ticket] = (sid, fid, now + 60)
+        return ticket
+
+    def pop_dl_ticket(self, ticket: str):
+        with self.lock:
+            entry = self._dl_tickets.pop(ticket, None)
+        if entry and time.time() < entry[2]:
+            return entry   # (sid, fid, expires)
         return None
 
     def remove_outbox(self, sid: str, fid: str) -> bool:
@@ -472,7 +523,8 @@ class MobileWebManager:
             before = len(s.get("outbox", []))
             s["outbox"] = [f for f in s.get("outbox", []) if f["id"] != fid]
             self._persist()
-            return len(s["outbox"]) < before
+        self._outbox_cache.pop(sid, None)   # V4.9.6：移除后失效缓存
+        return len(s["outbox"]) < before
 
     # ---------------- 上传（手机 → 桌面） ----------------
     def upload_init(self, sess: dict, name: str, size: int, targets=None) -> tuple:
@@ -654,7 +706,9 @@ class MobileWebManager:
         core.save_json_atomic(self._meta_path(uid), {
             "file_id": uid, "task_id": uid, "from_id": up["from_id"],
             "name": up["name"], "size": up["size"], "sha256": "",
-            "offset": received, "updated": time.time()})
+            "offset": received, "updated": time.time(),
+            # V4.9.6：targets 随 meta 持久化，重启续传不丢路由
+            "targets": up.get("targets", [])})
         self.ctx.event_queue.put({
             "type": "incoming_progress", "key": up["view_key"],
             "speed": (received - cur) / max(.001, time.monotonic() - started),
@@ -663,10 +717,20 @@ class MobileWebManager:
         return True, "OK", {"offset": received}
 
     def upload_finish(self, sess: dict, uid: str) -> tuple:
+        """V4.9.6：finish 与分片写入互斥（同一把 uid 锁）——客户端重试中的
+        迟到分片不再与 stat/hash/os.replace 竞态（Windows 共享冲突报错、
+        routed 分支拷入仍在增长的部分文件、重复 ingest 产生双份）。"""
         with self.lock:
             up = self.uploads.get(uid)
+            clk = self._chunk_locks.get(uid)
         if not up or up["sid"] != sess["id"]:
             return False, "BAD_REQUEST", {"msg": "上传不存在"}
+        if clk is not None:
+            with clk:
+                return self._upload_finish_locked(sess, up, uid)
+        return self._upload_finish_locked(sess, up, uid)
+
+    def _upload_finish_locked(self, sess, up, uid) -> tuple:
         part = self._part_path(uid)
         if not part.exists() or part.stat().st_size != up["size"]:
             return False, "BAD_REQUEST", {"msg": "文件未传完",
@@ -788,7 +852,25 @@ def get_manager(ctx) -> MobileWebManager:
 
 
 def handle(handler, ctx, parsed):
-    """处理 /m 与 /api/m/*。handler 为 BaseHTTPRequestHandler 实例。"""
+    """处理 /m 与 /api/m/*。handler 为 BaseHTTPRequestHandler 实例。
+
+    V4.9.6：顶层异常兜底——任何未预期异常返回 500 JSON 而非裸断连接
+    （前端只看到网络错误的黑盒问题）。"""
+    try:
+        _handle_dispatch(handler, ctx, parsed)
+    except Exception as e:
+        try:
+            core.log_crash("mobile_handle", e)
+        except Exception:
+            pass
+        try:
+            handler._json(500, {"ok": False, "code": "INTERNAL",
+                                "msg": "服务器内部错误", "data": {}})
+        except Exception:
+            pass
+
+
+def _handle_dispatch(handler, ctx, parsed):
     mgr = get_manager(ctx)
     ip = handler.client_address[0]
     path = parsed.path
@@ -851,6 +933,10 @@ def handle(handler, ctx, parsed):
         return
 
     if path == "/api/m/resume_session" and handler.command == "POST":
+        # V4.9.6：恢复凭证探测同样限流（与兑换尝试共用桶，防穷举）
+        if not mgr._pair_rate_ok(ip):
+            err("RATE_LIMITED", "尝试过于频繁", 429)
+            return
         body = handler._read_json_body()
         if not isinstance(body, dict):
             err("BAD_REQUEST", "请求非法", 400)
@@ -878,6 +964,32 @@ def handle(handler, ctx, parsed):
         data["host"] = _host_info(ctx)
         j(200, {"ok": True, "code": "OK", "data": data})
         return
+
+    # ---- 一次性票据下载（V4.9.6：凭证不进 URL；先于会话凭证校验）----
+    if path == "/api/m/download" and handler.command == "GET":
+        qs = urllib.parse.parse_qs(parsed.query)
+        ticket = qs.get("ticket", [""])[0]
+        if ticket:
+            entry = mgr.pop_dl_ticket(ticket)
+            if entry is None:
+                err("UNTRUSTED", "下载票据无效或已过期，请刷新列表重试")
+                return
+            tsid, tfid, _exp = entry
+            f = mgr.outbox_file(tsid, tfid)
+            if f is None:
+                err("UNTRUSTED", "文件不存在或未发送给本设备")
+                return
+            p = Path(f["path"])
+            if not p.is_file():
+                err("BAD_REQUEST", "文件已被移动或删除", 404)
+                return
+            complete = _serve_file_range(handler, p)
+            if complete and f.get("transfer_id") and getattr(ctx, "router", None):
+                ctx.router.mark_fetched(f["transfer_id"],
+                                        f.get("target_device_id", "") or
+                                        (mgr.sessions.get(tsid) or {}).get("device_id", ""),
+                                        tfid)
+            return
 
     # ---- 以下全部需要会话凭证 ----
     token = handler.headers.get("X-M-Token", "") or \
@@ -971,6 +1083,19 @@ def handle(handler, ctx, parsed):
             "chunk_size": MOBILE_CHUNK}})
         return
 
+    if path == "/api/m/dlticket" and handler.command == "POST":
+        body = handler._read_json_body() or {}
+        fid = str(body.get("id", ""))
+        if not core.is_valid_file_id(fid):
+            err("BAD_REQUEST", "文件标识非法", 400)
+            return
+        if mgr.outbox_file(sess["id"], fid) is None:
+            err("UNTRUSTED", "文件不存在或未发送给本设备")
+            return
+        j(200, {"ok": True, "code": "OK",
+                "data": {"ticket": mgr.new_dl_ticket(sess["id"], fid)}})
+        return
+
     if path == "/api/m/files" and handler.command == "GET":
         j(200, {"ok": True, "code": "OK", "data": {"files": mgr.outbox(sess["id"])}})
         return
@@ -1036,10 +1161,13 @@ def handle(handler, ctx, parsed):
             offset = int(qs.get("offset", ["-1"])[0])
         except ValueError:
             offset = -1
-        length = int(handler.headers.get("Content-Length", 0) or 0)
-        if not core.is_valid_file_id(uid) or offset < 0:
-            handler._drain_body(length)
-            err("BAD_REQUEST", "上传标识或偏移非法", 400)
+        try:
+            length = int(handler.headers.get("Content-Length", 0) or 0)
+        except (TypeError, ValueError):
+            length = -1
+        if not core.is_valid_file_id(uid) or offset < 0 or length < 0:
+            handler._drain_body(length if length > 0 else 0)
+            err("BAD_REQUEST", "上传标识、偏移或长度非法", 400)
             return
         ok, code, data = mgr.upload_chunk(sess, uid, offset, handler.rfile, length)
         if not ok:
@@ -1132,7 +1260,7 @@ def _serve_file_range(handler, p: Path) -> bool:
             f.seek(start)
             remaining = length
             while remaining > 0:
-                chunk = f.read(min(65536, remaining))
+                chunk = f.read(min(1024 * 1024, remaining))   # V4.9.6：64KB→1MB，局域网吞吐翻倍
                 if not chunk:
                     break
                 handler.wfile.write(chunk)
@@ -1326,7 +1454,7 @@ async function pair(code){const name=$('devname').value.trim()||guessName();try{
 async function resume(){const r=await fetch('/api/m/resume_session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:S.cred})});const d=await r.json();if(!r.ok){const e=new Error(d.msg||'恢复失败');e.code=d.code;throw e;}saveIdentity(d.data);enter(d.data);}
 function enter(data){$('pair').classList.add('hidden');$('app').classList.remove('hidden');if(data&&data.host)$('hostline').textContent=data.host.name+' · '+data.host.platform_label+' · '+data.host.version;$('sessinfo').textContent='已接入 · '+(data&&data.name?data.name+' · ':'')+'身份长期保存于本浏览器';refreshInfo();refreshFiles();restoreUploads();refreshDevs();refreshInbox();}
 async function refreshInfo(){try{const d=await api('/api/m/info');$('policy').textContent='接收策略：'+d.policy_label;$('hostline').textContent=d.host.name+' · '+d.host.platform_label+' · '+d.host.version;}catch(e){}}
-async function refreshFiles(){try{const d=await api('/api/m/files');const box=$('downloads');if(!d.files.length){box.innerHTML='<p class="muted">暂无文件。在电脑端「手机互传」窗口选择文件推送给本设备。</p>';return;}box.innerHTML='';for(const f of d.files){const div=document.createElement('div');div.className='file';const nm=document.createElement('span');nm.className='nm';nm.textContent=f.name;const sz=document.createElement('span');sz.className='sz';sz.textContent=fmt(f.size);div.append(nm,sz);if(f.exists){const a=document.createElement('a');a.textContent='下载';a.href='/api/m/download?id='+encodeURIComponent(f.id)+'&token='+encodeURIComponent(S.token);a.download=f.name;div.append(a);}else{const t=document.createElement('span');t.className='tag err';t.textContent='已失效';div.append(t);}box.append(div);}}catch(e){}}
+async function refreshFiles(){try{const d=await api('/api/m/files');const box=$('downloads');if(!d.files.length){box.innerHTML='<p class="muted">暂无文件。在电脑端「手机互传」窗口选择文件推送给本设备。</p>';return;}box.innerHTML='';for(const f of d.files){const div=document.createElement('div');div.className='file';const nm=document.createElement('span');nm.className='nm';nm.textContent=f.name;const sz=document.createElement('span');sz.className='sz';sz.textContent=fmt(f.size);div.append(nm,sz);if(f.exists){const a=document.createElement('a');a.textContent='下载';a.href='#';a.download=f.name;a.onclick=async(ev)=>{ev.preventDefault();try{const t=await api('/api/m/dlticket',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:f.id})});const link=document.createElement('a');link.href='/api/m/download?id='+encodeURIComponent(f.id)+'&ticket='+encodeURIComponent(t.ticket);link.download=f.name;document.body.append(link);link.click();link.remove();}catch(e){toast('下载失败：'+e.message);}};div.append(a);}else{const t=document.createElement('span');t.className='tag err';t.textContent='已失效';div.append(t);}box.append(div);}}catch(e){}}
 // ---- V4.9 统一设备列表与多目标（规范 §52/§92）----
 const SEL=new Set();let DEVS=[];let HOSTDEV='';const OFFWARN={};
 async function refreshDevs(){try{const d=await api('/api/m/devices');DEVS=d.devices||[];

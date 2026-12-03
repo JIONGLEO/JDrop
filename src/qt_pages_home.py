@@ -17,7 +17,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
                                QScrollArea, QStackedWidget, QProgressBar, QComboBox,
-                               QFileDialog, QInputDialog, QSizePolicy, QMenu)
+                               QFileDialog, QInputDialog, QSizePolicy, QMenu, QLineEdit)
 
 import lan_core as core
 import network_tools
@@ -177,6 +177,11 @@ class HomePage(QWidget):
         self.pending_lbl.setCursor(Qt.PointingHandCursor)
         self.pending_lbl.mousePressEvent = lambda e: self._clear_pending()
         lay.addWidget(self.pending_lbl)
+        # V4.9.6：文件可携带文字备注（随传输送达，双方记录页显示）
+        self.note_input = QLineEdit()
+        self.note_input.setPlaceholderText("备注（随文件发送，可选，最多 200 字）")
+        self.note_input.setMaxLength(200)
+        lay.addWidget(self.note_input)
 
         # 设备选择
         h = QLabel("选择接收设备")
@@ -263,6 +268,13 @@ class HomePage(QWidget):
         self.ttl_label = QLabel()
         self.ttl_label.setObjectName("muted")
         ql.addWidget(self.ttl_label)
+        # V4.9.6：UDP 发现端口被占的可见警告（不占 err 页——手机配对仍可用）
+        self.lan_warn = QLabel()
+        self.lan_warn.setObjectName("muted")
+        self.lan_warn.setWordWrap(True)
+        self.lan_warn.setStyleSheet("color: #B7791F;")
+        self.lan_warn.hide()
+        ql.addWidget(self.lan_warn)
         r1 = QHBoxLayout()
         self.copy_btn = button("复制地址", "soft", icon="copy", fixed_width=100)
         self.copy_btn.clicked.connect(self._copy_url)
@@ -378,10 +390,13 @@ class HomePage(QWidget):
             self.win.toast("请先选择至少一台在线设备")
             return
         names = {d["id"]: d["name"] for d in self.be.device_directory()}
+        note = self.note_input.text().strip()
         self.be.build_and_start_async(list(self.pending),
-                                      {t: {"name": names.get(t, t)} for t in targets})
+                                      {t: {"name": names.get(t, t)} for t in targets},
+                                      message=note)
         self.win.toast(f"已提交发送给 {len(targets)} 台设备")
         self._clear_pending()
+        self.note_input.clear()
 
     def _send_text(self):
         targets = self._online_selected()
@@ -474,8 +489,7 @@ class HomePage(QWidget):
     def _dev_menu(self, row, pos):
         dev = row.dev
         mm = QMenu(self)
-        mm.addAction("查看消息", lambda: self._open_chat(dev["id"]))
-        mm.addAction("查看往来传输文件", lambda: self._peer_records(dev))
+        mm.addAction("查看往来记录", lambda: self._open_chat(dev["id"]))
         mm.addAction("备注", lambda: self._edit_note(dev))
         mm.addAction("从首页删除", lambda: self._hide_dev(dev))
         mm.exec(row.mapToGlobal(pos))
@@ -498,7 +512,6 @@ class HomePage(QWidget):
         save_config(self.be.cfg)
         self._dev_sig = ""
         self.refresh_devices()
-        self.win.msg_page.refresh_list()
         self.win.toast("备注已保存" if val else "备注已清除")
 
     def _hide_dev(self, dev):
@@ -512,12 +525,11 @@ class HomePage(QWidget):
         self.win.toast("已从首页删除；设置 → 局域网设备中仍可检测并恢复显示")
 
     def _open_chat(self, did: str):
+        """V4.9.6：双击设备直达记录页（按对方过滤往来记录；对话弹窗已删除）。"""
         dev = next((d for d in self.be.device_directory() if d["id"] == did), None)
         if dev is None:
             return
-        # V4.9.5：会话已原子改名为长期 device_id，直接用 did 作键
-        # （旧实现 web:sid 打开空会话、历史看不到、再发消息分裂平行会话）
-        self.win.goto_chat(did)
+        self.win.goto_records(peer_name=dev.get("name", ""))
 
     # ------------------------------------------------------------------
     # 接收请求 / 正在传输
@@ -650,8 +662,11 @@ class HomePage(QWidget):
         show = tasks[:3]
         # V4.9.5：任务集合/状态不变时只原位更新进度条，不重建行——
         # 旧实现每 120ms 全量重建，"取消"按钮点击丢失
+        # V4.9.6：签名纳入文件数与目标名——目录传输中途追加文件、
+        # incoming_views 目标改名时行标签不再陈旧
         sig = tuple((t.get("task_id", ""), t.get("status", ""),
-                     t.get("direction", "")) for t in show)
+                     t.get("direction", ""), len(t.get("files", [])),
+                     t.get("target_name", "")) for t in show)
         if sig != getattr(self, "_act_sig", None):
             self._act_sig = sig
             self._act_rows = {}
@@ -738,6 +753,16 @@ class HomePage(QWidget):
             self.err_label.setText("未找到可用局域网地址（网线/Wi-Fi 未连接？）\n连接网络后重试。")
             self.qr_stack.setCurrentIndex(2)
             return
+        # V4.9.6：UDP 发现端口被占（监听失败）在首页可见——旧实现只写诊断文本，
+        # 用户"搜不到局域网设备"却毫无提示。不占 err 页，手机配对二维码保持可用
+        lis = getattr(self.be.discovery, "listen_error", "")
+        ready = getattr(self.be.discovery, "listen_ready", False)
+        if lis or not ready:
+            self.lan_warn.setText("⚠ 局域网发现不可用：" + (lis or "发现端口未就绪") +
+                                  "。通常是 UDP 39876 被其他程序占用，排查后重启 JDrop。")
+            self.lan_warn.show()
+        else:
+            self.lan_warn.hide()
         st = self.be.mobile.pair_status()
         if not st["active"]:
             # 过期/兑换后自动轮换，无需手动刷新

@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """
 single_instance.py — JDrop V4.7.2 跨版本互斥与旧实例清理逻辑
 
@@ -44,7 +44,7 @@ PRODUCT_NAME = "JDrop"
 PRODUCT_NAMES = ("JDrop", "JDrop局域网传输", "视频局域网传输助手")
 LEGACY_PRODUCT_NAME = "视频局域网传输助手"
 AUTHOR = "小囧同学"
-CURRENT_VERSION = "4.9.5.0"
+CURRENT_VERSION = "4.9.6.0"
 
 # V4.7.1（V47-03）：短产品名 "JDrop" 不得再用子串匹配兜底，否则任何路径含
 # "JDrop" 的第三方进程（JDropHelper.exe、D:\JDrop_fork\build\x.exe）都会被误杀。
@@ -513,15 +513,91 @@ def acquire_mutex() -> Optional[object]:
     :return: 锁句柄；``None`` 表示已有实例持有，调用方应改走唤起流程。
     """
     if sys.platform != "win32":
-        # 非 Windows 兜底文件锁（本轮仅交付 Windows，保留容错分支）
-        lock_path = Path(__file__).resolve().parent.parent / ".lan_drop.lock"
+        # V4.9.6：非 Windows 改文件锁（旧实现是普通 open("w")，无互斥语义，
+        # 两个实例都能打开成功），锁文件放用户数据目录（.app 内 src 目录可能不可写）
         try:
-            fh = open(lock_path, "w")
+            import user_data
+            lock_dir = user_data.data_dir()
+        except Exception:
+            lock_dir = Path(__file__).resolve().parent.parent
+        lock_path = lock_dir / ".lan_drop.lock"
+        try:
+            lock_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        try:
+            fcntl = None
+            try:
+                import fcntl as _fcntl
+                fcntl = _fcntl
+            except ImportError:
+                pass
+            fh = open(lock_path, "a+")
+        except OSError:
+            fh = None
+        if fh is None:
+            # 无法创建锁文件：允许启动（返回无操作占位），不误判"已有实例"
+            class _NoLock:
+                def close(self):
+                    pass
+            return _NoLock()
+        if fcntl is not None:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                fh.close()
+                return None  # 已有实例持有锁
+        else:
+            # 无 fcntl 的平台：O_EXCL 独占创建（进程退出时释放）
+            fh.close()
+
+            def _try_excl():
+                fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(fd, str(os.getpid()).encode())
+                os.close(fd)
+            for _attempt in range(2):
+                try:
+                    _try_excl()
+                    class _ExclLock:
+                        path = lock_path
+
+                        def close(self):
+                            try:
+                                self.path.unlink()
+                            except OSError:
+                                pass
+                    return _ExclLock()
+                except OSError:
+                    # 锁文件已存在：持有者若已死亡则清除重试一次（防崩溃残留死锁）
+                    try:
+                        old = lock_path.read_text().strip()
+                        pid = int(old) if old.isdigit() else 0
+                        alive = False
+                        if pid > 0:
+                            if pid == os.getpid():
+                                alive = True   # 本进程已持锁（同进程内再次获取）
+                            else:
+                                try:
+                                    os.kill(pid, 0)
+                                    alive = True
+                                except PermissionError:
+                                    alive = True
+                                except OSError:
+                                    alive = False
+                        if alive:
+                            return None  # 已有实例
+                        lock_path.unlink(missing_ok=True)
+                    except OSError:
+                        return None
+            return None
+        try:
+            fh.seek(0)
+            fh.truncate()
             fh.write(str(os.getpid()))
             fh.flush()
-            return fh
         except OSError:
-            return None
+            pass
+        return fh
 
     k32 = ctypes.windll.kernel32
     ERROR_ALREADY_EXISTS = 183
@@ -581,13 +657,33 @@ def _wait_for_exit(handle, timeout: float) -> bool:
     return False
 
 
+# V4.9.6：应用内更新/升级链路可注入 IPC 退出钩子（优先于窗口消息）。
+# 由宿主（qt_app / launcher）在导入后设置；为 None 时退回窗口消息方案。
+IPC_QUIT_HOOK = None
+
+_WM_QUIT_MSG = None
+
+
+def _force_quit_msg() -> int:
+    """注册自定义"强制退出"窗口消息。托盘模式下 WM_CLOSE 会被 closeEvent 吞掉
+    （e.ignore()+hide），旧实现 request_exit 5 秒必然超时后被强杀。"""
+    global _WM_QUIT_MSG
+    if _WM_QUIT_MSG is None:
+        try:
+            _WM_QUIT_MSG = int(ctypes.windll.user32.RegisterWindowMessageW("JDropForceQuit"))
+        except Exception:
+            _WM_QUIT_MSG = 0x0010  # 退回 WM_CLOSE
+    return _WM_QUIT_MSG
+
+
 def _request_graceful_exit(pid: int) -> None:
-    """向该旧实例的应用窗口发送正常关闭请求。"""
+    """向该旧实例的应用窗口发送退出请求：自定义消息（Qt 原生过滤器识别）+ WM_CLOSE 兜底。"""
     user = ctypes.windll.user32
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
     user.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
     user.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    quit_msg = _force_quit_msg()
 
     @callback_type
     def notify(hwnd, _):
@@ -597,7 +693,8 @@ def _request_graceful_exit(pid: int) -> None:
             title = ctypes.create_unicode_buffer(256)
             user.GetWindowTextW(hwnd, title, len(title))
             if any(title.value.startswith(name) for name in PRODUCT_NAMES):
-                user.PostMessageW(hwnd, 0x0010, 0, 0)
+                user.PostMessageW(hwnd, quit_msg, 0, 0)
+                user.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE 兜底（旧版无过滤器）
         return True
 
     user.EnumWindows(notify, 0)
@@ -607,12 +704,21 @@ def request_exit(pid: int, timeout: float = 5.0) -> bool:
     """
     请求正常退出并等待退出。返回是否在超时内退出。
 
-    仅打开查询/同步权限，不执行强制终止；进程不存在或权限不足返回 False。
+    V4.9.6：优先走 IPC quit 钩子（真实退出，托盘 hide 不再挡路），
+    失败退回窗口消息。仅打开查询/同步权限，不执行强制终止。
     """
     handle = _open_process(pid)
     if not handle:
         return False
     try:
+        hook = IPC_QUIT_HOOK
+        if hook is not None:
+            try:
+                hook()
+            except Exception:
+                pass
+            if _wait_for_exit(handle, min(timeout, 3.0)):
+                return True
         _request_graceful_exit(pid)
         return _wait_for_exit(handle, timeout)
     finally:

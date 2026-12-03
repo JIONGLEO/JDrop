@@ -50,6 +50,9 @@ class GatewayLink:
         self.pending_offer: dict = {}  # gw_id -> {secret, fp, name}（待本机确认）
         self._proposed: dict = {}      # gw_id -> 本机发起的固定 secret（重试不变）
         self._nonce: dict = {}
+        self._boot_ts = time.time()   # V4.9.6：nonce 表内存态，重启清空——
+        # 早于启动时间 30s 窗口的签名一律拒绝，消除重启后的 30s 重放窗口
+        self._recover_fail: dict = {}  # gw_id -> [失败次数, 封禁截止]（恢复码限速）
         self._trust_asked: set = set()
         self._stop = threading.Event()
         threading.Thread(target=self._loop, daemon=True).start()
@@ -128,6 +131,9 @@ class GatewayLink:
             tsf = float(ts)
             # V4.9.5：NaN 会让 abs(...) > 30 恒 False，时间窗被永久绕过
             if not math.isfinite(tsf) or abs(time.time() - tsf) > 30:
+                return None
+            # V4.9.6：拒绝早于本进程启动窗口的签名（nonce 表重启已清空的补偿）
+            if tsf < self._boot_ts - 35:
                 return None
         except ValueError:
             return None
@@ -225,6 +231,8 @@ class GatewayLink:
                 for d in self.remote.values():
                     if d["gateway_id"] == peer["id"]:
                         d["state"] = "offline"
+                        # V4.9.6：异常路径同样记录离线时刻，7 天驱逐才能生效
+                        d.setdefault("offline_since", time.time())
             return
         if res.get("ok"):
             self._merge(peer["id"], res.get("data", {}).get("devices", []))
@@ -408,6 +416,12 @@ class GatewayLink:
             visited = list(req.get("visited", []))
             tid = str(req.get("transfer_id", ""))
             target = str(req.get("target_device_id", ""))
+            # V4.9.6：sender_id 绑定校验——非空、限长、且不得冒充本网关已登记设备
+            sender_id = str(req.get("sender_id", ""))
+            if not sender_id or len(sender_id) > 128 \
+                    or sender_id in ctx.mobile.registry.devices:
+                j(403, {"ok": False, "msg": "sender_id 非法"})
+                return
             if ctx.cfg["device_id"] in visited or len(visited) >= MAX_HOPS:
                 j(403, {"ok": False, "msg": "防环：跳数超限或环路"})
                 return
@@ -425,7 +439,7 @@ class GatewayLink:
                 j(200, {"ok": True, "data": {"transfer_id": tid}})
                 return
             visited.append(ctx.cfg["device_id"])
-            tr = ctx.router.create(str(req.get("sender_id", "")), "web-relay",
+            tr = ctx.router.create(sender_id, "web-relay",
                                    req.get("files", []), [target], tid=tid)
             if tr.get("error"):
                 j(403, {"ok": False, "msg": tr["error"]})
@@ -462,6 +476,13 @@ class GatewayLink:
             if not ok_name or not safe_name:
                 j(400, {"ok": False, "msg": "文件名非法"})
                 return
+            # V4.9.6：分块文件名必须与 relay_init 声明一致——否则同一 fi 可被
+            # 交替写入两个名字，fmeta["path"] 指向最后写入者，finish 校验被绕过
+            declared_ok, declared_safe, _r = core.sanitize_received_name(
+                str(fmeta.get("name", "")))
+            if not declared_ok or safe_name != declared_safe:
+                j(400, {"ok": False, "msg": "文件名与任务声明不一致"})
+                return
             d = ctx.router._dir(tid) / str(fi)
             d.mkdir(parents=True, exist_ok=True)
             # V4.9.5：按文件索引隔离子目录，保留原始文件名
@@ -494,7 +515,11 @@ class GatewayLink:
                     j(400, {"ok": False, "msg": "分块不完整"})
                     return
                 declared = str(f.get("sha256", ""))
-                if declared and core.sha256_file(p) != declared:
+                # V4.9.6：sha 缺失即拒绝——受信网关省略摘要不能再跳过完整性校验
+                if not declared:
+                    j(400, {"ok": False, "msg": "缺少文件摘要，拒绝交付"})
+                    return
+                if core.sha256_file(p) != declared:
                     j(400, {"ok": False, "msg": "文件摘要校验失败"})
                     return
             ctx.router.dispatch(tid)
@@ -519,6 +544,12 @@ class GatewayLink:
             return
 
         if path == "/api/gw/recover_exec":
+            # V4.9.6：恢复码穷举防护——按网关失败计数指数退避（60s 起，上限 10 分钟）
+            now_t = time.time()
+            fail = self._recover_fail.get(gw_id, [0, 0])
+            if now_t < fail[1]:
+                j(429, {"ok": False, "msg": "尝试过于频繁，请稍后再试"})
+                return
             req = json.loads(body or b"{}")
             digest = str(req.get("code_hash", ""))
             token = secrets.token_urlsafe(32)
@@ -534,8 +565,12 @@ class GatewayLink:
                         dev = d
                         break
                 if dev is None:
+                    fail[0] += 1
+                    fail[1] = now_t + min(60 * fail[0], 600)
+                    self._recover_fail[gw_id] = fail
                     j(403, {"ok": False, "msg": "恢复码无效或过期"})
                     return
+                self._recover_fail.pop(gw_id, None)
                 dev["recovery_hash"] = ""
                 dev["recovery_expires"] = 0
                 if not ctx.mobile.registry.rotate_credential(
@@ -543,7 +578,8 @@ class GatewayLink:
                     j(403, {"ok": False, "msg": "设备已吊销"})
                     return
                 dev["gen"] = int(dev.get("gen", 1)) + 1
-                dev["last_gateway"] = str(req.get("new_gateway", ""))
+                # V4.9.6：new_gateway 限长防持久化文件膨胀
+                dev["last_gateway"] = str(req.get("new_gateway", ""))[:128]
                 if req.get("name"):
                     dev["name"] = core.clamp_display_name(req["name"], dev["name"])
                 # 旧网关路由失效：删除本地会话，待领取文件保留待原页面领取

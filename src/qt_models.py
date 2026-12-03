@@ -536,9 +536,13 @@ def build_received_rows() -> list:
     for rid, r in load_json(RECV_RECORDS_PATH, {}).items():
         path = r.get("path", "")
         missing = (not path) or (not Path(path).exists())
+        sub = f"来自 {r.get('from', '')} · {r.get('time', '')} · {human_size(r.get('size', 0))}"
+        note = str(r.get("note", "") or "").strip()
+        if note:
+            sub += f" · 备注：{note}"   # V4.9.6：随文件携带的文字备注
         rows.append({
             "kind": "received", "rid": rid, "title": r.get("name", ""),
-            "subtitle": f"来自 {r.get('from', '')} · {r.get('time', '')} · {human_size(r.get('size', 0))}",
+            "subtitle": sub,
             "status": "", "path": path, "missing": missing,
             "unread": bool(r.get("unread")), "time": r.get("time", ""),
         })
@@ -555,6 +559,9 @@ def build_sent_rows() -> list:
         pill = {"发送失败": "失败", "已取消": "已取消"}.get(st, "")
         reason = r.get("fail_reason", "")
         sub = f"发给 {r.get('target_name', '')} · {r.get('time', '')} · {human_size(r.get('size', 0))}"
+        note = str(r.get("note", "") or "").strip()
+        if note:
+            sub += f" · 备注：{note}"   # V4.9.6：随文件携带的文字备注
         if reason and pill:
             sub += f" · {reason}"
         rows.append({
