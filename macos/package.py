@@ -1,4 +1,4 @@
-﻿"""JDrop V4.9.8 macOS .app 组装（可在任意平台执行）。
+﻿"""JDrop V4.9.9 macOS .app 组装（可在任意平台执行）。
 
 V4.8.4 起改为「原生运行时 + 脚本启动器」方案：
 - Python 3.13 原生运行时来自 python-build-standalone（install_only，可重定位）；
@@ -22,7 +22,7 @@ from PIL import Image
 
 BASE = Path(__file__).resolve().parents[1]
 DEPS = BASE / "build/mac/deps"
-VERSION = "4.9.8"
+VERSION = "4.9.9"
 TITLE = "JDrop · 局域网传输助手"
 SHORT_TITLE = "JDrop"
 EXEC_NAME = "JDrop"
@@ -80,15 +80,25 @@ def package(arch):
             content = file.read_bytes()
             ast.parse(content)
             put("Resources/src/" + file.name, content)
+        # V4.9.9：品牌资产单一来源——app_icon.png（Web/托盘用）+ brand/master.svg
+        # + brand/menubar_template.png；排除可再生成的 app_icon_*.png / .ico / .icns 副本
         for file in sorted((BASE / "resources").rglob("*")):
-            if file.is_file() and file.suffix.lower() in {".png", ".svg"}:
-                put("Resources/" + file.relative_to(BASE).as_posix(), file.read_bytes())
+            if not file.is_file() or file.suffix.lower() not in {".png", ".svg"}:
+                continue
+            rel = file.relative_to(BASE).as_posix()
+            name_l = file.name.lower()
+            if name_l.startswith("app_icon_") or name_l == "app_icon.ico":
+                continue
+            put("Resources/" + rel, file.read_bytes())
         with tarfile.open(runtime, "r:gz") as archive:
             for member in archive:
                 name = member.name.removeprefix("python/")
                 if (member.isdir() or name.startswith(("include/", "share/man/", "lib/pkgconfig/", "lib/python3.13/config-"))
                     or (name.startswith("bin/") and name not in ("bin/python3.13", "bin/python3", "bin/python"))
-                    or "/site-packages/pip" in name or name.endswith((".pyc", ".a"))):
+                    or "/site-packages/pip" in name or name.endswith((".pyc", ".a"))
+                    # V4.9.9：运行时瘦身——无用标准库（不涉及 ssl/网络/哈希）
+                    or name.startswith(("lib/python3.13/idlelib/", "lib/python3.13/test/",
+                                        "lib/python3.13/turtledemo/", "lib/python3.13/ensurepip/"))):
                     continue
                 if member.issym():
                     put("Resources/runtime/" + name, member.linkname.encode(), stat.S_IFLNK | 0o777)
@@ -114,6 +124,38 @@ def package(arch):
                         if category not in ("platlib", "purelib"):
                             continue
                         name = rel
+                    # V4.9.9 瘦身：Qt 模块白名单（应用仅用 Widgets/Gui/Core/Svg，
+                    # 保留 Network 作为潜在间接依赖）+ 插件/翻译/绑定最小集；
+                    # 剔除 Quick/Qml/Pdf/Multimedia 等未用大模块与 .pyi/示例/测试
+                    if name.startswith("PySide6/Qt6/lib/"):
+                        keep = ("libQt6Core.", "libQt6Gui.", "libQt6Widgets.",
+                                "libQt6Svg.", "libQt6Network.", "libQt6DBus.",
+                                "libQt6Bundled", "libQt6UiTools" )
+                        if not name.split("/")[-1].startswith(keep):
+                            continue
+                    if name.startswith("PySide6/Qt6/plugins/"):
+                        plat_keep = ("platforms/libqcocoa", "platforms/libqminimal",
+                                     "styles/libqmacstyle", "imageformats/libqjpeg",
+                                     "imageformats/libqgif", "imageformats/libqico",
+                                     "imageformats/libqsvg", "iconengines/libqsvgicon")
+                        if not any(name.endswith(k.split("/", 1)[1]) and
+                                   name.startswith("PySide6/Qt6/plugins/" + k.split("/", 1)[0])
+                                   for k in plat_keep):
+                            continue
+                    if name.startswith("PySide6/Qt6/translations/") and \
+                            "qtbase_zh_CN" not in name:
+                        continue
+                    if name.startswith("PySide6/") and name.endswith(".pyi"):
+                        continue
+                    bind = name.split("/")[-1]
+                    if name.startswith("PySide6/") and name.endswith(".so") and \
+                            "shiboken6" not in name and \
+                            bind.split(".")[0] not in ("QtCore", "QtGui", "QtWidgets",
+                                                       "QtSvg", "QtNetwork"):
+                        continue
+                    if "/test/" in name or "/tests/" in name or \
+                            name.endswith(".dist-info/RECORD"):
+                        continue
                     put("Resources/runtime/lib/python3.13/site-packages/" + name, archive.read(item),
                         0o100755 if name.endswith((".so", ".dylib")) else 0o100644)
     with zipfile.ZipFile(temp) as check:

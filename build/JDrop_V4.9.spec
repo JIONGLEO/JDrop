@@ -16,6 +16,9 @@ datas = [
     (os.path.join(RES, "tray_ask.png"), "."),
     (os.path.join(RES, "tray_transfer.png"), "."),
     (os.path.join(RES, "tray_unread.png"), "."),
+    # V4.9.9：官方品牌资产整目录打包（单文件条目同 dest 会相互覆盖——
+    # 曾导致 _MEI 里 JDrop_Logo_V2.png 的内容实为 ICO）
+    (os.path.join(RES, "brand"), os.path.join("resources", "brand")),
 ]
 for sub in ("avatars", "avatar_previews"):
     src = os.path.join(RES, sub)
@@ -58,6 +61,7 @@ a = Analysis(
         "mobile_web", "update_checker", "qt_mobile_dialog", "qt_update_dialog", "segno",
         "device_registry", "transfer_router", "gateway_link", "qt_pages_home",
         "PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtSvg",
+        "brand_png_b64",   # V4.9.9：官方 PNG 内嵌兜底（logo.py 三级降级第 2 级）
     ],
     hookspath=[],
     hooksconfig={},

@@ -76,8 +76,46 @@ step("记录页五页签", lambda: [win.transfer_page.seg.set_current(k) or
                               win.transfer_page.refresh()
                               for k in ("active", "received", "sent", "failed",
                                         "messages")])
-step("双击设备直达记录页", lambda: (win.goto_records(peer_name="X"),
-                                   win.transfer_page.set_peer_filter(None)))
+# V4.9.9：全页面实渲染（grab 强制 paint，含 Delegate）+ 设备页离线/在线
+# 手机状态 + 更新日志弹窗——P0 回归（setForeground(str) 类 API 误用）拦截
+from qt_pages_devices import DevicesPage
+
+def _grab(w, name):
+    w.grab().save(str(TMP / f"{name}.png"))
+
+step("设备页实渲染", lambda: (win.switch("devices"),
+                              _grab(win.devices_page, "page_devices")))
+step("设备页-在线手机渲染", lambda: (
+    setattr(be.mobile, "snapshot",
+            lambda: [{"id": "s1", "device_id": "d1", "name": "在线手机",
+                      "ip": "192.168.1.50", "online": True, "transferring": False}]),
+    win.devices_page.refresh_web_devices(),
+    win.devices_page.grab().save(str(TMP / "page_devices_online.png"))))
+step("设备页-离线手机渲染(P0回归)", lambda: (
+    setattr(be.mobile, "snapshot",
+            lambda: [{"id": "s1", "device_id": "d1", "name": "在线手机",
+                      "ip": "192.168.1.50", "online": True, "transferring": False},
+                     {"id": "s2", "device_id": "d2", "name": "离线手机",
+                      "ip": "192.168.1.51", "online": False, "transferring": False}]),
+    win.devices_page.refresh_web_devices(),
+    win.devices_page.web_list.item(1).setSelected(True),
+    _grab(win.devices_page, "page_devices_offline")))
+step("设备页-忘记设备", lambda: win.devices_page._forget("s2"))
+step("首页实渲染", lambda: (win.switch("transfer"), _grab(win.home_page, "page_home")))
+step("记录页实渲染", lambda: (win.switch("records"), _grab(win.transfer_page, "page_records")))
+step("设置页实渲染", lambda: (win.switch("settings"), _grab(win.settings_page, "page_settings")))
+step("更新日志弹窗渲染", lambda: (win.open_changelog(),
+                                  _grab(win._changelog, "dlg_changelog"),
+                                  win._changelog.close()))
+step("消息页签实渲染", lambda: (win.transfer_page.seg.set_current("messages"),
+                                win.transfer_page.refresh(),
+                                _grab(win.transfer_page, "page_messages")))
+step("深色全页面渲染", lambda: (
+    win.apply_theme("dark", save=False),
+    _grab(win.home_page, "page_home_dark"),
+    _grab(win.transfer_page, "page_transfer_dark"),
+    _grab(win.devices_page, "page_devices_dark")))
+step("浅色恢复", lambda: win.apply_theme("light", save=False))
 # V4.9.7.2：头像设备行（frozen 冷启动 ImportError 回归——avatar_pixmap 必须
 # 来自 qt_widgets；构造+set_theme 双路径强制执行头像分支）
 from qt_pages_home import _DeviceRow

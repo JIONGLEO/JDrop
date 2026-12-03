@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -74,16 +75,34 @@ def is_newer(remote: str, local: str = core.APP_VERSION) -> bool:
 
 
 def install_dir() -> Path | None:
-    """安装版判定：exe 同目录有 JDropLauncher.exe。
-
-    V4.9.5：不再强制要求 install.json——Inno 安装链只释放两个 exe，
-    旧判定把全新安装版误判为便携版，应用内更新整体失效。"""
+    """安装版判定：
+    - Windows：exe 同目录有 JDropLauncher.exe（V4.9.5 起）；
+    - macOS（V4.9.9）：脚本位于 *.app/Contents/Resources/src 下即视为安装版，
+      返回 .app 所在目录（升级 ZIP 下载到用户 updates 目录，不写 /Applications）。"""
+    if sys.platform == "darwin":
+        try:
+            p = Path(__file__).resolve()
+            parts = p.parts
+            for i, seg in enumerate(parts):
+                if seg.endswith(".app"):
+                    return p.parents[len(parts) - i - 2]
+        except Exception:
+            return None
+        return None
     if not getattr(sys, "frozen", False):
         return None
     d = Path(sys.executable).parent
     if (d / "JDropLauncher.exe").is_file():
         return d
     return None
+
+
+def asset_name_for_platform(version: str) -> str:
+    """V4.9.9：按平台返回对应安装资产名（mac zip 按 CPU 架构）。"""
+    if sys.platform == "darwin":
+        arch = "arm64" if platform.machine() == "arm64" else "x86_64"
+        return f"JDrop_V{version.lstrip('vV')}_macOS_{arch}.zip"
+    return "JDrop.exe"
 
 
 def updates_dir() -> Path:
@@ -198,15 +217,17 @@ class UpdateChecker:
         info = self.latest
         ver = info.get("version", "new")
         assets = info.get("assets", {})
-        url = assets.get("JDrop.exe", "")
+        # V4.9.9：按平台选择资产（mac 为双架构 zip，Windows 为 JDrop.exe）
+        asset = asset_name_for_platform(ver)
+        url = assets.get(asset, "")
         sums_url = assets.get("SHA256SUMS.txt", "")
         if not url:
             self.state = "available"
             self.ctx.event_queue.put({"type": "update_error",
-                                      "error": "该版本未提供 JDrop.exe 资产"})
+                                      "error": f"该版本未提供 {asset} 资产"})
             return
-        dest = updates_dir() / f"JDrop_{ver}.exe"
-        part = dest.with_suffix(".exe.part")
+        dest = updates_dir() / asset
+        part = dest.with_suffix(dest.suffix + ".part")
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA})
             with _opener().open(req, timeout=DOWNLOAD_TIMEOUT) as resp:
@@ -237,7 +258,7 @@ class UpdateChecker:
                     text = resp2.read(64 * 1024).decode("utf-8", "ignore")
                 for line in text.splitlines():
                     parts = line.split()
-                    if len(parts) >= 2 and parts[1].lstrip("*") == "JDrop.exe":
+                    if len(parts) >= 2 and parts[1].lstrip("*") == asset:
                         expected = parts[0].strip().lower()
                         break
             if not expected:
@@ -261,12 +282,22 @@ class UpdateChecker:
 
     # ---------------- 应用（覆盖更新 + 重启） ----------------
     def apply_and_restart(self) -> tuple:
-        """返回 (ok, msg)。ok=True 时调用方应立即退出主程序。"""
+        """返回 (ok, msg)。ok=True 时调用方应立即退出主程序。
+
+        V4.9.9：macOS 不做自动覆盖（独立版本并存，禁止直接替换 /Applications）——
+        下载并校验完成后在 Finder 中显示 ZIP，提示手动解压替换。"""
         d = install_dir()
         if d is None:
             return False, "当前为便携/源码运行，请到 Release 页下载安装版"
         if self.state != "ready" or not Path(self.downloaded_path).is_file():
             return False, "更新包尚未下载完成"
+        if sys.platform == "darwin":
+            try:
+                subprocess.Popen(["open", "-R", self.downloaded_path])
+                return True, ("更新包已下载并校验完成，已在访达中定位。"
+                              "请解压后将新 JDrop.app 拖入「应用程序」替换旧版")
+            except Exception as e:
+                return False, f"打开访达失败：{e}（ZIP 位置：{self.downloaded_path}）"
         launcher = d / "JDropLauncher.exe"
         target = d / "JDrop.exe"
         # 写 pending.json：更新器据此复核 SHA256；若更新中途失败，

@@ -107,7 +107,9 @@ class Backend:
     # ------------------------------------------------------------------
     # V4.9：统一设备目录与路由解析（桌面 / 网页同一语义）
     # ------------------------------------------------------------------
-    def device_directory(self) -> list:
+    def device_directory(self, include_offline_web: bool = False) -> list:
+        """V4.9.9：默认不再把历史（离线）手机混入可选目录——首页/发送目标
+        只列在线设备；离线历史统一在【设备】页管理（include_offline_web=True）。"""
         out = []
         for p in self.discovery.snapshot():
             if p["id"] == self.cfg["device_id"]:
@@ -116,10 +118,11 @@ class Backend:
                         "online": True, "gateway_id": self.cfg["device_id"],
                         "ip": p.get("ip", ""), "port": p.get("port", 0),
                         "version": p.get("version", ""), "platform": p.get("platform", ""),
-                        # V4.9.7：头像随发现报文透出——传输页/消息页签与首页显示一致
                         "avatar_id": p.get("avatar_id", ""),
                         "eye_color_id": p.get("eye_color_id", "")})
         for s in self.mobile.snapshot():
+            if not include_offline_web and not s["online"]:
+                continue
             out.append({"id": s["device_id"], "name": s["name"], "kind": "web",
                         "online": s["online"], "gateway_id": self.cfg["device_id"],
                         "sid": s["id"], "transferring": s.get("transferring", False)})
@@ -428,9 +431,11 @@ class Backend:
         if getattr(self, "_msg_force", False) or \
                 now - getattr(self, "_msg_persist_last", 0.0) >= 1.5:
             self._msg_persist_last = now
-            self._msg_dirty = False
-            self._msg_force = False
-            self.messages._persist()
+            # V4.9.9：仅写盘成功才清除脏标记（失败保留、下轮重试，
+            # 防止"看似已更新、重启后历史回退"）
+            if self.messages._persist():
+                self._msg_dirty = False
+                self._msg_force = False
 
     def update_file_msg(self, task_id, status=None, done=None, path=None, name=None,
                         file_id=None):

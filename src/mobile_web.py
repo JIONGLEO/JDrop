@@ -399,6 +399,33 @@ class MobileWebManager:
                 return sess
         return None
 
+    def forget_session(self, sid: str) -> bool:
+        """V4.9.9：忘记离线历史设备——仅删除会话记录（不吊销长期凭证），
+        设备重新扫码即可回来；清理未完成上传残留。"""
+        with self.lock:
+            s = self.sessions.pop(sid, None)
+            if s is None:
+                return False
+            self._persist()
+        with self.lock:
+            stale_uids = [uid for uid, up in self.uploads.items()
+                          if up.get("sid") == sid]
+        for uid in stale_uids:
+            self._release_upload(uid)
+            for p in (self._part_path(uid), self._meta_path(uid)):
+                try:
+                    if p.exists():
+                        p.unlink()
+                except OSError:
+                    pass
+            with self.lock:
+                self.uploads.pop(uid, None)
+                self._chunk_locks.pop(uid, None)
+        self.ctx.event_queue.put({"type": "mobile_session", "action": "revoked",
+                                  "sid": sid, "device_id": s.get("device_id", ""),
+                                  "name": s.get("name", "")})
+        return True
+
     def revoke(self, sid: str) -> bool:
         with self.lock:
             s = self.sessions.pop(sid, None)

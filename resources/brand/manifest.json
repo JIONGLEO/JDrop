@@ -1,0 +1,111 @@
+{
+ "master": "resources/brand/master.svg",
+ "primary": "#2159D9",
+ "assets": [
+  {
+   "file": "resources/brand/JDrop_Logo_V2.svg",
+   "bytes": 534,
+   "sha256": "21f1b75a51978f370053d14d5d8ac5b543e4f32ebd39a307f03262540f503daf"
+  },
+  {
+   "file": "resources/brand/JDrop_Logo_V2.png",
+   "bytes": 26137,
+   "sha256": "486f18588ef855c7232869f6f49bd89ad0592d6526c309611cfc573f6a31ffc2"
+  },
+  {
+   "file": "resources/brand/JDrop_Logo_V2.ico",
+   "bytes": 26718,
+   "sha256": "2cdb362a79d2a5105c2034f148c7963d04414b71d627639309da6f4522af1780"
+  },
+  {
+   "file": "resources/app_icon.png",
+   "bytes": 21204,
+   "sha256": "20c1814faa62c2ed231cdd9c117b581c0052f22032c04df658071d3fb2b1db57"
+  },
+  {
+   "file": "resources/app_icon.ico",
+   "bytes": 26718,
+   "sha256": "2cdb362a79d2a5105c2034f148c7963d04414b71d627639309da6f4522af1780"
+  },
+  {
+   "file": "resources/app_icon_16.png",
+   "bytes": 766,
+   "sha256": "8c1cba8a5ffb58eefce70e472489eeca67a04da347bb54e044c7aea53887a9db"
+  },
+  {
+   "file": "resources/app_icon_20.png",
+   "bytes": 1049,
+   "sha256": "0fa0d07a8f14aa90fb2d6fd1a0ee19d5e5d774cfe119cb54cfac721f446ecd1f"
+  },
+  {
+   "file": "resources/app_icon_24.png",
+   "bytes": 1280,
+   "sha256": "bc5057b3af7900610be47370e70bf16d2f3e0bf4617746fa8be80c5bd28add4d"
+  },
+  {
+   "file": "resources/app_icon_32.png",
+   "bytes": 1739,
+   "sha256": "9c3994d31f3a35c0aa4706136f54913df9f06e0141f6723742c689ad8fcceda2"
+  },
+  {
+   "file": "resources/app_icon_40.png",
+   "bytes": 2082,
+   "sha256": "de7d8a96a16ae4b5b17f0d52de35cc044e1ff263ee31d7d9fd9f0eba03718544"
+  },
+  {
+   "file": "resources/app_icon_48.png",
+   "bytes": 2535,
+   "sha256": "65e68a0bd78203027eab4d82525f644523af59fffd6ddfe6ca7095b5cb2244d1"
+  },
+  {
+   "file": "resources/app_icon_64.png",
+   "bytes": 3364,
+   "sha256": "e2148ef844436da5f1da2a00512edf0b9fe0db4520f74989ada5110a36d896a4"
+  },
+  {
+   "file": "resources/app_icon_96.png",
+   "bytes": 4854,
+   "sha256": "07b05a5d08704e5cdc2878e4ef6051e9994210f2bec0bcb88b2495f37b5ea38e"
+  },
+  {
+   "file": "resources/app_icon_128.png",
+   "bytes": 5964,
+   "sha256": "fdc883580adf51e0c35e687bbd7124abef605ed4fb51bcd5c3391139891d1129"
+  },
+  {
+   "file": "resources/app_icon_256.png",
+   "bytes": 10678,
+   "sha256": "e05d119f8486e560a4d21187ce0eb1096ee4bfdce5f869726cf5c0c3890f99e1"
+  },
+  {
+   "file": "resources/app_icon_512.png",
+   "bytes": 21204,
+   "sha256": "20c1814faa62c2ed231cdd9c117b581c0052f22032c04df658071d3fb2b1db57"
+  },
+  {
+   "file": "resources/web/icon-192.png",
+   "bytes": 8554,
+   "sha256": "ba0b90a9405cb3923e55ab8939a1e2e116108c6b88d0e7d4a15d4f3c8dc89058"
+  },
+  {
+   "file": "resources/web/icon-512.png",
+   "bytes": 21204,
+   "sha256": "20c1814faa62c2ed231cdd9c117b581c0052f22032c04df658071d3fb2b1db57"
+  },
+  {
+   "file": "resources/web/apple-touch-icon.png",
+   "bytes": 8496,
+   "sha256": "b780acc77d9dd13c22f05d0253b4521c826019f51a072b63ab9664b055629a97"
+  },
+  {
+   "file": "resources/brand/JDrop.icns",
+   "bytes": 100427,
+   "sha256": "8e870d401621b96a122578d93e8c8e404675adebcbecd68cbf2e05c358d5840e"
+  },
+  {
+   "file": "resources/brand/menubar_template.png",
+   "bytes": 501,
+   "sha256": "8f8f112416a3fa9272009b4bf0e1b68dd3b6373646c89d02dd65da6d3d520cfd"
+  }
+ ]
+}

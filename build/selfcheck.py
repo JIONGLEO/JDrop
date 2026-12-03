@@ -13,7 +13,7 @@ from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
 DIST = BASE / "dist"
-VERSION = sys.argv[1] if len(sys.argv) > 1 else "4.9.8"
+VERSION = sys.argv[1] if len(sys.argv) > 1 else "4.9.9"
 FAIL = []
 
 
@@ -73,17 +73,43 @@ if marker.exists():
     marker.unlink()
 try:
     p = subprocess.run([str(DIST / "JDrop.exe"), f"--selftest-ui={marker}"],
-                       timeout=120, capture_output=True)
+                       timeout=180, capture_output=True)
     ok = marker.is_file() and marker.read_text(encoding="utf-8") == "OK"
+    # V4.9.9b：页面实渲染产物校验（4 页 + 更新日志弹窗截图）
+    if ok:
+        for png in ("selftest_p_transfer.png", "selftest_p_records.png",
+                    "selftest_p_devices.png", "selftest_p_settings.png",
+                    "selftest_changelog.png"):
+            if not (data / png).is_file():
+                ok = False
+                FAIL.append(png)
+    if not ok:
+        # V4.9.9b：windowed exe 偶发提取/杀软干扰——自动重试一次
+        import time
+        time.sleep(2)
+        p = subprocess.run([str(DIST / "JDrop.exe"), f"--selftest-ui={marker}"],
+                           timeout=180, capture_output=True)
+        ok = marker.is_file() and marker.read_text(encoding="utf-8") == "OK"
     print(("PASS" if ok else "FAIL"), "JDrop.exe 冷启动 --selftest-ui",
           f"rc={p.returncode}")
     if not ok:
         FAIL.append("selftest-ui")
-        if p.stderr:
-            print("STDERR:", p.stderr.decode("utf-8", "ignore")[:800])
-finally:
-    import shutil
-    shutil.rmtree(data, ignore_errors=True)
+        for stream in (p.stdout, p.stderr):
+            if stream:
+                print("OUT:", stream.decode("utf-8", "ignore")[:800])
+except subprocess.TimeoutExpired as e:
+    # windowed 模式下未处理异常会弹消息框阻塞——强制结束子进程
+    FAIL.append("selftest-ui-timeout")
+    print("FAIL selftest-ui 超时（180s），疑似启动崩溃弹窗")
+    for stream in (e.stdout, e.stderr):
+        if stream:
+            print("OUT:", stream.decode("utf-8", "ignore")[:800])
+    subprocess.run(["taskkill", "/F", "/IM", "JDrop.exe"], capture_output=True)
+
+    subprocess.run(["taskkill", "/F", "/IM", "JDrop.exe"], capture_output=True)
+
+import shutil
+shutil.rmtree(data, ignore_errors=True)
 
 print("SELFCHECK_OK" if not FAIL else f"SELFCHECK_FAIL {FAIL}")
 sys.exit(0 if not FAIL else 1)

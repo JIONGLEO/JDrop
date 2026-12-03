@@ -497,6 +497,11 @@ class HomePage(QWidget):
         for d in dirs:
             d["name"] = notes.get(d.get("ip")) or notes.get(d["id"]) or d["name"]
         dirs.sort(key=lambda d: (not d["online"], d["name"]))
+        # V4.9.9：离线设备立即移出已选集合（不再计入"已选 N 台"，
+        # 恢复在线也不会无感重新加入发送目标）
+        online_ids = {d["id"] for d in dirs if d["online"]}
+        if self.selected - online_ids:
+            self.selected &= online_ids
         # V4.9.8：签名纳入头像字段——对端换头像后设备行立即刷新
         sig = "|".join(f"{d['id']}:{int(d['online'])}:{d['name']}:"
                        f"{d.get('avatar_id', '')}:{d.get('eye_color_id', '')}"

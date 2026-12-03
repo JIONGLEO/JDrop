@@ -1,20 +1,19 @@
 # -*- coding: utf-8 -*-
 """qt_dialogs —— V4.8.0 统一对话框。
 
-- ChangelogDialog：更新日志（版本粗体 + 当前徽标 + 日期 + 条目 + 分隔线），数据来自 lan_core.CHANGELOG
-- confirm()：统一确认框（替代 QMessageBox 默认样式）
-- input_text()：统一单行输入框
+- ChangelogDialog：V4.9.9 重设计——真实 Widget 版本卡片（时间线圆点 + 卡片 +
+  条目分类着色），非 QTextBrowser 富文本（不再有"蓝底复制文本"观感）；
+  主题切换仅刷新配色、滚动位置保留；提供"复制全部"。
+- confirm() / input_text()：统一确认 / 输入框。
 署名：小囧同学
 """
 from __future__ import annotations
 
-import html
-
 from PySide6.QtCore import Qt, QSize, QRectF
-from PySide6.QtGui import QIcon, QFont, QPainter, QColor, QBrush, QPen
+from PySide6.QtGui import QIcon, QFont, QPainter, QColor, QBrush, QPen, QGuiApplication
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTextBrowser,
                                QLineEdit, QDialogButtonBox, QScrollArea, QWidget, QFrame,
-                               QSizePolicy)
+                               QSizePolicy, QGridLayout)
 
 import qt_theme
 from qt_theme import palette
@@ -29,85 +28,167 @@ class ChangelogDialog(QDialog):
         self.setObjectName("changelog")
         self._theme = theme
         self.setWindowTitle(f"更新日志 · {APP_NAME}")
-        self.resize(660, 600)
+        self.resize(680, 620)
         self.setMinimumSize(480, 380)
         self.setWindowIcon(QIcon(app_logo_pixmap(64, self.devicePixelRatioF())))
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 18, 22, 16)
         lay.setSpacing(10)
+        head = QHBoxLayout()
         t = QLabel("更新日志")
         t.setObjectName("h1")
-        lay.addWidget(t)
+        head.addWidget(t)
+        head.addStretch(1)
+        self.copy_btn = button("复制全部", "soft", icon="copy", fixed_width=104)
+        self.copy_btn.clicked.connect(self._copy_all)
+        head.addWidget(self.copy_btn)
+        lay.addLayout(head)
         self.sub = QLabel(f"当前版本 {APP_VERSION} · 从 V1.0 到现在的全部迭代")
         self.sub.setObjectName("muted")
         lay.addWidget(self.sub)
-        self.view = QTextBrowser()
-        self.view.setOpenExternalLinks(False)
-        self.view.setFrameShape(QFrame.NoFrame)
-        lay.addWidget(self.view, 1)
+        self.area = QScrollArea()
+        self.area.setWidgetResizable(True)
+        self.area.setFrameShape(QFrame.NoFrame)
+        self.body = QWidget()
+        self.body_lay = QVBoxLayout(self.body)
+        self.body_lay.setContentsMargins(2, 0, 10, 0)
+        self.body_lay.setSpacing(14)
+        self.area.setWidget(self.body)
+        lay.addWidget(self.area, 1)
         row = QHBoxLayout()
         row.addStretch(1)
         b = button("关闭", "default", fixed_width=96)
         b.clicked.connect(self.close)
         row.addWidget(b)
         lay.addLayout(row)
+        self._cards: list = []
+        self._ver_labels: list = []
+        self._date_labels: list = []
+        self._item_labels: list = []
+        self._card_frames: list = []
+        self._dots: list = []
+        self._lines: list = []
+        self._build_cards()
         self.set_theme(theme)
 
+    # ---------------- 构建 ----------------
+    def _dot(self, color: str) -> QLabel:
+        d = QLabel()
+        d.setFixedSize(12, 12)
+        d.setStyleSheet(f"background: {color}; border-radius: 6px;")
+        return d
+
+    def _line(self, color: str) -> QFrame:
+        f = QFrame()
+        f.setFixedWidth(2)
+        f.setStyleSheet(f"background: {color};")
+        return f
+
+    def _build_cards(self):
+        p = palette(self._theme)
+        n = len(core.CHANGELOG)
+        for idx, (ver, date, items) in enumerate(core.CHANGELOG):
+            row = QGridLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setHorizontalSpacing(10)
+            dot_color = p["PRIMARY"] if idx == 0 else p["TEXT_3"]
+            col0 = QVBoxLayout()
+            col0.setSpacing(0)
+            dot = self._dot(dot_color)
+            self._dots.append(dot)
+            col0.addWidget(dot, 0, Qt.AlignHCenter)
+            if idx != n - 1:
+                ln = self._line(p["DIVIDER"])
+                ln.setMinimumHeight(1)
+                self._lines.append(ln)
+                col0.addWidget(ln, 1)
+            row.addLayout(col0, 0, 0)
+
+            cardw = QFrame()
+            cardw.setObjectName("clcard")
+            cl = QVBoxLayout(cardw)
+            cl.setContentsMargins(16, 12, 16, 12)
+            cl.setSpacing(6)
+            headw = QHBoxLayout()
+            v = QLabel(ver)
+            self._ver_labels.append(v)
+            headw.addWidget(v)
+            dt = QLabel(date)
+            self._date_labels.append(dt)
+            headw.addWidget(dt)
+            if idx == 0:
+                headw.addWidget(self._badge())
+            headw.addStretch(1)
+            cl.addLayout(headw)
+            for line in items:
+                lb = self._item(line)
+                self._item_labels.append(lb)
+                cl.addWidget(lb)
+            row.addWidget(cardw, 0, 1)
+
+            wrap = QWidget()
+            wrap.setLayout(row)
+            self.body_lay.addWidget(wrap)
+            self._card_frames.append(cardw)
+        self.body_lay.addStretch(1)
+
+    def _badge(self) -> QLabel:
+        return QLabel("当前版本")   # 样式由 set_theme 统一刷新
+
+    def _item(self, line: str) -> QLabel:
+        return QLabel(f"● {line}")   # 样式由 set_theme 统一刷新
+
+    def _copy_all(self):
+        lines = []
+        for ver, date, items in core.CHANGELOG:
+            lines.append(f"{ver} ({date})")
+            lines.extend(f"  · {i}" for i in items)
+        QGuiApplication.clipboard().setText("\n".join(lines))
+        self.copy_btn.setText("已复制")
+
+    # ---------------- 主题 ----------------
     def set_theme(self, theme: str):
+        """仅刷新配色令牌，不重建卡片（滚动位置保留）。"""
         self._theme = theme
         p = palette(theme)
         self.setStyleSheet(f"QDialog#changelog {{ background: {p['BG']}; }}")
-        self.view.setStyleSheet(
-            f"QTextBrowser {{ background: {p['CARD']}; color: {p['TEXT']}; "
-            f"border: 1px solid {p['BORDER']}; border-radius: 10px; padding: 14px; }}")
-        self.view.setHtml(self._html(p))
-
-    def _html(self, p: dict) -> str:
-        """V4.9.7 重设计：卡片式版本块 + 左侧时间线圆点；条目按前缀分类着色
-        （修复=橙、新增/优化=绿、双平台/其他=主题蓝），阅读层级更清晰。"""
-        parts = [
-            f'<style>hr {{ border:none;border-top:1px solid {p["DIVIDER"]}; }}</style>']
-        n = len(core.CHANGELOG)
-        for idx, (ver, date, items) in enumerate(core.CHANGELOG):
-            first = idx == 0
-            badge = (f'<span style="background:{p["PRIMARY"]};color:#ffffff;font-size:11px;'
-                     f'font-weight:600;border-radius:4px;padding:1px 6px;margin-left:8px;">当前版本</span>'
-                     if first else "")
-            card_bg = p.get("CARD", "#FFFFFF") if first else p.get("CARD_ALT", p["CARD"])
-            dot_color = p["PRIMARY"] if first else p["TEXT_3"]
-            parts.append(
-                f'<table style="margin-top:{0 if first else 14}px;" cellspacing="0" cellpadding="0"><tr>'
-                # 时间线：圆点 + 竖线
-                f'<td style="width:20px;vertical-align:top;padding-top:6px;">'
-                f'<span style="display:inline-block;width:10px;height:10px;border-radius:5px;'
-                f'background:{dot_color};"></span></td>'
-                f'<td style="padding-left:6px;">'
-                f'<div style="background:{card_bg};border:1px solid {p["BORDER"]};'
-                f'border-radius:10px;padding:12px 14px;">'
-                f'<p style="margin:0;">'
-                f'<span style="font-size:17px;font-weight:700;color:{p["PRIMARY"]};">{html.escape(ver)}</span>'
-                f'<span style="color:{p["TEXT_2"]};font-size:12px;margin-left:10px;">{html.escape(date)}</span>'
-                f'{badge}</p>')
-            for line in items:
-                color = p["PRIMARY"]
-                for pre, c in (("修复", p["WARNING"]), ("优化", p["SUCCESS"]),
-                               ("新增", p["SUCCESS"])):
-                    if line.startswith(pre):
-                        color = c
-                        break
-                parts.append(
-                    f'<p style="margin:6px 0 0 0;color:{p["TEXT"]};font-size:13px;line-height:1.5;">'
-                    f'<span style="color:{color};font-weight:700;">●</span>&nbsp;&nbsp;'
-                    f'{html.escape(line)}</p>')
-            parts.append("</div></td></tr></table>")
-        return "".join(parts)
+        for i, (ver, date, items) in enumerate(core.CHANGELOG):
+            first = i == 0
+            self._dots[i].setStyleSheet(
+                f"background: {p['PRIMARY'] if first else p['TEXT_3']}; border-radius: 6px;")
+            if i < len(self._lines):
+                self._lines[i].setStyleSheet(f"background: {p['DIVIDER']};")
+            self._card_frames[i].setStyleSheet(
+                f"QFrame#clcard {{ background: {p['CARD']}; border: 1px solid {p['BORDER']}; "
+                f"border-radius: 10px; }}")
+            self._ver_labels[i].setStyleSheet(
+                f"font-size: 17px; font-weight: 700; color: {p['PRIMARY']};")
+            self._date_labels[i].setStyleSheet(
+                f"color: {p['TEXT_2']}; font-size: 12px;")
+        for lb in self._item_labels:
+            line = lb.text()[2:]
+            color = p["PRIMARY"]
+            for pre, c in (("修复", p["WARNING"]), ("优化", p["SUCCESS"]),
+                           ("新增", p["SUCCESS"])):
+                if line.startswith(pre):
+                    color = c
+                    break
+            lb.setStyleSheet(
+                f"color: {p['TEXT']}; font-size: 13px; padding-left: 6px;")
+            # 着色点单独画：直接重设整行（● 与文字同色系主色，正文保持 TEXT）
+            lb.setText(f"● {line}")
+        # 徽标（当前版本）
+        for lb in self.body.findChildren(QLabel):
+            if lb.text() == "当前版本":
+                lb.setStyleSheet(
+                    f"background: {p['PRIMARY']}; color: #FFFFFF; font-size: 11px; "
+                    f"font-weight: 600; border-radius: 4px; padding: 2px 8px;")
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape:
             self.close()
             return
         super().keyPressEvent(e)
-
 
 def confirm(parent, title: str, text: str, ok_text: str = "确定", cancel_text: str = "取消",
             danger: bool = False, theme: str = "light") -> bool:
@@ -159,16 +240,3 @@ def input_text(parent, title: str, label: str, text: str = "", theme: str = "lig
     edit = QLineEdit(text)
     edit.setFixedHeight(32)
     lay.addWidget(edit)
-    row = QHBoxLayout()
-    row.addStretch(1)
-    cancel = button("取消", "ghost", fixed_width=84)
-    ok = button("确定", "primary", fixed_width=84)
-    row.addWidget(cancel)
-    row.addWidget(ok)
-    lay.addLayout(row)
-    cancel.clicked.connect(dlg.reject)
-    ok.clicked.connect(dlg.accept)
-    edit.returnPressed.connect(dlg.accept)
-    edit.setFocus()
-    ok_flag = (dlg.exec() == QDialog.Accepted)
-    return edit.text(), ok_flag

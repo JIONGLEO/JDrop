@@ -79,10 +79,23 @@ def _ellipse_path(rect: QRectF) -> QPainterPath:
 
 
 def app_logo_pixmap(size: int, dpr: float = 1.0) -> QPixmap:
-    img = app_icon.render(int(size * dpr))
-    pm = _pil_to_pixmap(img)
-    pm.setDevicePixelRatio(dpr)
-    return pm
+    """V4.9.9：官方 Logo 改 Qt 原生加载（QPixmap 自带 PNG 解码器 / QSvgRenderer /
+    纯绘制三级降级）——4.9.7.1/4.9.9 两次事故证明 frozen 下 PIL PNG 解码不可靠。"""
+    try:
+        import logo
+        return logo.logo_pixmap(size, dpr)
+    except Exception:
+        pass
+    try:
+        img = app_icon.render(int(size * dpr))
+        pm = _pil_to_pixmap(img)
+        pm.setDevicePixelRatio(dpr)
+        return pm
+    except Exception:
+        pm = QPixmap(int(size * dpr), int(size * dpr))
+        pm.fill(Qt.transparent)
+        pm.setDevicePixelRatio(dpr)
+        return pm
 
 
 def clear_avatar_cache():

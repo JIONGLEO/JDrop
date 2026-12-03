@@ -108,6 +108,7 @@ class MainWindow(QMainWindow):
         rl.addStretch(1)
         # V4.9.8：左下角头像移除，改为【设置】入口（个人资料在设置 → 个人资料）
         self.avatar_me = NavButton("settings", "设置")
+        self.avatar_me.set_theme(self.theme_name)   # V4.9.9：初始化图标（旧实现漏设）
         self.avatar_me.clicked.connect(self._open_settings)
         rl.addWidget(self.avatar_me)
         lay.addWidget(rail)
@@ -182,8 +183,10 @@ class MainWindow(QMainWindow):
         for k, b in self.nav_btns.items():
             b.set_theme(self.theme_name)
             b._recolor()
+        self.avatar_me.set_theme(self.theme_name)   # V4.9.9：左下设置按钮随主题
         self.home_page.set_theme(self.theme_name)
         self.transfer_page.set_theme(self.theme_name)
+        self.devices_page.set_theme(self.theme_name)   # V4.9.9：设备页随主题
         self.settings_page.set_theme(self.theme_name)
         self._logo.setPixmap(app_logo_pixmap(36, self.devicePixelRatioF()))
         self.settings_page._render_about_logo()
@@ -599,6 +602,31 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName("")   # V4.8.3：避免 Qt 在原生标题后追加「- JDrop」
+    # V4.9.9b：构建自检探针——在 MainWindow 构建前写入品牌渲染诊断
+    # （崩溃发生在 _build_ui 内，探针必须先落盘才能定位）
+    _st_out = ""
+    for a in sys.argv:
+        if a.startswith("--selftest-ui="):
+            _st_out = a.split("=", 1)[1]
+        if a == "--selftest-ui-only":
+            # 仅品牌诊断模式（崩溃定位用）：写诊断后退出，不构建 MainWindow
+            import io as _io
+            diag = {"qt_logo_ok": False}
+            try:
+                import logo as _logo
+                pm = _logo.logo_pixmap(64, 1.0)
+                diag["qt_logo_ok"] = not pm.isNull()
+            except Exception as e:
+                diag["qt_logo_err"] = repr(e)[:300]
+            try:
+                from pathlib import Path as _P
+                _P(_st_out or (os.environ.get("TEMP") + "\\selftest_diag.json")).write_text(
+                    json.dumps(diag, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+            return 0
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName("")   # V4.8.3：避免 Qt 在原生标题后追加「- JDrop」
     _install_qt_translator(app)
     # 打包级自检：--selftest-ctxmenu=<输出文件> 把输入框标准右键菜单项写入文件后退出（供验收脚本核对中文化）
     for a in sys.argv:
@@ -654,12 +682,73 @@ def main() -> int:
             lambda conv: bridge.post(lambda c=conv: win.open_external(c)))
         system_notify.set_main_dispatch(lambda fn: bridge.post(fn))
     start_ipc_server(win)
-    # V4.9.7.2：构建自检入口——完整走 _build_ui/HomePage（frozen 冷启动
-    # 冒烟），验证打包后 import/资源齐全；写入 OK 文件即退出
+    # V4.9.9b：构建自检——写品牌诊断 + 实际遍历全部页面/更新日志弹窗并
+    # 实渲染落图（用户要求：打包后必须实际运行 EXE 验证所有页面）
     for a in sys.argv:
         if a.startswith("--selftest-ui="):
+            out_path = Path(a.split("=", 1)[1])
+            import io as _io
+            diag = {"qt_logo_ok": False, "pages_ok": False}
             try:
-                Path(a.split("=", 1)[1]).write_text("OK", encoding="utf-8")
+                import logo as _logo
+                pm = _logo.logo_pixmap(64, 1.0)
+                diag["qt_logo_ok"] = not pm.isNull()
+                diag["qt_logo_size"] = f"{pm.width()}x{pm.height()}"
+            except Exception as e:
+                diag["qt_logo_err"] = repr(e)[:300]
+            # 实际遍历全部页面 + 更新日志弹窗并实渲染落图
+            page_err = ""
+            try:
+                from qt_dialogs import ChangelogDialog
+                outdir = out_path.parent
+                for k, fname in (("transfer", "p_transfer"), ("records", "p_records"),
+                                 ("devices", "p_devices"), ("settings", "p_settings")):
+                    win.switch(k)
+                    app.processEvents()
+                    win.grab().save(str(outdir / f"selftest_{fname}.png"))
+                dlg = ChangelogDialog(win.theme_name, win)
+                dlg.resize(680, 620)
+                dlg.show()
+                app.processEvents()
+                dlg.grab().save(str(outdir / "selftest_changelog.png"))
+                dlg.close()
+                app.processEvents()
+                win.switch("transfer")
+            except Exception as e:
+                page_err = repr(e)[:500]
+            diag["pages_ok"] = not page_err
+            if page_err:
+                diag["pages_err"] = page_err
+            # PIL 诊断（GUI 已不依赖 PIL；数据供发布报告）
+            try:
+                from PIL import Image as _PI
+                diag["pil_ver"] = _PI.__version__
+                try:
+                    import base64 as _b64
+                    from brand_png_b64 import PNG_B64 as _PB
+                    raw = _b64.b64decode(_PB)
+                    im = _PI.open(_io.BytesIO(raw))
+                    diag["b64"] = f"len={len(raw)} head={raw[:8].hex()} size={im.size}"
+                    im.load()
+                    diag["b64_ok"] = True
+                except Exception as e:
+                    diag["b64_err"] = repr(e)[:200]
+                try:
+                    import brand as _brand
+                    pp = _brand._brand_asset("JDrop_Logo_V2.png")
+                    raw2 = pp.read_bytes()
+                    diag["disk"] = f"len={len(raw2)} head={raw2[:8].hex()} path={pp}"
+                    im2 = _PI.open(_io.BytesIO(raw2))
+                    im2.load()
+                    diag["disk_ok"] = True
+                except Exception as e:
+                    diag["disk_err"] = repr(e)[:200]
+            except Exception as e:
+                diag["pil_fatal"] = repr(e)[:200]
+            try:
+                out_path.write_text(
+                    "OK" if (diag["qt_logo_ok"] and diag["pages_ok"])
+                    else json.dumps(diag, ensure_ascii=False), encoding="utf-8")
             except Exception:
                 pass
             win.quit_app()

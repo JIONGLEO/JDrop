@@ -40,21 +40,23 @@ class _MsgDelegate(QStyledItemDelegate):
     OUT = Qt.UserRole + 3      # True=我发出
     UNREAD = Qt.UserRole + 4
     KEY = Qt.UserRole + 5      # message_id（doc 缓存键）
+    RECALLED = Qt.UserRole + 6   # V4.9.9：已撤回（不渲染原文/禁复制）
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._view_w = 640     # V4.9.8：行宽缓存（sizeHint 与 paint 用同一宽度，
-        self._doc_cache = {}   # 行高与绘制换行一致）；doc 按 (key,w,theme) 缓存
+        self._view_w = 640     # 行宽缓存（sizeHint 与 paint 用同一宽度，
+        self._doc_cache = {}   # 行高与绘制换行一致）；doc 按 (key,w,theme,color,font,正文) 缓存
 
-    def _doc(self, key, text, font, width, color):
-        ck = (key, int(width), self._theme(), text[:64])
+    def _doc(self, key, text, font, width, color, font_key=""):
+        ck = (key, int(width), self._theme(), color, font_key, text)
         doc = self._doc_cache.get(ck)
         if doc is None:
             doc = QTextDocument()
             doc.setDefaultFont(font)
             doc.setDocumentMargin(0)
             import html as _html
-            doc.setHtml(f'<span style="color:{color};">{_html.escape(text)}</span>')
+            doc.setHtml(f'<span style="color:{color};">'
+                        f'{_html.escape(text).replace(chr(10), "<br>")}</span>')
             doc.setTextWidth(max(60, int(width)))
             if len(self._doc_cache) > 96:
                 self._doc_cache.clear()
@@ -71,25 +73,31 @@ class _MsgDelegate(QStyledItemDelegate):
         meta = index.data(self.META) or ""
         out = bool(index.data(self.OUT))
         unread = bool(index.data(self.UNREAD))
+        recalled = bool(index.data(self.RECALLED))
         key = index.data(self.KEY) or index.row()
         p = palette(self._theme())
         bw = self._bubble_w()
         text_color = p["BUBBLE_OUT_TEXT"] if out else p["TEXT"]
         doc = self._doc(key, m, option.font, bw - 24, text_color)
         th = doc.size().height()
-        row_h = option.rect.height()
         bubble_h = th + 18
-        top = option.rect.top() + max(2, row_h - bubble_h - 18)
+        top = option.rect.top() + 2
         x = option.rect.right() - bw - 12 if out else option.rect.left() + 12
         rect = QRectF(x, top, bw, bubble_h)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(p["BUBBLE_OUT"] if out else p["BUBBLE_IN"]))
         painter.drawRoundedRect(rect, 10, 10)
         painter.setFont(option.font)
-        painter.save()
-        painter.translate(rect.left() + 12, rect.top() + 8)
-        doc.drawContents(painter)
-        painter.restore()
+        if recalled:
+            # V4.9.9：撤回的消息不再展示原文（灰字提示，禁复制）
+            painter.setPen(QColor(p["TEXT_2"]))
+            painter.drawText(rect.adjusted(12, 8, -12, -8),
+                             Qt.AlignVCenter | Qt.AlignLeft, "该消息已撤回")
+        else:
+            painter.save()
+            painter.translate(rect.left() + 12, rect.top() + 8)
+            doc.drawContents(painter)
+            painter.restore()
         painter.setPen(QColor(p["TEXT_2"]))
         painter.setFont(option.font)
         meta_y = rect.bottom() + 4
@@ -107,8 +115,11 @@ class _MsgDelegate(QStyledItemDelegate):
         m = index.data(self.TEXT) or ""
         bw = self._bubble_w()
         doc = self._doc(index.data(self.KEY) or index.row(),
-                        m, option.font, bw - 24, "#000000")
-        return QSize(self._view_w, int(doc.size().height()) + 36)
+                        "" if index.data(self.RECALLED) else m,
+                        option.font, bw - 24, "#000000")
+        # V4.9.9：几何统一——气泡高 + 署名行固定 22px（4.9.7 的 +36 不足，
+        # 署名被行矩形裁切）
+        return QSize(self._view_w, int(doc.size().height()) + 18 + 22)
 
     def set_view_width(self, w: int):
         """V4.9.8：列表宽度变化（窗口缩放/滚动条出现）时同步行宽缓存，
@@ -185,6 +196,12 @@ class TransferPage(QWidget):
         self.msg_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.msg_list.customContextMenuRequested.connect(self._msg_menu)
         self.stack.addWidget(self.msg_list)
+        # V4.9.9：消息空态为独立覆盖层（旧占位 Item 会被气泡 Delegate 画成空白）
+        self.empty_msg = QLabel("暂无文字消息。传输首页「发文字 / 链接」或文件备注会出现在这里。")
+        self.empty_msg.setAlignment(Qt.AlignCenter)
+        self.empty_msg.setObjectName("muted")
+        self.stack.addWidget(self.empty_msg)
+        self.msg_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         lay.addWidget(self.stack, 1)
         # V4.9.3 批量操作条（历史类 tab 显示）
         self._sel: set = set()
@@ -240,6 +257,15 @@ class TransferPage(QWidget):
         try:
             if self.msg_delegate.set_view_width(self.msg_list.viewport().width()):
                 self.msg_list.viewport().update()
+        except Exception:
+            pass
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        # V4.9.9：滚动条出现导致 viewport 变窄时同样触发行宽同步
+        try:
+            if self.msg_delegate.set_view_width(self.msg_list.viewport().width()):
+                self.msg_list.doItemsLayout()
         except Exception:
             pass
 
@@ -430,11 +456,13 @@ class TransferPage(QWidget):
                 import time as _t
                 tstr = _t.strftime("%m-%d %H:%M", _t.localtime(ts)) if ts else ""
                 out = m.get("direction") == "out"
+                recalled = bool(m.get("recalled"))
                 rows.append({
                     "kind": "message", "pid": pid, "message_id": m.get("message_id", ""),
-                    "title": str(m.get("text", "")),
+                    "title": "" if recalled else str(m.get("text", "")),
                     "subtitle": f"{peer} · {tstr}" + ("（我发出）" if out else ""),
                     "out": out, "unread": is_unread and not out,
+                    "recalled": recalled,
                     "status": "", "time": ts, "raw": m,
                 })
         rows.sort(key=lambda x: x.get("time", 0), reverse=True)
@@ -516,24 +544,36 @@ class TransferPage(QWidget):
             pn = (self._peer_name or "").lower()
             rows = [r for r in rows if (pid and str(r.get("pid", "")).lower() == pid)
                     or (not pid and pn and pn in r["subtitle"].lower())]
+        # V4.9.9：内容签名不变则跳过重建（不打断阅读位置）；仅列表内容
+        # 变化（新消息/撤回/过滤条件）才重建
+        sig = tuple((r.get("message_id") or "", r.get("unread", False),
+                     r.get("recalled", False)) for r in rows) + (kw, self._peer_id)
+        if sig == getattr(self, "_msg_sig", None):
+            return
+        self._msg_sig = sig
         self.msg_list.clear()
         for r in rows:
             it = QListWidgetItem()
             it.setData(_MsgDelegate.TEXT, r["title"])
             it.setData(_MsgDelegate.META, r["subtitle"])
-            it.setData(_MsgDelegate.OUT, bool(r.get("out")))   # V4.9.8：字段判定
+            it.setData(_MsgDelegate.OUT, bool(r.get("out")))
             it.setData(_MsgDelegate.UNREAD, bool(r.get("unread")))
+            it.setData(_MsgDelegate.RECALLED, bool(r.get("recalled")))
             it.setData(_MsgDelegate.KEY, r.get("message_id") or id(r))
             self.msg_list.addItem(it)
-        if not rows:
-            self.msg_list.addItem("暂无文字消息。传输首页「发文字 / 链接」或文件备注会出现在这里。")
+        # V4.9.9：空态不再塞占位 Item（旧实现 Delegate 收到空正文画出空白气泡）
+        self.stack.setCurrentIndex(2 if rows else 3)
+        self.empty_msg.setVisible(not rows)
         if "messages" in self.seg._btns:
             self.seg._btns["messages"].setText("消息")
 
     def _msg_menu(self, pos):
-        """V4.9.7：消息气泡右键——复制全文。"""
+        """V4.9.9：消息气泡右键——复制全文（撤回消息禁复制）。"""
         idx = self.msg_list.indexAt(pos)
         if not idx.isValid():
+            return
+        if idx.data(_MsgDelegate.RECALLED):
+            self.win.toast("该消息已撤回")
             return
         text = idx.data(_MsgDelegate.TEXT) or ""
         mm = QMenu(self)
