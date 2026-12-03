@@ -31,6 +31,26 @@ RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
 UA = f"JDrop-Updater/{core.APP_VERSION}"
 TIMEOUT = 8
 DOWNLOAD_TIMEOUT = 30
+RATE_LIMIT_BACKOFF = 600   # V4.9.8：触发 GitHub 限流后的退避窗口（秒）
+
+
+def latest_tag_via_redirect() -> str | None:
+    """V4.9.8：版本探测走 releases/latest 重定向页（302 → /tag/vX.Y.Z），
+    不消耗 GitHub API 配额——匿名 API 60 次/小时/IP，多设备共用公网出口
+    极易触发 403 rate limit。返回形如 "v4.9.8" 的 tag 或 None。"""
+    try:
+        req = urllib.request.Request(RELEASES_PAGE, headers={"User-Agent": UA})
+        with _opener().open(req, timeout=TIMEOUT) as resp:
+            url = resp.geturl()
+        m = re.search(r"/(?:releases/tag|releases)/[^/]*/?tag/([vV][\w.\-]+)|"
+                      r"/releases/tag/([vV][\w.\-]+)", url)
+        if not m:
+            # geturl 已是最终页（无重定向），直接从 URL 提取
+            m2 = re.search(r"/tag/([vV][\w.\-]+)", url)
+            return m2.group(1) if m2 else None
+        return m.group(1) or m.group(2)
+    except Exception:
+        return None
 
 
 def _version_tuple(text: str) -> tuple:
@@ -96,17 +116,36 @@ class UpdateChecker:
         self.progress = 0.0
         self._lock = threading.Lock()
         self._notified_version = ""
+        self._rate_limited_until = 0.0   # V4.9.8：403 限流退避
 
     # ---------------- 检测 ----------------
     def check_async(self, manual: bool = False):
         with self._lock:
             if self.state in ("checking", "downloading"):
                 return
+            if time.time() < self._rate_limited_until:
+                if manual:
+                    wait = int(self._rate_limited_until - time.time())
+                    self.ctx.event_queue.put({
+                        "type": "update_error",
+                        "error": f"GitHub 更新源限流中，约 {max(wait // 60 + 1, 1)} 分钟后可重试（不影响使用）"})
+                return
             self.state = "checking"
         threading.Thread(target=self._check, args=(manual,), daemon=True).start()
 
     def _check(self, manual: bool):
         try:
+            # V4.9.8：先走重定向页探测版本（无 API 配额）；无新版即收工，
+            # 仅判定有新版时才调 API 拿发布说明与资产清单
+            tag = latest_tag_via_redirect()
+            if tag and not is_newer(tag):
+                self.state = "idle"
+                self.latest = {"version": tag, "notes": "", "assets": {},
+                               "html_url": RELEASES_PAGE, "published": ""}
+                if manual:
+                    self.ctx.event_queue.put({"type": "update_none",
+                                              "version": core.APP_VERSION})
+                return
             data = _get_json(API_LATEST)
             tag = str(data.get("tag_name", ""))
             assets = {str(a.get("name", "")): str(a.get("browser_download_url", ""))
@@ -129,6 +168,17 @@ class UpdateChecker:
         except Exception as e:
             self.state = "idle"
             self.error = str(e)
+            s = str(e)
+            if "403" in s or "rate limit" in s.lower():
+                # V4.9.8：限流退避——匿名配额按 IP 计，多设备共享出口时易触发
+                self._rate_limited_until = time.time() + RATE_LIMIT_BACKOFF
+                if manual:
+                    self.ctx.event_queue.put({"type": "update_error",
+                                              "error": "GitHub 更新源限流（多设备共享同一 "
+                                                       f"出口 IP 的匿名配额），约 {RATE_LIMIT_BACKOFF // 60} 分钟后"
+                                                       "自动恢复；不影响任何传输功能，也可直接从 "
+                                                       "Release 页手动下载"})
+                    return
             if manual:
                 self.ctx.event_queue.put({"type": "update_error", "error": str(e)})
 

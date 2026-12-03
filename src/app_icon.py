@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""V4.7.2：JDrop 应用图标 / Logo 完全重设计 ——「双气泡 · J」（用户选定 B 案）。
+"""V4.9.8：JDrop 应用图标 / Logo 重设计 ——「纸飞机 · 传输」（一切以传输为主）。
 
 单一数据源：render(size) 任意尺寸 4× 超采样 LANCZOS，16px 仍清晰。
-设计语言：白色圆角方底（新拟态轻投影 + 发丝描边）+ 两个相互咬合的圆角对话气泡
-（左下亮蓝 #3B82F6 / 右上深海军蓝 #1E3A8A），中央白色粗笔画字母 J 坐在两气泡
-交叠区上，寓意「双向沟通 + JDrop」。替代 V4.6.11 的「渐变蓝囧脸传送气泡」。
+设计语言：主题蓝渐变圆角方底（#3370FF → #1E4FC4，与界面主色一致）+
+白色纸飞机（右上进、左下出，折面双色区分层次）+ 左下两道速度线，
+寓意「局域网内即点即达」。替代 V4.7.2 的「双气泡 · J」（对话语义）。
 署名：小囧同学
 """
 from __future__ import annotations
@@ -14,14 +14,14 @@ from typing import Dict
 
 from PIL import Image, ImageDraw, ImageFilter
 
-VERSION = "V4.8.2"
+VERSION = "V4.9.8"
 _SS = 4
 _CANVAS = 100
 
-NAVY = (30, 58, 138)        # #1E3A8A 右上气泡
-BLUE = (59, 130, 246)       # #3B82F6 左下气泡
+TOP = (51, 112, 255)        # #3370FF 渐变顶（界面主色）
+BOTTOM = (30, 79, 196)      # #1E4FC4 渐变底
 WHITE = (255, 255, 255, 255)
-EDGE = (203, 213, 225)      # 白底发丝描边 #CBD5E1
+FOLD = (219, 234, 254)      # #DBEAFE 折面（浅一档，区分层次）
 SHADOW = (15, 23, 42, 55)   # 新拟态轻投影
 
 _cache: Dict[int, Image.Image] = {}
@@ -37,6 +37,20 @@ def _stroke(d, pts, width, fill):
     d.line(pts, fill=fill, width=width, joint="curve")
     for x, y in (pts[0], pts[-1]):
         _cap(d, x, y, width / 2, fill)
+
+
+def _gradient_base(im: Image.Image, f: float):
+    """逐行插值的主题蓝渐变圆角底。"""
+    mask = Image.new("L", im.size, 0)
+    md = ImageDraw.Draw(mask)
+    md.rounded_rectangle([0, 0, 99 * f, 96 * f], radius=24 * f, fill=255)
+    grad = Image.new("RGBA", im.size)
+    gd = ImageDraw.Draw(grad)
+    for y in range(0, 97 * int(f) + 1):
+        t = min(1.0, y / (96 * f))
+        c = tuple(int(TOP[i] + (BOTTOM[i] - TOP[i]) * t) for i in range(3)) + (255,)
+        gd.line([(0, y), (im.size[0], y)], fill=c)
+    im.paste(grad, (0, 0), mask)
 
 
 def render(size: int) -> Image.Image:
@@ -59,24 +73,19 @@ def render(size: int) -> Image.Image:
     im.alpha_composite(sh)
 
     d = ImageDraw.Draw(im)
-    # 2) 白色圆角方底 + 发丝描边（浅色任务栏下保持轮廓）
-    d.rounded_rectangle([0, 0, 99 * f, 96 * f], radius=24 * f, fill=WHITE,
-                        outline=EDGE + (255,), width=max(1, round(0.8 * f)))
+    # 2) 主题蓝渐变圆角方底
+    _gradient_base(im, f)
 
-    # 3) 右上深海军蓝气泡（先画，被左下气泡压住交叠区）
-    d.rounded_rectangle([42 * f, 18 * f, 86 * f, 60 * f], radius=13 * f, fill=NAVY + (255,))
-    d.polygon([(72 * f, 58 * f), (82 * f, 58 * f), (78 * f, 70 * f)], fill=NAVY + (255,))
-    # 4) 左下亮蓝气泡 + 左下尾翼
-    d.rounded_rectangle([14 * f, 32 * f, 62 * f, 76 * f], radius=13 * f, fill=BLUE + (255,))
-    d.polygon([(22 * f, 74 * f), (34 * f, 74 * f), (20 * f, 88 * f)], fill=BLUE + (255,))
+    # 3) 白色纸飞机：主体大三角 + 下折面（浅一档区分层次）
+    d.polygon([(84 * f, 14 * f), (14 * f, 48 * f), (44 * f, 58 * f)],
+              fill=WHITE)
+    d.polygon([(84 * f, 14 * f), (48 * f, 60 * f), (52 * f, 86 * f)],
+              fill=FOLD + (255,))
 
-    # 5) 白色粗笔画 J：顶横 + 竖笔 + 底部左钩 + 左端短挑，
-    #    全部落在两气泡并集内，16px 下笔画约 1.3px 仍可辨。
-    lw = max(1, round(8 * f))
-    _stroke(d, [(48 * f, 30 * f), (60 * f, 30 * f)], lw, WHITE)          # 顶横
-    _stroke(d, [(56 * f, 30 * f), (56 * f, 50 * f)], lw, WHITE)          # 竖笔
-    d.arc([40 * f, 42 * f, 56 * f, 58 * f], start=0, end=180, fill=WHITE, width=lw)  # 底钩
-    _stroke(d, [(40 * f, 50 * f), (40 * f, 45 * f)], lw, WHITE)          # 左挑
+    # 4) 左下两道速度线（圆头短横，示意即点即达）
+    lw = max(1, round(6 * f))
+    _stroke(d, [(14 * f, 70 * f), (38 * f, 70 * f)], lw, WHITE)
+    _stroke(d, [(22 * f, 82 * f), (46 * f, 82 * f)], lw, WHITE)
 
     out = im.resize((size, size), Image.LANCZOS)
     with _lock:

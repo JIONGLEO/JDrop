@@ -71,7 +71,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.9.7.2"
+APP_VERSION = "V4.9.8"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
@@ -203,6 +203,20 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.9.8", "2026-12-03", [
+        "全新界面架构：左侧导航改为 传输 / 记录 / 设备；左下角头像入口移除、改为【设置】；设置中的局域网设备管理整体移植为独立【设备】页（发现/手动连接/隐藏恢复/手机接入，设备与网页设备数量一目了然）。",
+        "首页顶部新增身份条：自己的头像、设备名、本机 IP 与设备 ID 一眼可见。",
+        "全新应用图标与 Logo：「纸飞机 · 传输」主题（蓝渐变底 + 白色纸飞机 + 速度线），主色不变；新 icon 全尺寸同步到窗口/托盘/安装器。",
+        "传输速度：keep-alive 真正生效（服务端不再对成功响应强制断开，多文件任务单连接连续发送）。",
+        "传输稳定：接收端哈希线程停止契约重设计（哨兵丢失导致的假死 300 秒与线程泄漏修复）；瞬态重试成功后任务状态正确恢复「传输中」；接收配额结算改原子幂等。",
+        "修复 4.9.7.1 启动崩溃（头像渲染函数误导入）并新增三层防复发：头像设备行进冒烟、--selftest-ui 冷启动自检、构建后 PE 版本 + 冷启动强制自检。",
+        "修复检查更新 403：版本探测改走 Release 重定向页（不再消耗 GitHub API 配额，多设备共享 IP 也不会限流）；触发限流自动退避 10 分钟；提示文案区分「限流」与「失败」。",
+        "撤回体验完善：确认操作移到后台线程（不再冻结窗口）；待确认卡片不限条数；撤回请求计入记录角标；已处理请求自动清理。",
+        "消息气泡性能与行高修正：渲染文档按消息缓存、行宽随窗口缩放同步（缩放后不再截断/重叠）；方向与未读标记改字段判定。",
+        "进入「已接收」页签即视为已读（角标清除）；「消息」页签不再显示历史总数误导为角标；发送成功后不再误弹清空确认；设备行随对端头像变化即时刷新；通知去重按来源区分（不再吞掉不同同事的通知）。",
+        "严格一版一号：V4.9.7/4.9.7.1/4.9.7.2 独立 tag 独立资产，V4.9.8 延续该纪律。",
+        "双平台同版发布：Windows x64 + macOS（arm64/x86_64，macOS 14+）。",
+    ]),
     ("V4.9.7", "2026-12-03", [
         "传输速度大幅提升：同一任务多文件复用 keep-alive 连接（不再每文件重新握手），1.5GB 端到端实测 168.6→249.6 MB/s。",
         "传输稳定性双星：WiFi 抖动等瞬态网络错误自动重试（1/2/4 秒退避，显示「重连中」），失败文件以断点续传接续，不再一次断线就整文件报废；续传前缀哈希改后台计算（1GB 残留不再阻塞接收 5–15 秒）。",
@@ -1988,6 +2002,13 @@ class TaskManager:
             t = self.tasks.get(task_id)
             if not t:
                 return
+            # V4.9.8：request_state 终态闸门收口——update 不得把终态覆写为
+            # 其他状态（合法变更必须经 mark_request_state）
+            if "request_state" in kw:
+                cur = t.get("request_state")
+                if cur in ("已允许", "已拒绝", "已取消") and \
+                        kw["request_state"] != cur:
+                    kw.pop("request_state")
             t.update(kw)
             t["updated"] = now_str()
             self._persist()
@@ -2304,12 +2325,16 @@ def make_handler(ctx):
                 return None
             return p
 
-        def _json(self, code: int, obj: dict):
+        def _json(self, code: int, obj: dict, keep: bool = False):
+            """keep=True 时保持 HTTP/1.1 连接（V4.9.8：仅用于已完整消费
+            请求体的 200 成功响应——/upload 多文件 keep-alive 热路径；
+            错误/策略路径仍断开，防止未排空的请求体导致连接失步）。"""
             out = json.dumps(obj, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(out)))
-            self.send_header("Connection", "close")
+            if not keep:
+                self.send_header("Connection", "close")
             self.end_headers()
             try:
                 self.wfile.write(out)
@@ -2595,8 +2620,9 @@ def make_handler(ctx):
             rel_raw = urllib.parse.unquote(headers.get("X-Rel-Path", "") or "")
             # V4.9.7：备注独立解析——不再借用 clamp_display_name（空值 fallback
             # "同事" 污染台账、32 字截断破坏 200 字语义），两端显示保持一致
-            note = urllib.parse.unquote(headers.get("X-Note", "") or "")[:200]
-            note = note.replace("\x00", "").strip()
+            note = urllib.parse.unquote(headers.get("X-Note", "") or "")
+            # V4.9.8：与发送端一致按感知簇截 200（旧字符切片会把 emoji 截半）
+            note = "".join(split_graphemes(note)[:200]).replace("\x00", "").strip()
             # V4.9.5：授权清单按相对路径建键，文件夹内同名文件不再互相串扰
             file_meta["rel"] = rel_raw
             rel_parent = rel_raw.rsplit("/", 1)[0] if "/" in rel_raw else ""
@@ -2703,7 +2729,10 @@ def make_handler(ctx):
                 received = resume_offset
                 # V4.9.7：哈希线程——先吞前缀，再消费入块队列（有界 256×2MiB，
                 # 哈希跟不上时背压阻塞收包，内存有上限）；摘要在线程内汇合
+                # V4.9.8：停止契约改 Event + get(timeout) 轮询——旧哨兵 None
+                # 入队在队列满时丢失，导致 hash_done 永不置位（假死 300s + 线程泄漏）
                 h_q: queue.Queue = queue.Queue(maxsize=256)
+                hash_stop = threading.Event()
                 hash_done = threading.Event()
                 hash_result = {"digest": None}
 
@@ -2719,9 +2748,12 @@ def make_handler(ctx):
                                         break
                                     h.update(c)
                                     left -= len(c)
-                        while True:
-                            item = h_q.get()
-                            if item is None:
+                        while not hash_stop.is_set():
+                            try:
+                                item = h_q.get(timeout=0.5)
+                            except queue.Empty:
+                                continue
+                            if item is None:   # 正常收尾哨兵（队列有空间时）
                                 break
                             h.update(item)
                         hash_result["digest"] = h.hexdigest()
@@ -2770,10 +2802,15 @@ def make_handler(ctx):
                         out.flush()
                 except Exception:
                     interrupted = True
-                try:
-                    h_q.put_nowait(None)   # 收尾哈希线程（中断路径也要放行）
-                except Exception:
-                    pass
+                # V4.9.8 停止契约：
+                # - 正常完成 → 阻塞投递哨兵（线程按序消化完全部积压块后才轮到
+                #   哨兵，digest 完整；队列满时 put 随线程消化依次腾位不死锁），
+                #   【不得】置 stop——过早置位会让线程带着未消化数据退出，摘要缺尾；
+                # - 中断 → stop Event 放行轮询退出（digest 作废，走中断分支）
+                if interrupted or hash_done.is_set():
+                    hash_stop.set()
+                else:
+                    h_q.put(None)
                 if meta_dirty and received < declared_size:
                     # 中断且未落盘：补写一次元数据保证续传点准确
                     try:
@@ -2785,7 +2822,7 @@ def make_handler(ctx):
                     except Exception:
                         pass
 
-                hash_done.wait(timeout=300)   # V4.9.7：等哈希线程汇合
+                hash_done.wait(timeout=120)   # V4.9.8：等哈希线程汇合
                 actual_sha = hash_result["digest"]
                 if interrupted or actual_sha is None:
                     # 中断 / 哈希线程异常：保留 .part 与元数据待续传；释放本次预留
@@ -2829,8 +2866,8 @@ def make_handler(ctx):
                     return
 
                 if reserved and quota is not None:
-                    # 完成：预留转当日累计（授权超限任务同样计入，不自动提阈值）
-                    quota.commit(file_id, received)
+                    # 完成：V4.9.8 改原子结算（预留存在才计入，崩溃重启不重复）
+                    quota.settle(file_id, received)
 
                 if grant_id:
                     # V4.9.5：按相对路径消费授权（与清单键一致）
@@ -2855,8 +2892,9 @@ def make_handler(ctx):
                     "name": final_name.name, "size": received, "id": file_id,
                     "task_id": task_id})
                 success = True
+                # V4.9.8：请求体已完整消费 → keep-alive（多文件热路径复用连接）
                 self._json(200, {"ok": True, "code": "OK", "msg": "接收成功",
-                                 "data": {"name": final_name.name}})
+                                 "data": {"name": final_name.name}}, keep=True)
             finally:
                 up_lock.release()
                 # V4.9.5：携带成功标志——中断/校验失败不再被 UI 误标"完成"
@@ -3095,7 +3133,7 @@ def make_handler(ctx):
             if move_to_recycle_bin(p):
                 records.pop(fid, None)
                 save_json_atomic(RECV_RECORDS_PATH, records)
-                pnd["status"] = "已允许"
+                pending.pop(fid, None)   # V4.9.8：已处理即清除（pending 文件不再膨胀）
                 save_json_atomic(RECALL_PENDING_PATH, pending)
                 self._json(200, {"ok": True, "code": "OK", "msg": "已确认撤回", "data": {}})
                 ctx.event_queue.put({"type": "recalled",
@@ -3571,14 +3609,17 @@ class SenderEngine:
                             "total_bytes": f["size"], "t": time.time()})
             resp = conn.getresponse()
             raw = resp.read().decode("utf-8", "ignore")
-            keep = not resp.will_close
-            try:
-                conn.close()
-            except Exception:
-                pass
-            conn = None
-            if conn_holder is not None:
+            # V4.9.8：keep-alive 真生效——服务端对 /upload 成功响应保持连接，
+            # will_close=False 时把【打开的】连接存回 holder（4.9.7 误存已关闭连接）
+            if not resp.will_close and conn_holder is not None:
                 conn_holder["conn"] = conn
+            else:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if conn_holder is not None:
+                    conn_holder["conn"] = None
             try:
                 result = json.loads(raw)
             except Exception:
@@ -3603,12 +3644,16 @@ class SenderEngine:
 
     def _send_one_retry(self, task, f, speed_win, conn_holder):
         """V4.9.7 稳定性双星：瞬态网络错误（WiFi 抖动/半开连接）自动重试，
-        接收端已有 .part 偏移，重发经 X-Resume 断点续传；取消随时中断。"""
+        接收端已有 .part 偏移，重发经 X-Resume 断点续传；取消随时中断。
+        V4.9.8：成功即恢复「传输中」（4.9.7 卡在「等待重连」的显示失真修复）。"""
         reason = ""
         for attempt in range(3):
             ok, reason, transient = self._send_one_ex(task, f, speed_win, conn_holder)
-            if ok or not transient or attempt == 2:
-                return ok, reason
+            if ok:
+                self.tasks.update(task["task_id"], status="传输中")
+                return True, "ok"
+            if not transient or attempt == 2:
+                return False, reason
             if self._is_cancelled(task["task_id"]):
                 return False, "已取消"
             self.tasks.update(task["task_id"], status=STATUS_RECONNECT)
@@ -4283,6 +4328,9 @@ class MessageManager:
             return False
 
     def mark_read(self, peer_id: str):
+        # V4.9.8：落盘与回执移出锁——旧实现持锁内全量 JSON 写盘，
+        # 多会话未读时切入消息页签是 UI 线程连续多次全局停顿
+        receipts = []
         with self.lock:
             conv = self.store.get("conversations", {}).get(peer_id)
             if not conv:
@@ -4297,8 +4345,10 @@ class MessageManager:
                 if m.get("direction") == "in" and m.get("status") != "read":
                     m["status"] = "read"
                     if m.get("from_id"):   # V4.9.3 自查：缺 from_id 的旧/损坏消息不再让打开会话崩溃
-                        self._send_receipt(m["from_id"], m["message_id"], "read")
-            self._persist()
+                        receipts.append((m["from_id"], m["message_id"]))
+        for from_id, message_id in receipts:
+            self._send_receipt(from_id, message_id, "read")
+        self._persist()
 
     def clear_conversation(self, peer_id: str):
         with self.lock:

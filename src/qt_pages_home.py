@@ -141,6 +141,26 @@ class HomePage(QWidget):
         lay = QVBoxLayout(host)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
+        # V4.9.8：顶部身份条——自己的头像、设备名、连接的网络与本机设备 ID
+        self.me_bar = QFrame()
+        self.me_bar.setObjectName("mebar")
+        mb = QHBoxLayout(self.me_bar)
+        mb.setContentsMargins(12, 8, 12, 8)
+        mb.setSpacing(10)
+        self.me_top_avatar = QLabel()
+        self.me_top_avatar.setFixedSize(40, 40)
+        self.me_top_avatar.setScaledContents(True)
+        mb.addWidget(self.me_top_avatar)
+        me_info = QVBoxLayout()
+        me_info.setSpacing(1)
+        self.me_top_name = QLabel(self.be.host_name)
+        self.me_top_name.setStyleSheet("font-size: 14px; font-weight: 600;")
+        me_info.addWidget(self.me_top_name)
+        self.me_top_net = QLabel("")
+        self.me_top_net.setObjectName("muted")
+        me_info.addWidget(self.me_top_net)
+        mb.addLayout(me_info, 1)
+        lay.addWidget(self.me_bar)
         head = QHBoxLayout()
         t = QLabel("发送文件")
         t.setObjectName("h1")
@@ -352,8 +372,28 @@ class HomePage(QWidget):
             f"border-radius: 12px; }}")
         for row in self._rows.values():
             row.set_theme(theme)
+        self._style_mebar(theme)
+        self._render_top_me(theme)   # V4.9.8：身份条随主题
         self.refresh_active()
         self.refresh_requests()
+
+    def _style_mebar(self, theme: str):
+        """V4.9.8：首页顶部身份条样式随主题。"""
+        p = palette(theme)
+        self.me_bar.setStyleSheet(
+            f"QFrame#mebar {{ background: {p['CARD']}; border: 1px solid {p['BORDER']}; "
+            f"border-radius: 10px; }}")
+
+    def _render_top_me(self, theme: str):
+        """V4.9.8：身份条数据（头像/设备名/网络/设备 ID）。"""
+        self.me_top_avatar.setPixmap(avatar_pixmap(
+            {"avatar_id": self.be.cfg.get("avatar_id", ""),
+             "eye_color_id": self.be.cfg.get("eye_color_id", "")},
+            40, theme, self.devicePixelRatioF()))
+        self.me_top_name.setText(self.be.host_name)
+        ip = self._bind_ip() or core.get_default_ip() or "未连接"
+        did = str(self.be.cfg.get("device_id", ""))
+        self.me_top_net.setText(f"{ip} · 设备 ID {did[:8]}")
 
     # ------------------------------------------------------------------
     # 文件与发送
@@ -419,8 +459,11 @@ class HomePage(QWidget):
                                       {t: {"name": names.get(t, t)} for t in targets},
                                       message=note)
         self.win.toast(f"已提交发送给 {len(targets)} 台设备")
-        self._clear_pending()
+        # V4.9.8：发送成功直接清空清单（清空确认框只用于手动点击场景，
+        # 旧实现每次发送后都被误问一次）
+        self.pending = []
         self.note_input.clear()
+        self._render_pending()
 
     def _send_text(self):
         targets = self._online_selected()
@@ -454,7 +497,10 @@ class HomePage(QWidget):
         for d in dirs:
             d["name"] = notes.get(d.get("ip")) or notes.get(d["id"]) or d["name"]
         dirs.sort(key=lambda d: (not d["online"], d["name"]))
-        sig = "|".join(f"{d['id']}:{int(d['online'])}:{d['name']}" for d in dirs)
+        # V4.9.8：签名纳入头像字段——对端换头像后设备行立即刷新
+        sig = "|".join(f"{d['id']}:{int(d['online'])}:{d['name']}:"
+                       f"{d.get('avatar_id', '')}:{d.get('eye_color_id', '')}"
+                       for d in dirs)
         self.me_name.setText(self.be.host_name)
         if sig != self._dev_sig:
             self._dev_sig = sig
@@ -577,7 +623,8 @@ class HomePage(QWidget):
         ignored = getattr(self.win, "_gwtrust_ignored", set())
         gw_show = [(g, t) for g, t in gw_items[:2] if g not in ignored]
         # V4.9.7a：文件撤回确认卡片（4.9.6 删除对话弹窗时把入口带走了）
-        recalls = self.be.recall_pending()[:2]
+        # V4.9.8：不再截断前 2 条——漏显的撤回请求会无限等待
+        recalls = self.be.recall_pending()
         # V4.9.5：内容签名不变则不重建——旧实现每个进度事件（120ms）都
         # deleteLater 重建卡片，按钮在 press/release 之间被销毁，点击丢失
         sig = (tuple((r.get("task_id", ""), r.get("sent_at", 0)) for r in reqs[:3]),
@@ -652,14 +699,13 @@ class HomePage(QWidget):
         self.req_host.setVisible(self.req_lay.count() > 0)
 
     def _recall_allow(self, fid: str):
-        ok, msg = self.be.respond_recall(fid, True)
-        self.win.toast(msg if ok else f"{msg}")
-        self.refresh_requests()
+        # V4.9.8：确认走后台线程，结果经 recall_done 事件回 UI（不再冻结窗口）
+        self.be.respond_recall(fid, True)
+        self.win.toast("撤回确认已提交…")
 
     def _recall_deny(self, fid: str):
-        ok, msg = self.be.respond_recall(fid, False)
-        self.win.toast(msg if ok else f"{msg}")
-        self.refresh_requests()
+        self.be.respond_recall(fid, False)
+        self.win.toast("撤回确认已提交…")
 
     def _gw_trust(self, gw_id: str, name: str):
         if self.be.federation.confirm_trust(gw_id):

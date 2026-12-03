@@ -39,19 +39,30 @@ class _MsgDelegate(QStyledItemDelegate):
     META = Qt.UserRole + 2     # "对方 · 时间" 署名
     OUT = Qt.UserRole + 3      # True=我发出
     UNREAD = Qt.UserRole + 4
+    KEY = Qt.UserRole + 5      # message_id（doc 缓存键）
 
-    def _doc(self, text, font, width, color):
-        doc = QTextDocument()
-        doc.setDefaultFont(font)
-        doc.setDocumentMargin(0)
-        import html as _html
-        doc.setHtml(f'<span style="color:{color};">{_html.escape(text)}</span>')
-        doc.setTextWidth(max(60, int(width)))
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._view_w = 640     # V4.9.8：行宽缓存（sizeHint 与 paint 用同一宽度，
+        self._doc_cache = {}   # 行高与绘制换行一致）；doc 按 (key,w,theme) 缓存
+
+    def _doc(self, key, text, font, width, color):
+        ck = (key, int(width), self._theme(), text[:64])
+        doc = self._doc_cache.get(ck)
+        if doc is None:
+            doc = QTextDocument()
+            doc.setDefaultFont(font)
+            doc.setDocumentMargin(0)
+            import html as _html
+            doc.setHtml(f'<span style="color:{color};">{_html.escape(text)}</span>')
+            doc.setTextWidth(max(60, int(width)))
+            if len(self._doc_cache) > 96:
+                self._doc_cache.clear()
+            self._doc_cache[ck] = doc
         return doc
 
-    def _bubble_w(self, option):
-        vw = option.rect.width() if option.rect.width() > 0 else 640
-        return min(560, int(vw * 0.72))
+    def _bubble_w(self):
+        return min(560, int(self._view_w * 0.72))
 
     def paint(self, painter, option, index):
         painter.save()
@@ -60,10 +71,11 @@ class _MsgDelegate(QStyledItemDelegate):
         meta = index.data(self.META) or ""
         out = bool(index.data(self.OUT))
         unread = bool(index.data(self.UNREAD))
+        key = index.data(self.KEY) or index.row()
         p = palette(self._theme())
-        bw = self._bubble_w(option)
+        bw = self._bubble_w()
         text_color = p["BUBBLE_OUT_TEXT"] if out else p["TEXT"]
-        doc = self._doc(m, option.font, bw - 24, text_color)
+        doc = self._doc(key, m, option.font, bw - 24, text_color)
         th = doc.size().height()
         row_h = option.rect.height()
         bubble_h = th + 18
@@ -93,10 +105,20 @@ class _MsgDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index):
         from PySide6.QtCore import QSize
         m = index.data(self.TEXT) or ""
-        bw = self._bubble_w(option)
-        doc = self._doc(m, option.font, bw - 24, "#000000")
-        return QSize(option.rect.width() if option.rect.width() > 0 else 640,
-                     int(doc.size().height()) + 36)
+        bw = self._bubble_w()
+        doc = self._doc(index.data(self.KEY) or index.row(),
+                        m, option.font, bw - 24, "#000000")
+        return QSize(self._view_w, int(doc.size().height()) + 36)
+
+    def set_view_width(self, w: int):
+        """V4.9.8：列表宽度变化（窗口缩放/滚动条出现）时同步行宽缓存，
+        并触发行高重算——修 4.9.7 的行高与绘制宽度脱节。"""
+        w = max(320, int(w))
+        if abs(w - self._view_w) > 8:
+            self._view_w = w
+            self._doc_cache.clear()
+            return True
+        return False
 
     def _theme(self):
         return getattr(self, "_theme_name", "light")
@@ -206,6 +228,20 @@ class TransferPage(QWidget):
     def switch(self, key: str):
         self._sel.clear()
         self.refresh()
+        # V4.9.8：切页签立即同步角标（旧实现等下一个事件，最长滞后数秒）
+        try:
+            self.win._refresh_badges()
+        except Exception:
+            pass
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        # V4.9.8：气泡行宽随窗口缩放同步（行高与绘制宽度一致）
+        try:
+            if self.msg_delegate.set_view_width(self.msg_list.viewport().width()):
+                self.msg_list.viewport().update()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # V4.9.3 批量选择 / 删除
@@ -374,8 +410,9 @@ class TransferPage(QWidget):
                 })
         return rows
 
-    def _message_rows(self) -> list:
-        """V4.9.6：全部文字消息平铺（新→旧）；对话弹窗删除后的统一入口。"""
+    def _message_rows(self, unread_pids: set | None = None) -> list:
+        """V4.9.6：全部文字消息平铺（新→旧）；对话弹窗删除后的统一入口。
+        V4.9.8：out 用 direction 字段判定（不再子串匹配）；unread 标到行级。"""
         rows = []
         store = self.be.messages.store.get("conversations", {})
         names = {}
@@ -385,16 +422,19 @@ class TransferPage(QWidget):
             pass
         for pid, conv in store.items():
             peer = conv.get("peer_name") or names.get(pid) or str(pid)
+            is_unread = bool(unread_pids and pid in unread_pids)
             for m in conv.get("messages", []):
                 if m.get("kind") == "file":
                     continue
                 ts = m.get("ts", 0)
                 import time as _t
                 tstr = _t.strftime("%m-%d %H:%M", _t.localtime(ts)) if ts else ""
+                out = m.get("direction") == "out"
                 rows.append({
                     "kind": "message", "pid": pid, "message_id": m.get("message_id", ""),
                     "title": str(m.get("text", "")),
-                    "subtitle": f"{peer} · {tstr}" + ("（我发出）" if m.get("direction") == "out" else ""),
+                    "subtitle": f"{peer} · {tstr}" + ("（我发出）" if out else ""),
+                    "out": out, "unread": is_unread and not out,
                     "status": "", "time": ts, "raw": m,
                 })
         rows.sort(key=lambda x: x.get("time", 0), reverse=True)
@@ -405,14 +445,15 @@ class TransferPage(QWidget):
         if key == "messages":
             # V4.9.7：切入消息页签即全部已读（对话弹窗删除后的唯一入口，
             # mark_read 顺带向对方回送已读回执），角标同步清零
+            # V4.9.8：先抓未读集合渲染蓝点，再清零
             store = self.be.messages.store.get("conversations", {})
-            for pid, conv in list(store.items()):
-                if conv.get("unread"):
-                    try:
-                        self.be.messages.mark_read(pid)
-                    except Exception:
-                        pass
-            self._render_messages()
+            unread_pids = {pid for pid, conv in store.items() if conv.get("unread")}
+            for pid in unread_pids:
+                try:
+                    self.be.messages.mark_read(pid)
+                except Exception:
+                    pass
+            self._render_messages(unread_pids)
             self.stack.setCurrentIndex(2)
             self.sel_bar.hide()
             return
@@ -465,8 +506,8 @@ class TransferPage(QWidget):
                                "sent": "你发送的文件会记录在这里", "failed": "一切顺利"}[key]
             self.empty.update()
 
-    def _render_messages(self):
-        rows = self._message_rows()
+    def _render_messages(self, unread_pids: set | None = None):
+        rows = self._message_rows(unread_pids)
         kw = self.search.text().strip().lower()
         if kw:
             rows = [r for r in rows if kw in r["title"].lower() or kw in r["subtitle"].lower()]
@@ -480,8 +521,9 @@ class TransferPage(QWidget):
             it = QListWidgetItem()
             it.setData(_MsgDelegate.TEXT, r["title"])
             it.setData(_MsgDelegate.META, r["subtitle"])
-            it.setData(_MsgDelegate.OUT, "（我发出）" in r["subtitle"])
-            it.setData(_MsgDelegate.UNREAD, False)
+            it.setData(_MsgDelegate.OUT, bool(r.get("out")))   # V4.9.8：字段判定
+            it.setData(_MsgDelegate.UNREAD, bool(r.get("unread")))
+            it.setData(_MsgDelegate.KEY, r.get("message_id") or id(r))
             self.msg_list.addItem(it)
         if not rows:
             self.msg_list.addItem("暂无文字消息。传输首页「发文字 / 链接」或文件备注会出现在这里。")

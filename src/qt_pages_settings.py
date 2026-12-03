@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """qt_pages_settings —— V4.8.0 设置页（飞书式）。
 
 左：分组导航（个人资料 / 接收与传输 / 局域网设备 / 本机信息 / 网络诊断 / 消息与通知 /
@@ -32,9 +32,9 @@ import avatar_library
 import lan_core as core
 
 
-GROUPS = ["个人资料", "接收与传输", "局域网设备", "本机信息",
+GROUPS = ["个人资料", "接收与传输", "本机信息",
           "网络诊断与修复", "消息与通知", "外观与常规", "关于软件"]
-GROUP_ICONS = ["user", "download", "wifi", "pc", "shield", "bell", "brush", "info"]
+GROUP_ICONS = ["user", "download", "pc", "shield", "bell", "brush", "info"]
 
 
 def card(title: str = "", desc: str = "", parent=None):
@@ -96,7 +96,7 @@ class SettingsPage(QWidget):
         lay.addWidget(self.stack, 1)
         self._build_profile()
         self._build_transfer()
-        self._build_devices()
+        # V4.9.8：「局域网设备」分组整体移植为独立设备页（左导航【设备】）
         self._build_hardware()
         self._build_diagnostic()
         self._build_notify()
@@ -124,8 +124,6 @@ class SettingsPage(QWidget):
             color = p["PRIMARY"] if b.isChecked() else p["TEXT_2"]
             set_tool_icon(b, ic, color, 18)
             b.setIconSize(QSize(18, 18))
-        self.member_view._theme_name = theme
-        self.member_view.viewport().update()
         self._update_picker()
 
     def switch(self, idx: int):
@@ -135,13 +133,26 @@ class SettingsPage(QWidget):
             b.setChecked(i == idx)
             set_tool_icon(b, GROUP_ICONS[i], p["PRIMARY"] if i == idx else p["TEXT_2"], 18)
         if idx == 2:
-            self.refresh_devices()
-        if idx == 3:
             self.be.request_hardware()
             self.update_hardware()
-        if idx == 4:
+        if idx == 3:
             self.diag_text.setPlainText(self.be.diagnostic_text)
             self.update_diagnostic()
+
+    # ------------------------------------------------------------------
+    # 兼容转发：设备管理已移植到独立设备页（qt_pages_devices.DevicesPage）
+    # ------------------------------------------------------------------
+    def refresh_devices(self):
+        try:
+            self.win.devices_page.refresh_devices()
+        except Exception:
+            pass
+
+    def refresh_web_devices(self):
+        try:
+            self.win.devices_page.refresh_web_devices()
+        except Exception:
+            pass
 
     # ==================================================================
     # 个人资料
@@ -326,110 +337,6 @@ class SettingsPage(QWidget):
     # ==================================================================
     # 局域网设备
     # ==================================================================
-    def _build_devices(self):
-        l = self._page()
-        c, cl = card("已发现的设备", "同一局域网内运行 JDrop 的电脑")
-        l.addWidget(c)
-        self.member_view = member_view(self)
-        self.member_view.setFixedHeight(260)
-        cl.addWidget(self.member_view)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        rb = button("刷新", "default", icon="refresh", fixed_width=84)
-        rb.clicked.connect(lambda: (self.be.discovery.refresh_now(),
-                                    QTimer.singleShot(1500, self.refresh_devices)))
-        row.addWidget(rb)
-        cl.addLayout(row)
-        # V4.9.2：首页右键删除=隐藏，检测不受影响，可在此恢复
-        r = SettingRow("首页隐藏的设备", "首页右键删除的设备仍在这里检测；恢复后重新出现在首页")
-        self.unhide_btn = button("恢复显示", "default", fixed_width=110)
-        self.unhide_btn.clicked.connect(self._unhide_all)
-        r.add(self.unhide_btn)
-        cl.addWidget(r)
-        c2, cl2 = card("手动连接", "对方未出现在列表时，按 IP 直接连接")
-        l.addWidget(c2)
-        r = SettingRow("地址", "")
-        self.manual_ip = QLineEdit()
-        self.manual_ip.setPlaceholderText("192.168.x.x")
-        self.manual_ip.setFixedHeight(32)
-        self.manual_ip.setMinimumWidth(200)
-        r.add(self.manual_ip)
-        self.manual_port = QSpinBox()
-        self.manual_port.setRange(1, 65535)
-        self.manual_port.setValue(8765)
-        self.manual_port.setFixedHeight(32)
-        r.add(self.manual_port)
-        cb = button("连接", "primary", fixed_width=72)
-        cb.clicked.connect(self.manual_connect)
-        r.add(cb)
-        cl2.addWidget(r)
-        r = SettingRow("纳入虚拟网卡", "虚拟机 / VPN 网段通常不需要")
-        self.virtual_sw = Switch(bool(self.be.cfg.get("include_virtual_interfaces", False)))
-        self.virtual_sw.toggled.connect(self._toggle_virtual)
-        r.add(self.virtual_sw)
-        cl2.addWidget(r)
-        # V4.8.3：手机网页接入
-        c3, cl3 = card("手机网页接入", "手机扫码零安装互传；仅限局域网，凭证 5 分钟单次有效")
-        l.addWidget(c3)
-        r = SettingRow("允许手机扫码接入", "关闭后所有 /m 网页接口立即拒绝访问")
-        self.mobile_sw = Switch(bool(self.be.cfg.get("mobile_web_enabled", True)))
-        self.mobile_sw.toggled.connect(self._toggle_mobile)
-        r.add(self.mobile_sw)
-        cl3.addWidget(r)
-        r = SettingRow("二维码与设备管理", "扫码接入 · 推送文件 · 断开设备")
-        qb = button("手机互传", "primary", icon="qr", fixed_width=110)
-        qb.clicked.connect(self.win.open_mobile_dialog)
-        r.add(qb)
-        cl3.addWidget(r)
-        self.web_dev_label = QLabel("暂无网页设备接入")
-        self.web_dev_label.setObjectName("muted")
-        self.web_dev_label.setWordWrap(True)
-        cl3.addWidget(self.web_dev_label)
-        l.addStretch(1)
-
-    def _toggle_mobile(self, on: bool):
-        self.be.cfg["mobile_web_enabled"] = on
-        save_config(self.be.cfg)
-        self.win.toast("手机接入已开启" if on else "手机接入已关闭，现有会话立即失效")
-
-    def refresh_web_devices(self):
-        sessions = self.be.mobile.snapshot()
-        if not sessions:
-            self.web_dev_label.setText("暂无网页设备接入")
-            return
-        parts = [f"{s['name']}（{s['ip']} · {'在线' if s['online'] else '离线'}）"
-                 for s in sessions]
-        self.web_dev_label.setText("已接入：" + "、".join(parts))
-
-    def _toggle_virtual(self, on: bool):
-        self.be.cfg["include_virtual_interfaces"] = on
-        save_config(self.be.cfg)
-        self.be.discovery.include_virtual = on
-        self.be.discovery.refresh_now()
-        QTimer.singleShot(1500, self.refresh_devices)
-
-    def refresh_devices(self):
-        peers = self.be.discovery.snapshot()
-        rows = [dict(peer_id=p["id"], name=self.be.peer_display(p), peer=p, ip=p["ip"], port=p["port"],
-                     manual=p["id"].startswith("manual:")) for p in peers]
-        self.member_view.model().set_rows(rows)
-        n = len(self.be.cfg.get("hidden_devices", []))
-        self.unhide_btn.setText(f"恢复显示（{n}）" if n else "恢复显示")
-
-    def _unhide_all(self):
-        self.be.cfg["hidden_devices"] = []
-        save_config(self.be.cfg)
-        self.win.home_page._dev_sig = ""
-        self.win.home_page.refresh_devices()
-        self.refresh_devices()
-        self.win.toast("已恢复首页显示")
-
-    def manual_connect(self):
-        ip = self.manual_ip.text().strip()
-        if not ip:
-            return
-        self.be.probe_manual_async(ip, self.manual_port.value())
-
     # ==================================================================
     # 本机信息
     # ==================================================================

@@ -30,6 +30,7 @@ from qt_backend import (Backend, EventBridge, system_notify, single_instance, lo
                         user_data, network_tools, RECV_RECORDS_PATH, load_json)
 from qt_pages_home import HomePage
 from qt_pages_transfer import TransferPage
+from qt_pages_devices import DevicesPage
 from qt_pages_settings import SettingsPage
 from qt_dialogs import ChangelogDialog
 import lan_core as core
@@ -38,7 +39,7 @@ from lan_core import APP_NAME, APP_VERSION, APP_FULL_NAME, resource_path
 
 class MainWindow(QMainWindow):
     NAV = [("transfer", "传输", "send"), ("records", "记录", "history"),
-           ("settings", "设置", "settings")]
+           ("devices", "设备", "wifi")]
 
     def __init__(self, be: Backend, bridge: EventBridge):
         super().__init__()
@@ -105,39 +106,46 @@ class MainWindow(QMainWindow):
             rl.addWidget(b)
             self.nav_btns[key] = b
         rl.addStretch(1)
-        self.avatar_me = QLabel()
-        self.avatar_me.setAlignment(Qt.AlignCenter)
-        self.avatar_me.setFixedHeight(44)
-        self.avatar_me.setCursor(Qt.PointingHandCursor)
-        self.avatar_me.setToolTip("我 · 点击打开个人资料")
-        self.avatar_me.mousePressEvent = lambda e: (self.switch("settings"), self.settings_page.switch(0)) \
-            if e.button() == Qt.LeftButton else None
+        # V4.9.8：左下角头像移除，改为【设置】入口（个人资料在设置 → 个人资料）
+        self.avatar_me = NavButton("settings", "设置")
+        self.avatar_me.clicked.connect(self._open_settings)
         rl.addWidget(self.avatar_me)
         lay.addWidget(rail)
-        # 页面（V4.9.6：传输首页 / 记录（含消息页签）/ 设置；对话弹窗删除，一切以传输为主）
+        # 页面（V4.9.8：传输 / 记录（含消息页签）/ 设备 / 设置；
+        # 对话弹窗删除，一切以传输为主）
         self._gwtrust_ignored = set()   # V4.9.4：本次运行内忽略的网关信任请求
         self.stack = QStackedWidget()
         self.home_page = HomePage(self)
         self.transfer_page = TransferPage(self)
+        self.devices_page = DevicesPage(self)
         self.settings_page = SettingsPage(self)
         self.stack.addWidget(self.home_page)
         self.stack.addWidget(self.transfer_page)
+        self.stack.addWidget(self.devices_page)
         self.stack.addWidget(self.settings_page)
         lay.addWidget(self.stack, 1)
         self.setCentralWidget(root)
         self.toast_lbl = Toast(root)
         self.switch("transfer")
 
+    def _open_settings(self):
+        self.switch("settings")
+        self.settings_page.switch(0)
+
     # ------------------------------------------------------------------
     def switch(self, key: str):
-        idx = {"transfer": 0, "records": 1, "settings": 2}[key]
+        idx = {"transfer": 0, "records": 1, "devices": 2, "settings": 3}[key]
         self.stack.setCurrentIndex(idx)
         for k, b in self.nav_btns.items():
             b.setChecked(k == key)
+        self.avatar_me.setChecked(key == "settings")
         if key == "records":
             self.transfer_page.refresh()
         if key == "transfer":
             self.home_page.refresh()
+        if key == "devices":
+            self.devices_page.refresh_devices()
+            self.devices_page.refresh_web_devices()
         if key == "settings":
             self.settings_page.switch(self.settings_page.stack.currentIndex())
 
@@ -178,7 +186,6 @@ class MainWindow(QMainWindow):
         self.transfer_page.set_theme(self.theme_name)
         self.settings_page.set_theme(self.theme_name)
         self._logo.setPixmap(app_logo_pixmap(36, self.devicePixelRatioF()))
-        self._render_me_avatar()
         self.settings_page._render_about_logo()
         if self._changelog:
             self._changelog.set_theme(self.theme_name)
@@ -192,24 +199,21 @@ class MainWindow(QMainWindow):
             save_config(self.be.cfg)
         self._update_tray()
 
-    def _render_me_avatar(self):
-        me = {"avatar_id": self.be.cfg.get("avatar_id", ""), "eye_color_id": self.be.cfg.get("eye_color_id", "")}
-        self.avatar_me.setPixmap(avatar_pixmap(me, 32, self.theme_name, self.devicePixelRatioF()))
-
-    # ------------------------------------------------------------------
     def _on_unread_changed(self, unread: int):
         self._refresh_badges()
         self._update_tray()
 
     def _refresh_badges(self):
         """V4.9.4：导航角标只挂"记录"= 未读接收记录 + 未读消息。
-        之前未读消息挂在"传输"上，但传输页（设备列表）里没有任何对应内容，用户看到红点却找不到东西。"""
+        之前未读消息挂在"传输"上，但传输页（设备列表）里没有任何对应内容，用户看到红点却找不到东西。
+        V4.9.8：加上待确认的文件撤回请求数量（否则用户不在首页时撤回请求被无限搁置）。"""
         from qt_backend import RECV_RECORDS_PATH
         try:
             unread_recv = sum(1 for r in core.load_json(RECV_RECORDS_PATH, {}).values() if r.get("unread"))
         except Exception:
             unread_recv = 0
-        n = unread_recv + int(self.be.messages.unread_total())
+        n = unread_recv + int(self.be.messages.unread_total()) + \
+            len(self.be.recall_pending())
         self.nav_btns["records"].set_badge(n)
         self.nav_btns["transfer"].set_badge(0)
 
@@ -241,11 +245,14 @@ class MainWindow(QMainWindow):
             self._ask_gw_trust()
         if "members" in keys:
             self.home_page.refresh_devices()
-            if self.stack.currentIndex() == 2 and self.settings_page.stack.currentIndex() == 2:
+            # V4.9.8：设备页接替设置页；设置页保留转发兜底
+            if self.stack.currentIndex() == 2:
+                self.devices_page.refresh_devices()
+            else:
                 self.settings_page.refresh_devices()
         if "webdevices" in keys:
             self.home_page.refresh_devices()
-            self.settings_page.refresh_web_devices()
+            self.devices_page.refresh_web_devices()
             if self._mobile_dlg is not None:
                 self._mobile_dlg.refresh_sessions()
             # V4.9.5：接入码兑换后立即重绘二维码（旧实现桌面仍展示已作废
@@ -307,7 +314,9 @@ class MainWindow(QMainWindow):
             return
         # V4.9.7：提醒去重——同一来源 5 秒内只提醒一次（进度洪泛/重复事件
         # 不再连环弹系统通知），窗口可见且会话对应页面正在显示时也不打扰
-        key = tag or conv or title
+        # V4.9.8：key 加 conv——旧实现所有文件通知共用 tag "recv"，
+        # 5 秒内不同同事/不同文件的通知被静默吞掉
+        key = f"{tag or 'info'}:{conv or title}"
         now = time.monotonic()
         last = getattr(self, "_note_ts", {})
         if key and now - last.get(key, 0) < 5.0:

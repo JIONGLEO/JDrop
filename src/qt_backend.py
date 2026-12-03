@@ -177,20 +177,28 @@ class Backend:
         pend = load_json(RECALL_PENDING_PATH, {})
         return [dict(v) for v in pend.values() if v.get("status") == "等待确认"]
 
-    def respond_recall(self, fid: str, accept: bool) -> tuple:
-        """向本机服务端回送撤回确认（/api/recall/confirm 校验原发送方一致）。"""
-        from lan_core import RECALL_PENDING_PATH, http_post_json
-        pend = load_json(RECALL_PENDING_PATH, {})
-        pnd = pend.get(fid)
-        if not pnd:
-            return False, "撤回请求不存在或已处理"
-        body = {"file_id": fid, "from_id": pnd.get("sender_id", ""),
-                "accept": bool(accept)}
-        try:
-            http_post_json("127.0.0.1", self.http_port, "/api/recall/confirm", body)
-        except Exception as e:
-            return False, f"确认失败：{e}"
-        return True, "已允许撤回，文件移入回收站" if accept else "已拒绝撤回"
+    def respond_recall(self, fid: str, accept: bool, on_done=None):
+        """V4.9.8：确认移到后台线程（服务端确认前还要移动回收站，
+        大文件/慢盘时 UI 线程同步等待会冻结窗口）。"""
+        def worker():
+            from lan_core import RECALL_PENDING_PATH, http_post_json
+            pend = load_json(RECALL_PENDING_PATH, {})
+            pnd = pend.get(fid)
+            if not pnd:
+                ok, msg = False, "撤回请求不存在或已处理"
+            else:
+                body = {"file_id": fid, "from_id": pnd.get("sender_id", ""),
+                        "accept": bool(accept)}
+                try:
+                    http_post_json("127.0.0.1", self.http_port,
+                                   "/api/recall/confirm", body)
+                    ok, msg = True, ("已允许撤回，文件移入回收站" if accept
+                                     else "已拒绝撤回")
+                except Exception as e:
+                    ok, msg = False, f"确认失败：{e}"
+            if on_done:
+                self.event_queue.put({"type": "recall_done", "ok": ok, "msg": msg})
+        threading.Thread(target=worker, daemon=True).start()
 
     def send_text_to(self, sender_id: str, sender_name: str, targets: list,
                      text: str) -> tuple:
@@ -631,6 +639,9 @@ class Backend:
             elif t == "recall_refused":
                 statuses.append(f"对方拒绝了撤回请求（{ev.get('name', '')}）")
                 refresh.update(("recall", "messages"))
+            elif t == "recall_done":
+                statuses.append(ev.get("msg", ""))
+                refresh.update(("recall", "receive"))
             elif t in ("progress", "task_update", "task_terminal"):
                 # V4.9.4：发送任务 → 对话消息单一同步入口（状态/进度/失败原因）
                 if t != "progress" and self.sync_msg_from_task(ev.get("task_id", "")):
@@ -678,7 +689,13 @@ class Backend:
                 if t == "update_none":
                     statuses.append(f"已是最新版本（{ev.get('version', '')}）")
                 elif t == "update_error":
-                    statuses.append(f"更新失败：{ev.get('error', '')}")
+                    err = str(ev.get("error", ""))
+                    # V4.9.8：限流与真失败分开提示（403 是 GitHub 匿名配额按
+                    # IP 共享，不是软件故障）
+                    if "403" in err or "rate limit" in err.lower():
+                        statuses.append("GitHub 更新源限流，稍后自动重试；不影响任何传输功能")
+                    else:
+                        statuses.append(f"更新失败：{err}")
                 refresh.add("update")
         # V4.9.6：消息库脏标记统一在锁外落盘
         self._flush_messages()
