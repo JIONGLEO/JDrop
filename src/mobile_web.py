@@ -22,6 +22,7 @@ import html
 import ipaddress
 import json
 import os
+import re
 import secrets
 import shutil
 import threading
@@ -457,6 +458,23 @@ class MobileWebManager:
                                   "name": s.get("name", "")})
         return True
 
+    @staticmethod
+    def _ua_platform(ua: str) -> str:
+        """V4.10：从 User-Agent 提取设备平台描述（不猜测，识别不出为空）。"""
+        u = str(ua or "")
+        if "iPhone" in u:
+            return "iPhone"
+        if "iPad" in u:
+            return "iPad"
+        if "Android" in u:
+            m = re.search(r"Android ([0-9.]+)", u)
+            return "Android" + (f" {m.group(1)}" if m else "")
+        for label, key in (("Windows", "Windows"), ("macOS", "Mac OS"),
+                           ("Linux", "Linux")):
+            if key in u:
+                return label
+        return ""
+
     def snapshot(self) -> list:
         with self.lock:
             now = time.time()
@@ -467,6 +485,7 @@ class MobileWebManager:
                 out.append({"id": s["id"], "device_id": s.get("device_id", ""),
                             "name": s["name"], "ip": s["ip"],
                             "kind": "web",
+                            "platform": self._ua_platform(s.get("ua", "")),   # V4.10
                             "created": s.get("created", 0),
                             "last_seen": s.get("last_seen", 0),
                             "online": now - s.get("last_seen", 0) < 120,
@@ -1377,6 +1396,7 @@ MOBILE_HTML = r"""<!doctype html>
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="JDrop">
 <meta name="theme-color" content="#3370FF">
+<meta name="color-scheme" content="light dark">
 <link rel="manifest" href="/m/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/m/apple-touch-icon.png">
 <title>JDrop · 局域网传输助手</title>
@@ -1413,11 +1433,11 @@ input[type=text]{width:100%;font:inherit;padding:12px;border:1px solid var(--bor
 .upitem{padding:10px 0;border-bottom:1px solid var(--border)}
 .upitem:last-child{border-bottom:none}
 .upitem .row{justify-content:space-between}
-.dev{display:flex;align-items:center;gap:10px;min-height:48px;padding:10px 12px;border:1px solid var(--border);border-radius:12px;margin-top:8px;cursor:pointer;background:var(--card)}
+.dev{display:flex;align-items:center;gap:10px;min-height:48px;padding:10px 12px;border:1px solid var(--border);border-radius:12px;margin-top:8px;cursor:pointer;background:var(--card);color:var(--text)}
 .dev.sel{border-color:var(--pri);box-shadow:0 0 0 1px var(--pri) inset}
 .dev.off{opacity:.55}
-.dev .nm{flex:1;min-width:0;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dev .ck{width:22px;height:22px;border-radius:50%;border:2px solid var(--border);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:13px;color:#fff}
+.dev .nm{flex:1;min-width:0;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);font-weight:500}
+.dev .ck{width:22px;height:22px;border-radius:50%;border:2px solid var(--muted);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:#fff}
 .dev.sel .ck{background:var(--pri);border-color:var(--pri)}
 </style>
 </head>

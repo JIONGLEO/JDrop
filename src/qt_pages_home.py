@@ -57,8 +57,19 @@ class _DeviceRow(QFrame):
         info.setSpacing(1)
         self.nm = QLabel(dev["name"])
         self.nm.setStyleSheet("font-size: 13px; font-weight: 600;")
-        kind_txt = "电脑" if dev["kind"] == "native" else "网页设备"
-        self.meta = QLabel(kind_txt)
+        # V4.10：设备卡片信息增强——平台 / 版本 / IP（缺失字段显示"未知"，不猜测）
+        if dev["kind"] == "native":
+            plat = dev.get("platform") or "电脑"
+            ver = dev.get("version") or ""
+        else:
+            plat = dev.get("platform") or "网页设备"
+            ver = dev.get("version") or ""
+        ip = dev.get("ip") or ""
+        meta_parts = [plat]
+        meta_parts.append(f"JDrop {ver}" if ver else "版本未知")
+        if ip:
+            meta_parts.append(ip)
+        self.meta = QLabel(" · ".join(meta_parts))
         self.meta.setObjectName("muted")
         info.addWidget(self.nm)
         info.addWidget(self.meta)

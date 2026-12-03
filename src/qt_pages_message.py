@@ -26,7 +26,8 @@ from PySide6.QtGui import QFont, QColor, QCursor, QGuiApplication
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QLineEdit,
                                QSizePolicy, QMenu, QScrollArea, QGridLayout, QToolButton,
                                QFileDialog, QTextEdit, QInputDialog, QStackedWidget,
-                               QAbstractItemView, QDialog, QDialogButtonBox)
+                               QAbstractItemView, QDialog, QDialogButtonBox,
+                               QTreeWidget, QTreeWidgetItem, QComboBox, QHeaderView)
 
 import qt_icons
 import qt_theme
@@ -264,6 +265,145 @@ class EmojiPopup(QMenu):
         self.addAction(act)
 
 
+class GlobalRecordView(QFrame):
+    """V4.10：全局消息记录查看器（紧凑行，非聊天气泡）。
+
+    未选择具体会话时作为记录页默认视图：全设备消息时间倒序，
+    支持设备 / 方向 / 日期 / 关键词筛选；右键复制，双击进入单设备会话。
+    不把不同设备混排成气泡。"""
+
+    open_conversation = Signal(str)
+
+    def __init__(self, page: "MessagePage"):
+        super().__init__()
+        self.page = page
+        self._theme = "light"
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        # 筛选行
+        bar = QFrame()
+        bar.setObjectName("titlebar")
+        bl = QHBoxLayout(bar)
+        bl.setContentsMargins(20, 8, 16, 8)
+        bl.setSpacing(8)
+        bl.addWidget(QLabel("设备"))
+        self.dev_combo = QComboBox()
+        self.dev_combo.setMinimumWidth(150)
+        self.dev_combo.currentIndexChanged.connect(lambda _: self.refresh_rows())
+        bl.addWidget(self.dev_combo)
+        bl.addWidget(QLabel("方向"))
+        self.dir_combo = QComboBox()
+        self.dir_combo.addItems(["全部", "收到的", "发出的"])
+        self.dir_combo.currentIndexChanged.connect(lambda _: self.refresh_rows())
+        bl.addWidget(self.dir_combo)
+        bl.addWidget(QLabel("日期"))
+        self.date_edit = QLineEdit()
+        self.date_edit.setPlaceholderText("YYYY-MM-DD（可空）")
+        self.date_edit.setFixedWidth(150)
+        self.date_edit.textChanged.connect(lambda _: self.refresh_rows())
+        bl.addWidget(self.date_edit)
+        self.kw_edit = SearchBox("关键词搜索")
+        self.kw_edit.textChanged.connect(lambda _: self.refresh_rows())
+        bl.addWidget(self.kw_edit, 1)
+        lay.addWidget(bar)
+        # 记录表
+        self.tree = QTreeWidget()
+        self.tree.setObjectName("recordtree")
+        self.tree.setHeaderLabels(["时间", "方向", "设备", "内容"])
+        self.tree.setRootIsDecorated(False)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._menu)
+        self.tree.itemDoubleClicked.connect(
+            lambda item, _col: self.open_conversation.emit(item.data(0, Qt.UserRole)))
+        hdr = self.tree.header()
+        hdr.setSectionResizeMode(3, QHeaderView.Stretch)
+        for col, w in ((0, 150), (1, 64), (2, 170)):
+            hdr.setSectionResizeMode(col, QHeaderView.Fixed)
+            self.tree.setColumnWidth(col, w)
+        self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        lay.addWidget(self.tree, 1)
+
+    # ------------------------------------------------------------------
+    def _all_rows(self) -> list:
+        """[(ts, direction, peer_id, peer_name, text, mid)] 全设备消息池。"""
+        out = []
+        store = self.page.be.messages.store
+        for pid, conv in store.get("conversations", {}).items():
+            pname = conv.get("peer_name") or pid
+            for m in conv.get("messages", []):
+                if m.get("recalled"):
+                    text = "（已撤回）"
+                elif m.get("kind") == "file":
+                    names = "、".join(f.get("name", "") for f in m.get("files", []))
+                    text = f"[文件] {names}"
+                else:
+                    text = str(m.get("text", ""))
+                out.append((float(m.get("ts", 0) or 0), str(m.get("direction", "in")),
+                            pid, pname, text, m.get("message_id", "")))
+        out.sort(key=lambda r: -r[0])
+        return out
+
+    def refresh_rows(self):
+        rows = self._all_rows()
+        dev = self.dev_combo.currentData()
+        direction = {0: None, 1: "in", 2: "out"}.get(self.dir_combo.currentIndex())
+        date = self.date_edit.text().strip()
+        kw = self.kw_edit.text().strip().lower()
+        self.tree.setUpdatesEnabled(False)
+        self.tree.clear()
+        for ts, d, pid, pname, text, mid in rows:
+            if dev and pid != dev:
+                continue
+            if direction and d != direction:
+                continue
+            if date and time.strftime("%Y-%m-%d", time.localtime(ts)) != date:
+                continue
+            if kw and kw not in text.lower() and kw not in pname.lower():
+                continue
+            item = QTreeWidgetItem([
+                time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)),
+                "收到" if d == "in" else "发出", pname,
+                text.replace("\n", " ")[:400]])
+            item.setData(0, Qt.UserRole, pid)
+            item.setToolTip(3, text)
+            self.tree.addTopLevelItem(item)
+        self.tree.setUpdatesEnabled(True)
+
+    def refresh_devices(self):
+        """筛选下拉的设备清单（来自会话，保持稳定排序）。"""
+        convs = self.page.be.messages.store.get("conversations", {})
+        items = sorted(((pid, (c.get("peer_name") or pid))
+                        for pid, c in convs.items()), key=lambda x: x[1])
+        keep = self.dev_combo.currentData()
+        self.dev_combo.blockSignals(True)
+        self.dev_combo.clear()
+        self.dev_combo.addItem("全部设备", None)
+        for pid, name in items:
+            self.dev_combo.addItem(name, pid)
+        if keep:
+            i = self.dev_combo.findData(keep)
+            if i >= 0:
+                self.dev_combo.setCurrentIndex(i)
+        self.dev_combo.blockSignals(False)
+        self.refresh_rows()
+
+    def _menu(self, pos):
+        mm = QMenu(self)
+        texts = [it.text(3) for it in self.tree.selectedItems() if it.text(3)]
+        mm.addAction("复制内容", lambda: QGuiApplication.clipboard().setText("\n".join(texts)))
+        sel = self.tree.currentItem()
+        if sel:
+            mm.addAction("进入该设备会话",
+                         lambda: self.open_conversation.emit(sel.data(0, Qt.UserRole)))
+        mm.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def set_theme(self, theme: str):
+        self._theme = theme
+
+
 class MessagePage(QWidget):
     unread_changed = Signal(int)  # 未读总数变化（已读标记后立即通知主窗口刷新导航徽标）
 
@@ -376,6 +516,10 @@ class MessagePage(QWidget):
         self.chat_model.menu.connect(self._bubble_menu)
         self.chat_stack.addWidget(self.chat_empty)
         self.chat_stack.addWidget(self.chat_view)
+        # V4.10：全局记录查看器（未选择会话时的默认视图，紧凑记录+筛选）
+        self.record_view = GlobalRecordView(self)
+        self.record_view.open_conversation.connect(self._open_from_records)
+        self.chat_stack.addWidget(self.record_view)
         rl.addWidget(self.chat_stack, 1)
         # 输入区
         self.composer = Composer()
@@ -463,6 +607,11 @@ class MessagePage(QWidget):
         r = idx.data(Qt.UserRole)
         if r:
             self.select(r["peer_id"])
+
+    def _open_from_records(self, peer_id: str):
+        """V4.10：全局记录双击 / 右键 → 定位原始单设备会话。"""
+        if peer_id:
+            self.select(peer_id)
 
     def select(self, pid):
         if self.multi_mode:
@@ -566,8 +715,11 @@ class MessagePage(QWidget):
     # ------------------------------------------------------------------
     def refresh_chat(self, force=False):
         if not self.selected:
-            self.chat_stack.setCurrentIndex(0)
-            self.chat_model.set_messages([])
+            # V4.10：默认显示全局记录查看器（设备/方向/日期/关键词筛选）
+            self.chat_stack.setCurrentIndex(2)
+            self.record_view.set_theme(self._theme)
+            self.record_view.refresh_devices()
+            self.record_view.refresh_rows()
             self.refresh_requests()
             return
         self.chat_stack.setCurrentIndex(1)

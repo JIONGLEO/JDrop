@@ -115,3 +115,95 @@ $rules = @(Get-NetFirewallApplicationFilter | Where-Object {
 ConvertTo-Json -Compress -InputObject @{ Profiles=@($profiles); Rules=@($rules) }
 """ % path
     return json.loads(powershell(script) or "{}")
+
+
+def port_owners(ports, executable_hint=None):
+    """V4.10：查询指定端口的占用进程（PID / 进程名）。
+
+    诊断只读；返回 {proto(端口): [{"pid": int, "name": str}, ...]}。
+    Windows 走 Get-NetTCPConnection/Get-NetUDPEndpoint；mac 走 lsof。
+    第三方占用只报告，不结束进程。"""
+    owners = {}
+    uniq = sorted({int(p) for p in ports if p})
+    if not uniq:
+        return owners
+    try:
+        if sys.platform == "win32":
+            port_list = ",".join(str(p) for p in uniq)
+            script = """
+$ports = @(%s)
+$out = @{}
+foreach ($p in $ports) { $out[$p] = @() }
+try {
+  Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object {
+    $_.LocalPort -in $ports -and $_.State -eq 'Listen' } | ForEach-Object {
+    $proc = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
+    $out[$_.LocalPort] += @{ pid = $_.OwningProcess; name = if ($proc) { $proc.ProcessName } else { '?' } } }
+  Get-NetUDPEndpoint -ErrorAction SilentlyContinue | Where-Object {
+    $_.LocalPort -in $ports } | ForEach-Object {
+    $proc = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
+    $out[$_.LocalPort] += @{ pid = $_.OwningProcess; name = if ($proc) { $proc.ProcessName } else { '?' } } }
+} catch {}
+ConvertTo-Json -Compress -InputObject $out
+""" % port_list
+            data = json.loads(powershell(script, timeout=12) or "{}")
+            if isinstance(data, dict):
+                for k, v in data.items():
+                    if isinstance(v, list):
+                        owners[int(k)] = [{"pid": int(i.get("pid", 0) or 0),
+                                           "name": str(i.get("name", "?"))}
+                                          for i in v if isinstance(i, dict)]
+                    elif isinstance(v, dict):   # 单条目时 PowerShell 不给数组
+                        owners[int(k)] = [{"pid": int(v.get("pid", 0) or 0),
+                                           "name": str(v.get("name", "?"))}]
+        else:
+            for p in uniq:
+                try:
+                    r = subprocess.run(["lsof", "-nP", "-iTCP:%d" % p, "-sTCP:LISTEN"],
+                                       capture_output=True, text=True, timeout=5)
+                    rows = []
+                    for line in (r.stdout or "").splitlines()[1:]:
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            rows.append({"pid": int(parts[1]) if parts[1].isdigit() else 0,
+                                         "name": parts[0]})
+                    if rows:
+                        owners[p] = rows
+                except (OSError, subprocess.SubprocessError):
+                    pass
+    except (ValueError, OSError) as e:
+        log.debug("port_owners failed: %s", e)
+    return owners
+
+
+def jdrop_processes(self_exe=None):
+    """V4.10：找出所有疑似 JDrop 残留进程（不含当前进程）。
+
+    返回 [{"pid": int, "name": str}...]；残留进程仅提示用户处理，
+    绝不自动结束。"""
+    out = []
+    me = os.getpid()
+    try:
+        if sys.platform == "win32":
+            script = """
+Get-Process | Where-Object { $_.ProcessName -match '^(JDrop|JDropLauncher)$' } |
+  Select-Object Id, ProcessName | ConvertTo-Json -Compress
+"""
+            raw = powershell(script, timeout=10)
+            data = json.loads(raw or "[]")
+            if isinstance(data, dict):
+                data = [data]
+            for i in data or []:
+                pid = int(i.get("Id", 0) or 0)
+                if pid and pid != me:
+                    out.append({"pid": pid, "name": str(i.get("ProcessName", ""))})
+        else:
+            r = subprocess.run(["pgrep", "-fl", "JDrop"], capture_output=True,
+                               text=True, timeout=5)
+            for line in (r.stdout or "").splitlines():
+                parts = line.split(None, 1)
+                if len(parts) == 2 and parts[0].isdigit() and int(parts[0]) != me:
+                    out.append({"pid": int(parts[0]), "name": parts[1][:60]})
+    except (ValueError, OSError) as e:
+        log.debug("jdrop_processes failed: %s", e)
+    return out

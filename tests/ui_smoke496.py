@@ -85,24 +85,46 @@ def _grab(w, name):
 
 step("设备页实渲染", lambda: (win.switch("devices"),
                               _grab(win.devices_page, "page_devices")))
+# V4.10：设备页新增控件（本机卡片 / 搜索 / 历史折叠 / 详情）冒烟
+step("设备页-搜索过滤", lambda: (win.devices_page.dev_search.setText("不存在设备xyz"),
+                                 win.devices_page.refresh_all(),
+                                 win.devices_page.dev_search.clear()))
+step("设备页-本机卡片刷新", lambda: win.devices_page.refresh_self_card())
+step("设备页-历史折叠", lambda: (win.devices_page.web_fold_btn.setChecked(True),
+                                 win.devices_page.web_fold_btn.setChecked(False)))
+step("设备页-网络诊断入口", lambda: None)  # diagnose 需真实线程，仅入口渲染已覆盖
 step("设备页-在线手机渲染", lambda: (
     setattr(be.mobile, "snapshot",
             lambda: [{"id": "s1", "device_id": "d1", "name": "在线手机",
-                      "ip": "192.168.1.50", "online": True, "transferring": False}]),
+                      "ip": "192.168.1.50", "platform": "iPhone",
+                      "online": True, "transferring": False}]),
     win.devices_page.refresh_web_devices(),
     win.devices_page.grab().save(str(TMP / "page_devices_online.png"))))
 step("设备页-离线手机渲染(P0回归)", lambda: (
     setattr(be.mobile, "snapshot",
             lambda: [{"id": "s1", "device_id": "d1", "name": "在线手机",
-                      "ip": "192.168.1.50", "online": True, "transferring": False},
+                      "ip": "192.168.1.50", "platform": "iPhone",
+                      "online": True, "transferring": False},
                      {"id": "s2", "device_id": "d2", "name": "离线手机",
-                      "ip": "192.168.1.51", "online": False, "transferring": False}]),
+                      "ip": "192.168.1.51", "platform": "Android 14",
+                      "online": False, "transferring": False}]),
     win.devices_page.refresh_web_devices(),
-    win.devices_page.web_list.item(1).setSelected(True),
+    win.devices_page.web_hist_list.item(0).setSelected(True),
     _grab(win.devices_page, "page_devices_offline")))
+step("设备页-详情文本构建", lambda: win.devices_page._web_detail_text(
+    {"device_id": "d1", "name": "在线手机", "ip": "192.168.1.50",
+     "platform": "iPhone", "online": True, "created": 0, "last_seen": 0}))
 step("设备页-忘记设备", lambda: win.devices_page._forget("s2"))
 step("首页实渲染", lambda: (win.switch("transfer"), _grab(win.home_page, "page_home")))
 step("记录页实渲染", lambda: (win.switch("records"), _grab(win.transfer_page, "page_records")))
+step("记录页-消息筛选控件", lambda: (win.transfer_page.msg_dir_combo.setCurrentIndex(2),
+                                     win.transfer_page.msg_date_edit.setText("2026-12-03"),
+                                     win.transfer_page.refresh(),
+                                     win.transfer_page.msg_dir_combo.setCurrentIndex(0),
+                                     win.transfer_page.msg_date_edit.clear()))
+step("全局记录查看器渲染", lambda: (
+    win.switch("records"), _grab(win.transfer_page, "page_records_v410"),
+    win.record_view_check() if hasattr(win, "record_view_check") else None))
 step("设置页实渲染", lambda: (win.switch("settings"), _grab(win.settings_page, "page_settings")))
 step("更新日志弹窗渲染", lambda: (win.open_changelog(),
                                   _grab(win._changelog, "dlg_changelog"),
@@ -124,6 +146,13 @@ step("头像设备行渲染", lambda: _DeviceRow(
      "avatar_id": "cat", "eye_color_id": "mint"}, "light").set_theme("dark"))
 step("无头像设备行渲染", lambda: _DeviceRow(
     {"id": "y", "name": "普通机", "kind": "native", "online": True}, "dark"))
+# V4.10：设备卡片信息增强（平台/版本/IP 元信息行）
+step("设备行信息增强", lambda: _DeviceRow(
+    {"id": "z", "name": "信息机", "kind": "native", "online": True,
+     "platform": "windows", "version": "V4.10.0-beta1", "ip": "10.0.0.2"},
+    "light").set_theme("light"))
+step("设备行未知字段回退", lambda: _DeviceRow(
+    {"id": "w", "name": "旧客户端", "kind": "web", "online": True}, "dark"))
 
 win.close()
 be.shutdown()

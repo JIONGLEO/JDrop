@@ -1,0 +1,129 @@
+﻿; JDrop V4.9 安装器 —— Inno Setup 标准向导
+; 单一分发产物：双击 → 选目录 → 安装 → 自动启动；覆盖安装保留用户数据。
+#define MyAppName "JDrop"
+#define MyAppSubtitle "局域网传输助手"
+#define MyAppVersion "4.10.0.1"
+#define MyAppPublisher "小囧同学"
+#define MyAppURL "https://github.com/JIONGLEO/JDrop"
+#define MyAppExeName "JDrop.exe"
+#define MyLauncher "JDropLauncher.exe"
+
+[Setup]
+AppId={{8E4D2A71-9C3B-4F65-9D48-484000000001}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion} · {#MyAppSubtitle}
+AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}
+AppUpdatesURL={#MyAppURL}/releases
+DefaultDirName=E:\JDropanzhuang
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+DisableWelcomePage=no
+OutputDir=..\dist
+OutputBaseFilename=JDrop_V4.10.0.1_Setup
+SetupIconFile=..\resources\app_icon.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
+UninstallDisplayName={#MyAppName} · {#MyAppSubtitle}
+Compression=lzma2/ultra64
+SolidCompression=yes
+WizardStyle=modern
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+VersionInfoVersion=4.10.0.1
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoDescription={#MyAppName} · {#MyAppSubtitle} 安装程序
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion=4.10.0.1
+; 运行中检测：主程序持有该互斥量；安装时自动请求关闭旧版
+; V4.9.5：补 Global\ 前缀——旧名在会话本地命名空间查不到 Global 锁，卸载检测永不命中
+AppMutex=Global\LAN_Drop_XiaoJiong_SingleInstance
+CloseApplications=yes
+RestartApplications=no
+AllowNoIcons=yes
+ChangesAssociations=no
+
+[Languages]
+Name: "chs"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务："
+
+[Files]
+Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\{#MyLauncher}"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+; 快捷方式指向启动器：更新覆盖 JDrop.exe 时不被快捷方式占用，且能补完断电遗留更新
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyLauncher}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; Comment: "{#MyAppName} · {#MyAppSubtitle}"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyLauncher}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppExeName}"; Comment: "{#MyAppName} · {#MyAppSubtitle}"
+Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
+
+[Run]
+Filename: "{app}\{#MyLauncher}"; WorkingDir: "{app}"; Description: "立即运行 {#MyAppName}"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+; 仅清理安装目录内程序文件；用户数据在 user_data（与安装目录无关），不受影响
+Type: filesandordirs; Name: "{app}"
+
+[Code]
+procedure InitializeWizard();
+begin
+  // E 盘不可用时回退到用户程序目录，避免向导卡死
+  if not DirExists('E:\') then
+    WizardForm.DirEdit.Text := ExpandConstant('{autopf}\JDrop');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  RC: Integer;
+  I: Integer;
+  AppDir: String;
+begin
+  Result := '';
+  AppDir := ExpandConstant('{app}');
+  // V4.9.5：覆盖升级先经 IPC 请求旧实例优雅退出（等待传输收尾），
+  // 不再直接 taskkill 按映像名通杀（会误杀其他目录的便携版、中断传输）
+  if CheckForMutexes('Global\LAN_Drop_XiaoJiong_SingleInstance') then
+  begin
+    Exec('powershell.exe',
+      '-NoProfile -Command "try { $c = New-Object Net.Sockets.TcpClient(''127.0.0.1'', 39877); ' +
+      '$b = [Text.Encoding]::UTF8.GetBytes(''{\"cmd\":\"quit\"}''); $s = $c.GetStream(); ' +
+      '$s.Write($b, 0, $b.Length); Start-Sleep -Milliseconds 800; $c.Close() } catch {}"',
+      '', SW_HIDE, ewWaitUntilTerminated, RC);
+    for I := 0 to 19 do
+    begin
+      if not CheckForMutexes('Global\LAN_Drop_XiaoJiong_SingleInstance') then Break;
+      Sleep(500);
+    end;
+    // 兜底：仅强杀本安装目录内的进程（按路径过滤，不误伤便携版）
+    if CheckForMutexes('Global\LAN_Drop_XiaoJiong_SingleInstance') then
+    begin
+      Exec('powershell.exe',
+        '-NoProfile -Command "Get-Process JDrop -ErrorAction SilentlyContinue | ' +
+        'Where-Object { $_.Path -and $_.Path.StartsWith(''' + AppDir + ''', ' +
+        '[StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force"',
+        '', SW_HIDE, ewWaitUntilTerminated, RC);
+      Sleep(800);
+    end;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Manifest: String;
+begin
+  // V4.9.5：安装链写入 install.json（应用内更新据此识别安装版；
+  // 旧版只释放 exe，全新安装被误判为便携版导致无法覆盖更新）
+  if CurStep = ssPostInstall then
+  begin
+    Manifest := '{"installer":"JDrop_V4.10.0.1_Setup","version":"4.10.0.1"}';
+    SaveStringToFile(ExpandConstant('{app}\install.json'), Manifest, False);
+    // V4.9.5：清除旧版遗留的待应用更新清单——否则启动器补完时会把
+    // 刚装好的新版覆盖回旧版更新包（降级）
+    DeleteFile(ExpandConstant('{app}\pending.json'));
+  end;
+end;
+

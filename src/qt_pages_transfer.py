@@ -17,7 +17,7 @@ from PySide6.QtGui import (QGuiApplication, QCursor, QTextDocument, QColor,
                            QPainter)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QMenu,
                                QStackedWidget, QSizePolicy, QListWidget, QListWidgetItem,
-                               QStyledItemDelegate)
+                               QStyledItemDelegate, QComboBox, QLineEdit)
 
 import qt_theme
 from qt_theme import palette
@@ -30,22 +30,27 @@ from lan_core import APP_NAME, APP_VERSION, ACTIVE_STATES
 
 
 class _MsgDelegate(QStyledItemDelegate):
-    """V4.9.7：消息会话流气泡 Delegate——左右对齐（发出靠右）、wordWrap 全文、
-    未读蓝点、时间署名；支持任意长度文字展示。
-    V4.9.7a：文字颜色随主题显式指定（QTextDocument 默认黑色在深色气泡上不可读），
-    署名改 TEXT_2（浅色主题下 TEXT_3 过浅难以分辨）。"""
+    """V4.10：全局消息记录紧凑行 Delegate（不再是聊天气泡）。
+
+    每行两段：元信息行（方向 · 设备 · 时间，小字灰）+ 内容行（wordWrap
+    自动换行，最多 3 行）；未读蓝点行首；撤回消息显示灰字提示不渲染原文。
+    文字颜色随主题显式指定。"""
 
     TEXT = Qt.UserRole + 1
-    META = Qt.UserRole + 2     # "对方 · 时间" 署名
+    META = Qt.UserRole + 2     # "方向 · 设备名 · 时间"
     OUT = Qt.UserRole + 3      # True=我发出
     UNREAD = Qt.UserRole + 4
     KEY = Qt.UserRole + 5      # message_id（doc 缓存键）
     RECALLED = Qt.UserRole + 6   # V4.9.9：已撤回（不渲染原文/禁复制）
 
+    META_H = 20   # 元信息行高
+    PAD = 12      # 行内边距
+    MAX_LINES = 3
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._view_w = 640     # 行宽缓存（sizeHint 与 paint 用同一宽度，
-        self._doc_cache = {}   # 行高与绘制换行一致）；doc 按 (key,w,theme,color,font,正文) 缓存
+        self._view_w = 640
+        self._doc_cache = {}
 
     def _doc(self, key, text, font, width, color, font_key=""):
         ck = (key, int(width), self._theme(), color, font_key, text)
@@ -63,12 +68,8 @@ class _MsgDelegate(QStyledItemDelegate):
             self._doc_cache[ck] = doc
         return doc
 
-    def _bubble_w(self):
-        return min(560, int(self._view_w * 0.72))
-
     def paint(self, painter, option, index):
         painter.save()
-        painter.setRenderHint(QPainter.Antialiasing, True)
         m = index.data(self.TEXT) or ""
         meta = index.data(self.META) or ""
         out = bool(index.data(self.OUT))
@@ -76,54 +77,66 @@ class _MsgDelegate(QStyledItemDelegate):
         recalled = bool(index.data(self.RECALLED))
         key = index.data(self.KEY) or index.row()
         p = palette(self._theme())
-        bw = self._bubble_w()
-        text_color = p["BUBBLE_OUT_TEXT"] if out else p["TEXT"]
-        doc = self._doc(key, m, option.font, bw - 24, text_color)
-        th = doc.size().height()
-        bubble_h = th + 18
-        top = option.rect.top() + 2
-        x = option.rect.right() - bw - 12 if out else option.rect.left() + 12
-        rect = QRectF(x, top, bw, bubble_h)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(p["BUBBLE_OUT"] if out else p["BUBBLE_IN"]))
-        painter.drawRoundedRect(rect, 10, 10)
-        painter.setFont(option.font)
+        line_h = option.fontMetrics.height()
+        content_w = option.rect.width() - self.PAD * 2 - (16 if unread else 0)
         if recalled:
-            # V4.9.9：撤回的消息不再展示原文（灰字提示，禁复制）
-            painter.setPen(QColor(p["TEXT_2"]))
-            painter.drawText(rect.adjusted(12, 8, -12, -8),
-                             Qt.AlignVCenter | Qt.AlignLeft, "该消息已撤回")
+            body_h = line_h
         else:
-            painter.save()
-            painter.translate(rect.left() + 12, rect.top() + 8)
-            doc.drawContents(painter)
-            painter.restore()
+            doc = self._doc(key, m, option.font, content_w, p["TEXT"])
+            lines = int(doc.size().height() / max(1, line_h))
+            body_h = line_h * self.MAX_LINES if lines > self.MAX_LINES \
+                else max(line_h, int(doc.size().height()))
+        rect = option.rect.adjusted(0, 0, -1, -1)
+        # 交替底色（紧凑记录查看器视觉）
+        if index.row() % 2 == 1:
+            painter.fillRect(rect, QColor(p["CARD_ALT"] if "CARD_ALT" in p else p["CARD"]))
+        x = rect.left() + (16 if unread else 0) + self.PAD
         painter.setPen(QColor(p["TEXT_2"]))
         painter.setFont(option.font)
-        meta_y = rect.bottom() + 4
-        painter.drawText(QRectF(x, meta_y, bw, 16),
-                         Qt.AlignLeft if not out else Qt.AlignRight, meta)
+        arrow = "↑ 发出 · " if out else "↓ 收到 · "
+        painter.drawText(QRectF(x, rect.top() + 4, rect.width() - x, self.META_H),
+                         Qt.AlignLeft | Qt.AlignVCenter, arrow + meta)
+        painter.setPen(QColor(p["TEXT_2"]) if recalled else QColor(p["TEXT"]))
+        if recalled:
+            painter.drawText(QRectF(x, rect.top() + 4 + self.META_H, content_w, body_h),
+                             Qt.AlignLeft | Qt.AlignVCenter, "该消息已撤回")
+        else:
+            doc = self._doc(key, m, option.font, content_w, p["TEXT"])
+            painter.save()
+            painter.translate(x, rect.top() + 4 + self.META_H)
+            clip = QRectF(0, 0, content_w, body_h)
+            painter.setClipRect(clip)
+            doc.drawContents(painter, clip)
+            painter.restore()
+            if int(doc.size().height() / max(1, line_h)) > self.MAX_LINES:
+                # 超出 3 行补省略号
+                painter.setPen(QColor(p["TEXT_2"]))
+                painter.drawText(
+                    QRectF(x, rect.top() + 4 + self.META_H + body_h - line_h, content_w, line_h),
+                    Qt.AlignRight | Qt.AlignBottom, "…")
         if unread:
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(p["PRIMARY"]))
-            cx = x - 14 if not out else option.rect.right() - bw - 26
-            painter.drawEllipse(QRectF(cx, option.rect.top() + 8, 8, 8))
+            painter.drawEllipse(QRectF(rect.left() + 4, rect.top() + 6, 8, 8))
         painter.restore()
 
     def sizeHint(self, option, index):
         from PySide6.QtCore import QSize
         m = index.data(self.TEXT) or ""
-        bw = self._bubble_w()
-        doc = self._doc(index.data(self.KEY) or index.row(),
-                        "" if index.data(self.RECALLED) else m,
-                        option.font, bw - 24, "#000000")
-        # V4.9.9：几何统一——气泡高 + 署名行固定 22px（4.9.7 的 +36 不足，
-        # 署名被行矩形裁切）
-        return QSize(self._view_w, int(doc.size().height()) + 18 + 22)
+        content_w = option.rect.width() - self.PAD * 2 - 16
+        line_h = option.fontMetrics.height()
+        recalled = bool(index.data(self.RECALLED))
+        if recalled:
+            body_h = line_h
+        else:
+            doc = self._doc(index.data(self.KEY) or index.row(), m,
+                            option.font, content_w, "#000000")
+            lines = int(doc.size().height() / max(1, line_h))
+            body_h = line_h * min(lines, self.MAX_LINES) if lines else line_h
+        return QSize(self._view_w, self.META_H + body_h + 12)
 
     def set_view_width(self, w: int):
-        """V4.9.8：列表宽度变化（窗口缩放/滚动条出现）时同步行宽缓存，
-        并触发行高重算——修 4.9.7 的行高与绘制宽度脱节。"""
+        """宽度变化时清 doc 缓存并触发行高重算。"""
         w = max(320, int(w))
         if abs(w - self._view_w) > 8:
             self._view_w = w
@@ -166,6 +179,19 @@ class TransferPage(QWidget):
         self.peer_chip.hide()
         self.peer_chip.clicked.connect(lambda: self.set_peer_filter(None))
         head.addWidget(self.peer_chip)
+        # V4.10：消息页签筛选（方向 / 日期）；仅 messages 页签可见
+        self.msg_dir_combo = QComboBox()
+        self.msg_dir_combo.addItems(["全部方向", "收到的", "发出的"])
+        self.msg_dir_combo.setFixedWidth(96)
+        self.msg_dir_combo.currentIndexChanged.connect(lambda _: self.refresh())
+        self.msg_dir_combo.hide()
+        head.addWidget(self.msg_dir_combo)
+        self.msg_date_edit = QLineEdit()
+        self.msg_date_edit.setPlaceholderText("YYYY-MM-DD")
+        self.msg_date_edit.setFixedWidth(110)
+        self.msg_date_edit.textChanged.connect(lambda _: self.refresh())
+        self.msg_date_edit.hide()
+        head.addWidget(self.msg_date_edit)
         self.open_dir_btn = button("打开接收目录", "soft", icon="folder-open", fixed_width=134)
         self.open_dir_btn.clicked.connect(lambda: self.open_path(self.be.cfg["share_dir"]))
         head.addWidget(self.open_dir_btn)
@@ -244,6 +270,10 @@ class TransferPage(QWidget):
 
     def switch(self, key: str):
         self._sel.clear()
+        # V4.10：方向/日期筛选仅消息页签显示
+        is_msg = key == "messages"
+        self.msg_dir_combo.setVisible(is_msg)
+        self.msg_date_edit.setVisible(is_msg)
         self.refresh()
         # V4.9.8：切页签立即同步角标（旧实现等下一个事件，最长滞后数秒）
         try:
@@ -460,7 +490,7 @@ class TransferPage(QWidget):
                 rows.append({
                     "kind": "message", "pid": pid, "message_id": m.get("message_id", ""),
                     "title": "" if recalled else str(m.get("text", "")),
-                    "subtitle": f"{peer} · {tstr}" + ("（我发出）" if out else ""),
+                    "subtitle": f"{peer} · {tstr}",   # V4.10：方向由行首箭头承担
                     "out": out, "unread": is_unread and not out,
                     "recalled": recalled,
                     "status": "", "time": ts, "raw": m,
@@ -544,6 +574,16 @@ class TransferPage(QWidget):
             pn = (self._peer_name or "").lower()
             rows = [r for r in rows if (pid and str(r.get("pid", "")).lower() == pid)
                     or (not pid and pn and pn in r["subtitle"].lower())]
+        # V4.10：方向 / 日期筛选
+        if self.msg_dir_combo.isVisible():
+            want_out = {1: False, 2: True}.get(self.msg_dir_combo.currentIndex())
+            if want_out is not None:
+                rows = [r for r in rows if bool(r.get("out")) == want_out]
+            date = self.msg_date_edit.text().strip()
+            if date:
+                import time as _t2
+                rows = [r for r in rows
+                        if _t2.strftime("%Y-%m-%d", _t2.localtime(r.get("time", 0))) == date]
         # V4.9.9：内容签名不变则跳过重建（不打断阅读位置）；仅列表内容
         # 变化（新消息/撤回/过滤条件）才重建
         sig = tuple((r.get("message_id") or "", r.get("unread", False),

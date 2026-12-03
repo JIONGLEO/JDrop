@@ -349,6 +349,17 @@ def e5_resume(sender: Node, receiver: Node, src: Path):
     check("E5 中断后保留 .part", part.exists(), part)
     if not part.exists():
         return
+    # 等待落盘尺寸稳定（发送端可能仍在写——只读一次会拿到 0，
+    # 是测试竞态而非产品缺陷；服务端 offset 以实际已落盘为准）
+    half = size // 2
+    deadline = time.monotonic() + 10
+    last = -1
+    while time.monotonic() < deadline:
+        cur = part.stat().st_size
+        if cur >= half or (cur == last and cur > 0):
+            break
+        last = cur
+        time.sleep(0.2)
     landed = part.stat().st_size
     check("E5 已落盘约一半", 0 < landed <= size, f"{landed}/{size}")
     # 查询续传偏移

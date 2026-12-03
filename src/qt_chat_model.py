@@ -165,7 +165,7 @@ class ChatDelegate(QStyledItemDelegate):
         p = _theme(opt)
         is_out = m.get("direction") == "out"
         avail = view_w - PAD_X * 2 - AVATAR - 10  # 头像占位
-        bubble_w_max = min(MAX_BUBBLE_W, int(avail * 0.72))
+        bubble_w_max = min(MAX_BUBBLE_W, int(avail * 0.70))   # V4.10：70% 上限
         kind = "file" if m.get("kind") == "file" else "text"
         if kind == "file":
             files = m.get("files", [])[:3]

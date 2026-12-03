@@ -126,9 +126,15 @@ class Backend:
         for s in self.mobile.snapshot():
             if not include_offline_web and not s["online"]:
                 continue
+            # V4.10：网页设备补充平台 / 版本 / IP / 头像（旧客户端缺失显示未知）
+            dev = self.mobile.registry.get(s.get("device_id", "")) or {}
             out.append({"id": s["device_id"], "name": s["name"], "kind": "web",
                         "online": s["online"], "gateway_id": self.cfg["device_id"],
-                        "sid": s["id"], "transferring": s.get("transferring", False)})
+                        "sid": s["id"], "transferring": s.get("transferring", False),
+                        "ip": s.get("ip", ""), "platform": s.get("platform", ""),
+                        "version": "", "avatar_id": dev.get("avatar_id", ""),
+                        "eye_color_id": dev.get("eye_color_id", ""),
+                        "avatar_bg": dev.get("avatar_bg", "")})
         for d in self.federation.remote_devices():
             if any(x["id"] == d["id"] for x in out):
                 continue
@@ -744,6 +750,29 @@ class Backend:
         sent = service.broadcast_generation > generation
         lines.append(f"UDP 广播：{service.broadcast_error or ('已发送' if sent else '未确认')} · 已接收 {service.announcements_received} 次")
         lines.append(f"TCP 服务：{self.http_error or (f'监听 0.0.0.0:{self.http_port}' if self.http_port else '未启动')}")
+        # V4.10：端口占用进程 + 残留进程检测（只读，不结束任何进程）
+        try:
+            import network_tools as _nt
+            watch = [p for p in {core.DISCOVERY_PORT, self.http_port or 0} if p]
+            table = _nt.port_owners(watch)
+            _labels = {core.DISCOVERY_PORT: f"UDP/TCP {core.DISCOVERY_PORT}（设备发现）",
+                       self.http_port or 0: f"TCP {self.http_port or 0}（Web 传输）"}
+            for port, rows in sorted(table.items()):
+                mine = _labels.get(port, f"端口 {port}")
+                for r in rows:
+                    is_self = r["name"].lower().startswith("jdrop")
+                    lines.append(f"端口占用：{mine} ← PID {r['pid']}（{r['name']}）"
+                                 + ("（本程序）" if is_self else "（第三方——如非本人软件请核对）"))
+            if watch and not table:
+                lines.append("端口占用检查：目标端口无其他监听进程")
+            stale = [p for p in _nt.jdrop_processes() if p["pid"] != os.getpid()]
+            if stale:
+                names = ", ".join(f"PID {p['pid']}（{p['name']}）" for p in stale[:5])
+                lines.append(f"发现疑似残留 JDrop 进程：{names}；建议手动关闭后重试")
+            else:
+                lines.append("残留进程检查：无其他 JDrop 进程")
+        except Exception as e:
+            lines.append(f"端口占用检查：未能完成（{type(e).__name__}）")
         peers = [p for p in service.snapshot_groups() if not p["id"].startswith("manual:")]
         if peers:
             peer = peers[0]
