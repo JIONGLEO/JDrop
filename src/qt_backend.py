@@ -93,6 +93,7 @@ class Backend:
         self.discovery.set_profile({
             "avatar_id": self.cfg.get("avatar_id", ""),
             "eye_color_id": self.cfg.get("eye_color_id", ""),
+            "avatar_bg": self.cfg.get("avatar_bg", ""),   # V4.9.9.1
             "profile_revision": int(self.cfg.get("profile_revision", 0) or 0),
         })
         if self.http_port:
@@ -119,7 +120,9 @@ class Backend:
                         "ip": p.get("ip", ""), "port": p.get("port", 0),
                         "version": p.get("version", ""), "platform": p.get("platform", ""),
                         "avatar_id": p.get("avatar_id", ""),
-                        "eye_color_id": p.get("eye_color_id", "")})
+                        "eye_color_id": p.get("eye_color_id", ""),
+                        "avatar_bg": p.get("avatar_bg", ""),   # V4.9.9.1
+                    })
         for s in self.mobile.snapshot():
             if not include_offline_web and not s["online"]:
                 continue

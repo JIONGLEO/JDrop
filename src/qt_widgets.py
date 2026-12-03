@@ -41,30 +41,40 @@ def _pil_to_pixmap(img) -> QPixmap:
 
 
 def avatar_pixmap(peer: dict, size: int, theme: str, dpr: float = 1.0) -> QPixmap:
-    """按 (avatar_id, palette, size, theme, dpr) 缓存。圆形裁切。"""
+    """按 (avatar_id, palette, bg, size, theme, dpr) 缓存。圆形裁切。
+
+    V4.9.9.1：官方资产（resources/avatars_v2/png/<id>.png，透明底）优先，
+    Qt 原生 QPixmap 加载（零 PIL 依赖）；用户可选背景色（12 色）叠加在
+    资产下方；无官方资产的形象（cow/sheep/eagle/shark 等）回退 PIL 绘制。
+    加载失败回退绘制，绝不影响启动。"""
     aid = avatar_library.normalize_avatar(peer.get("avatar_id"))
     pal = avatar_library.normalize_eye_color(peer.get("eye_color_id"))
-    key = (aid, pal, int(size), theme, round(dpr, 2))
+    bg = avatar_library.normalize_bg(peer.get("avatar_bg"))
+    key = (aid, pal, bg, int(size), theme, round(dpr, 2))
     pm = _AVATAR_CACHE.get(key)
     if pm is not None:
         return pm
     px = int(size * dpr)
-    img = avatar_library.render(aid, px, pal, theme)
-    pm = _pil_to_pixmap(img)
-    # 圆形遮罩
-    mask = QPixmap(pm.size())
-    mask.fill(Qt.transparent)
-    q = QPainter(mask)
-    q.setRenderHint(QPainter.Antialiasing, True)
-    q.setBrush(QBrush(QColor("#FFFFFF")))
-    q.setPen(Qt.NoPen)
-    q.drawEllipse(QRectF(0, 0, pm.width(), pm.height()))
-    q.end()
+    pm = None
+    asset = avatar_library.asset_png_path(aid)
+    if asset is not None:
+        try:
+            pm = QPixmap(str(asset))
+        except Exception:
+            pm = None
+    if pm is None or pm.isNull():
+        img = avatar_library.render(aid, px, pal, theme)
+        pm = _pil_to_pixmap(img)
     out = QPixmap(pm.size())
     out.fill(Qt.transparent)
     q = QPainter(out)
     q.setRenderHint(QPainter.Antialiasing, True)
     q.setClipPath(_ellipse_path(QRectF(0, 0, pm.width(), pm.height())))
+    if asset is not None:
+        # 官方资产透明底 → 用户选择的背景色垫底
+        q.setBrush(QBrush(QColor(avatar_library.bg_color(bg))))
+        q.setPen(Qt.NoPen)
+        q.drawEllipse(QRectF(0, 0, pm.width(), pm.height()))
     q.drawPixmap(0, 0, pm)
     q.end()
     out.setDevicePixelRatio(dpr)
@@ -543,7 +553,13 @@ class SettingRow(QWidget):
         lay.addLayout(self.body)
 
     def add(self, w):
-        self.body.addWidget(w)
+        """V4.9.9.1：QWidget 走 addWidget，嵌套 QLayout 走 addLayout。"""
+        if w is None:
+            return
+        if hasattr(w, "addWidget"):
+            self.body.addLayout(w)
+        else:
+            self.body.addWidget(w)
         return w
 
 

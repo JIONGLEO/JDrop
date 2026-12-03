@@ -77,7 +77,8 @@ class _DeviceRow(QFrame):
             # 导入且为懒加载分支，真机有头像即 ImportError 崩溃）
             self.ic.setPixmap(avatar_pixmap(
                 {"avatar_id": self.dev.get("avatar_id", ""),
-                 "eye_color_id": self.dev.get("eye_color_id", "")},
+                 "eye_color_id": self.dev.get("eye_color_id", ""),
+                 "avatar_bg": self.dev.get("avatar_bg", "")},
                 18, theme, self.devicePixelRatioF()))
         else:
             self.ic.setPixmap(qt_icons.icon_pixmap(self._icon_name, p["TEXT_2"], 18,
@@ -388,7 +389,8 @@ class HomePage(QWidget):
         """V4.9.8：身份条数据（头像/设备名/网络/设备 ID）。"""
         self.me_top_avatar.setPixmap(avatar_pixmap(
             {"avatar_id": self.be.cfg.get("avatar_id", ""),
-             "eye_color_id": self.be.cfg.get("eye_color_id", "")},
+             "eye_color_id": self.be.cfg.get("eye_color_id", ""),
+             "avatar_bg": self.be.cfg.get("avatar_bg", "")},
             40, theme, self.devicePixelRatioF()))
         self.me_top_name.setText(self.be.host_name)
         ip = self._bind_ip() or core.get_default_ip() or "未连接"
@@ -504,7 +506,8 @@ class HomePage(QWidget):
             self.selected &= online_ids
         # V4.9.8：签名纳入头像字段——对端换头像后设备行立即刷新
         sig = "|".join(f"{d['id']}:{int(d['online'])}:{d['name']}:"
-                       f"{d.get('avatar_id', '')}:{d.get('eye_color_id', '')}"
+                       f"{d.get('avatar_id', '')}:{d.get('eye_color_id', '')}:"
+                       f"{d.get('avatar_bg', '')}"
                        for d in dirs)
         self.me_name.setText(self.be.host_name)
         if sig != self._dev_sig:

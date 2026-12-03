@@ -1,0 +1,6 @@
+Pushing to https://github.com/JIONGLEO/JDrop.git
+POST git-receive-pack (chunked)
+error: RPC failed; curl 55 Send failure: Connection was reset
+send-pack: unexpected disconnect while reading sideband packet
+fatal: the remote end hung up unexpectedly
+Everything up-to-date

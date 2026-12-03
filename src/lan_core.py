@@ -71,7 +71,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.9.9"
+APP_VERSION = "V4.9.9.1"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
@@ -203,6 +203,14 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.9.9.1", "2026-12-03", [
+        "内置头像全面替换为官方资产（PNG+SVG 双格式，24 个形象）：保留全部原有头像名称、ID 与用户选择记录；Windows/macOS 客户端 Qt 原生 QPixmap 加载（零 Pillow 运行时解码）；新增形象 外星人/机器人/彩蛋/猴子/猫头鹰，恢复 熊/老虎/狐狸/企鹅/小鸡/考拉/仓鼠。",
+        "新增头像背景色 12 选 1（透明底官方头像下方垫色），选择随资料保存并广播给对方。",
+        "修复设备页 P0 崩溃（setForeground 误传字符串）与更新日志网格参数错误；新增全页面 grab 实渲染冒烟 + EXE 冷启动页面截图校验拦截同类问题。",
+        "品牌资产管线加固：官方 PNG/ICO 字节级直用（零变形），master.svg 设计母版入库，PyInstaller 目录式 datas 修复同目录覆盖 bug。",
+        "修复消息库写盘失败丢脏标记（重启回退风险）；修复设备页忘记设备；离线手机不再混入首页。",
+        "macOS 安装包瘦身至 134MB（Qt 未用模块裁剪）。",
+    ]),
     ("V4.9.9", "2026-12-03", [
         "官方品牌资产全平台替换：以 SVG 母版为唯一设计源（蓝底 #2159D9 + 白色 J 与双向箭头，几何精确还原），自动生成 Windows ICO 全 10 档 / PySide6 全尺寸 PNG / Web PWA 192·512 / macOS ICNS 与菜单栏单色模板，附生成清单（SHA256）；品牌目录 resources/brand，禁止二次设计。",
         "设备页重设计：局域网电脑与手机网页设备分区展示，整页滚动；手机条目支持断开 / 忘记（删除历史）；离线设备不再混入首页发送目标（首页只列在线设备），历史统一在设备页管理。",
@@ -1172,6 +1180,7 @@ class DiscoveryService:
             # 头像资料白名单字段；不含图片、路径或凭据
             "avatar_id": self._profile.get("avatar_id", ""),
             "eye_color_id": self._profile.get("eye_color_id", ""),
+            "avatar_bg": str(self._profile.get("avatar_bg", "") or "")[:24],   # V4.9.9.1
             "profile_revision": int(self._profile.get("profile_revision", 0) or 0),
             # 本机密钥指纹（16 位，不含密钥本体）；旧版 V4.0/V4.1 不携带该字段
             "fp": device_fingerprint(),
@@ -1209,6 +1218,7 @@ class DiscoveryService:
             "ask": bool(msg.get("ask", False)),
             "avatar_id": str(msg.get("avatar_id", "") or ""),
             "eye_color_id": str(msg.get("eye_color_id", "") or ""),
+            "avatar_bg": str(msg.get("avatar_bg", "") or "")[:24],   # V4.9.9.1
             "profile_revision": _safe_int(msg.get("profile_revision", 0)),
             # V4.6.8（E）：对方助手版本；V4.0/V4.1 旧版报文不带该字段
             "version": str(msg.get("version", "") or ""),

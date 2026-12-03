@@ -62,6 +62,8 @@ class SettingsPage(QWidget):
         self.win = win
         self.be = win.be
         self._theme = "light"
+        # V4.9.9.1：头像背景色选择态（normalize 处理旧配置无该键）
+        self._pick_bg = avatar_library.normalize_bg(win.be.cfg.get("avatar_bg"))
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -208,6 +210,26 @@ class SettingsPage(QWidget):
             r.add(b)
             self.pal_btns[pid] = b
         cl.addWidget(r)
+        # 背景色（V4.9.9.1：12 选 1，官方透明底头像下方垫色，丰富视觉零设计成本）
+        self._pick_bg = avatar_library.normalize_bg(cfg.get("avatar_bg"))
+        r = SettingRow("头像背景色", "官方透明底头像下方垫色；12 色可选")
+        self.bg_btns: dict = {}
+        bg_grid = QGridLayout()
+        bg_grid.setSpacing(6)
+        for i, bid in enumerate(avatar_library.BG_COLOR_IDS):
+            b = QToolButton()
+            b.setObjectName("icon_btn")
+            b.setCheckable(True)
+            b.setFixedSize(32, 32)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip(avatar_library.BG_COLOR_NAMES.get(bid, bid))
+            b.clicked.connect(lambda _, bb=bid: self._pick_bg_color(bb))
+            bg_grid.addWidget(b, i // 6, i % 6)
+            self.bg_btns[bid] = b
+        for c in range(6):
+            bg_grid.setColumnMinimumWidth(c, 38)
+        r.add(bg_grid)
+        cl.addWidget(r)
         row = QHBoxLayout()
         row.addStretch(1)
         save = button("保存资料", "primary", fixed_width=110)
@@ -224,11 +246,17 @@ class SettingsPage(QWidget):
         self._pick_pal = pid
         self._update_picker()
 
+    def _pick_bg_color(self, bid):
+        self._pick_bg = avatar_library.normalize_bg(bid)
+        self._update_picker()
+
     def _update_picker(self):
         if not hasattr(self, "avatar_preview"):
             return
         theme = self._theme
-        self.avatar_preview.set_peer({"avatar_id": self._pick_aid, "eye_color_id": self._pick_pal}, theme)
+        self.avatar_preview.set_peer({"avatar_id": self._pick_aid,
+                                      "eye_color_id": self._pick_pal,
+                                      "avatar_bg": self._pick_bg}, theme)
         for aid, b in self.avatar_btns.items():
             pm = avatar_pixmap({"avatar_id": aid, "eye_color_id": self._pick_pal}, 44, theme,
                                b.devicePixelRatioF() if b.screen() else 1.0)
@@ -248,6 +276,9 @@ class SettingsPage(QWidget):
             b.setIcon(QIcon(pm))
             b.setIconSize(QSize(20, 20))
             b.setChecked(pid == self._pick_pal)
+        # V4.9.9.1：背景色选中态
+        for bid, b in self.bg_btns.items():
+            b.setChecked(bid == self._pick_bg)
         self.pal_desc.setText(avatar_library.PALETTE_NAMES.get(self._pick_pal, ""))
 
     def save_profile(self):
@@ -256,11 +287,13 @@ class SettingsPage(QWidget):
         cfg["nickname"] = clamp_display_name(nick) if nick else ""
         cfg["avatar_id"] = self._pick_aid
         cfg["eye_color_id"] = self._pick_pal
+        cfg["avatar_bg"] = self._pick_bg   # V4.9.9.1：头像背景色
         cfg["profile_revision"] = int(cfg.get("profile_revision", 0) or 0) + 1
         save_config(cfg)
         self.be.host_name = cfg["nickname"] or socket.gethostname()
         self.be.discovery.set_profile({
             "avatar_id": cfg["avatar_id"], "eye_color_id": cfg["eye_color_id"],
+            "avatar_bg": cfg["avatar_bg"],
             "profile_revision": cfg["profile_revision"]})
         self.win.toast("资料已保存")
         self.win.msg_page.refresh_list()

@@ -11,13 +11,13 @@ MACHO64 = {b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf"}  # LE/BE MH_MAGIC_64
 FAT = {b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
 
 for arch in ("arm64", "x86_64"):
-    z = BASE / "dist" / f"JDrop_V4.9.9_macOS_{arch}.zip"
+    z = BASE / "dist" / f"JDrop_V4.9.9.1_macOS_{arch}.zip"
     with zipfile.ZipFile(z) as zf:
         assert zf.testzip() is None, "zip corrupt"
         names = zf.namelist()
-        root = "JDrop_V4.9.9.app/Contents/"
+        root = "JDrop_V4.9.9.1.app/Contents/"
         info = plistlib.loads(zf.read(root + "Info.plist"))
-        assert info["CFBundleShortVersionString"] == "4.9.9", info
+        assert info["CFBundleShortVersionString"] == "4.9.9.1", info
         assert info["LSMinimumSystemVersion"] == "14.0"
         li = zf.getinfo(root + "MacOS/JDrop")
         assert (li.external_attr >> 16) & 0o777 == 0o755, oct(li.external_attr >> 16)

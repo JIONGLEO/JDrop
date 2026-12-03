@@ -12,6 +12,7 @@ is_valid_* / DEFAULT_* / normalize_*。
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import Tuple
 
 from PIL import Image, ImageDraw
@@ -48,15 +49,65 @@ _AVATARS = {
     "eagle":  {"name": "老鹰", "ear": "eagleear", "nat": {"face": "#6B4B35", "ear": "#4F3826", "inner": "#F5C94B", "belly": "#F4F6FA"}, "extra": "eagle"},
     "rabbit": {"name": "兔子", "ear": "long",    "nat": {"face": "#F4F6FA", "ear": "#E4E8F0", "inner": "#F7B8C4", "belly": "#FFFFFF"}, "extra": "buck"},
     "shark":  {"name": "鲨鱼", "ear": "fin",     "nat": {"face": "#7C93B5", "ear": "#5F7798", "inner": "#E6EEF7", "belly": "#F4F6FA"}, "extra": "shark"},
+    # V4.9.9.1：官方资产新增/恢复的形象（resources/avatars_v2 提供 PNG/SVG）
+    "bear":    {"name": "熊",   "ear": "round",   "nat": {"face": "#A9714B", "ear": "#8E5B3A", "inner": "#E8C9A0", "belly": "#E8C9A0"}, "extra": ""},
+    "tiger":   {"name": "老虎", "ear": "point",   "nat": {"face": "#F0A94F", "ear": "#D98E32", "inner": "#FFF3E6", "belly": "#FFF3E6"}, "extra": ""},
+    "fox":     {"name": "狐狸", "ear": "point",   "nat": {"face": "#F09A5A", "ear": "#D97E42", "inner": "#FFF3E6", "belly": "#FFF3E6"}, "extra": ""},
+    "penguin": {"name": "企鹅", "ear": "round",   "nat": {"face": "#3B4A63", "ear": "#2B3442", "inner": "#F4F6FA", "belly": "#FFFFFF"}, "extra": ""},
+    "chick":   {"name": "小鸡", "ear": "antenna", "nat": {"face": "#FFE066", "ear": "#F5C94B", "inner": "#FFF8E1", "belly": "#FFF8E1"}, "extra": ""},
+    "koala":   {"name": "考拉", "ear": "round",   "nat": {"face": "#B9C4D6", "ear": "#9AA8BF", "inner": "#F4F6FA", "belly": "#FFFFFF"}, "extra": ""},
+    "hamster": {"name": "仓鼠", "ear": "round",   "nat": {"face": "#F7D9A8", "ear": "#E8B271", "inner": "#FFF3E6", "belly": "#FFF3E6"}, "extra": ""},
+    "alien":   {"name": "外星人", "ear": "antenna", "nat": {"face": "#9BE8C8", "ear": "#7BD4B0", "inner": "#EAFBF3", "belly": "#EAFBF3"}, "extra": ""},
+    "bot":     {"name": "机器人", "ear": "antenna", "nat": {"face": "#C9D4E4", "ear": "#8F9FB8", "inner": "#EAF1FB", "belly": "#EAF1FB"}, "extra": ""},
+    "egg":     {"name": "彩蛋", "ear": "round",   "nat": {"face": "#FDF6E3", "ear": "#F2E3B8", "inner": "#FFFDF5", "belly": "#FFFDF5"}, "extra": ""},
+    "monkey":  {"name": "猴子", "ear": "round",   "nat": {"face": "#C98A6B", "ear": "#A9714B", "inner": "#E8C9A0", "belly": "#E8C9A0"}, "extra": ""},
+    "owl":     {"name": "猫头鹰", "ear": "point",  "nat": {"face": "#A9906B", "ear": "#8E7350", "inner": "#F5E7D8", "belly": "#F5E7D8"}, "extra": ""},
 }
 AVATAR_IDS: Tuple[str, ...] = tuple(_AVATARS.keys())
 AVATAR_NAMES = {k: v["name"] for k, v in _AVATARS.items()}
 DEFAULT_AVATAR_ID = "cat"
 
-# 旧版（V4.7.x 15 形象）已移除 ID → 保留形象映射；未知 ID → cat
+# V4.9.9.1：官方提供 PNG/SVG 资产的形象（渲染优先用官方资产，Qt 原生加载）
+ASSET_IDS: Tuple[str, ...] = ("alien", "bear", "bee", "bot", "cat", "chick", "dog",
+                              "egg", "fox", "frog", "hamster", "koala", "lion",
+                              "monkey", "owl", "panda", "penguin", "pig",
+                              "rabbit", "tiger")
+# 形象背景色（12 选 1，叠加在透明底官方资产下方）
+BG_COLOR_IDS: Tuple[str, ...] = ("sky", "mint", "sakura", "lemon", "peach",
+                                 "lavender", "sand", "gray", "teal", "ocean",
+                                 "rose", "navy")
+BG_COLOR_NAMES = {
+    "sky": "天空蓝", "mint": "薄荷绿", "sakura": "樱花粉", "lemon": "柠檬黄",
+    "peach": "蜜桃橙", "lavender": "薰衣草", "sand": "沙杏", "gray": "岩灰",
+    "teal": "湖绿", "ocean": "海蓝", "rose": "玫红", "navy": "深蓝",
+}
+BG_COLORS = {
+    "sky": "#DCEAFB", "mint": "#DFF3EC", "sakura": "#FBE1EA", "lemon": "#FFF3C9",
+    "peach": "#FFE4D6", "lavender": "#E8E4F9", "sand": "#F5E7D8", "gray": "#ECEFF3",
+    "teal": "#D8EEF2", "ocean": "#C9DAFA", "rose": "#F9DCE4", "navy": "#2B4A8A",
+}
+DEFAULT_BG_ID = "sky"
+
+
+def normalize_bg(bg_id):
+    """背景色 ID 归一化（未知回退 sky）。"""
+    return bg_id if bg_id in BG_COLORS else DEFAULT_BG_ID
+
+
+def bg_color(bg_id: str) -> str:
+    return BG_COLORS[normalize_bg(bg_id)]
+
+
+def asset_png_path(avatar_id: str):
+    """官方资产 PNG 路径（无资产返回 None）。"""
+    p = Path(__file__).resolve().parent / "resources" / "avatars_v2" / "png" / f"{avatar_id}.png"
+    if p.is_file():
+        return p
+    return None
+
+# 旧版（V4.7.x 15 形象已移除）ID → 现行 ID 映射；未知 ID 归 cat。
+# V4.9.9.1：fox/bear/tiger/penguin/chick/koala/hamster 已恢复官方资产，移出映射。
 _LEGACY_AVATAR_MAP = {
-    "fox": "cat", "bear": "cow", "tiger": "cat", "penguin": "eagle", "chick": "eagle",
-    "koala": "sheep", "hamster": "rabbit",
 }
 # 旧版 6 配色中已移除的 ID → 保留换肤
 _LEGACY_SKIN_MAP = {"cream": "natural", "taro": "sakura", "lemon": "natural"}
