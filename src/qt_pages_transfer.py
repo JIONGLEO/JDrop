@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, QPoint, QRectF
 from PySide6.QtGui import (QGuiApplication, QCursor, QTextDocument, QColor,
-                           QPainter)
+                           QPainter, QFont)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QMenu,
                                QStackedWidget, QSizePolicy, QListWidget, QListWidgetItem,
                                QStyledItemDelegate, QComboBox, QLineEdit)
@@ -91,11 +91,26 @@ class _MsgDelegate(QStyledItemDelegate):
         if index.row() % 2 == 1:
             painter.fillRect(rect, QColor(p["CARD_ALT"] if "CARD_ALT" in p else p["CARD"]))
         x = rect.left() + (16 if unread else 0) + self.PAD
-        painter.setPen(QColor(p["TEXT_2"]))
         painter.setFont(option.font)
-        arrow = "↑ 发出 · " if out else "↓ 收到 · "
-        painter.drawText(QRectF(x, rect.top() + 4, rect.width() - x, self.META_H),
-                         Qt.AlignLeft | Qt.AlignVCenter, arrow + meta)
+        # V4.10-beta2：方向改彩色徽标（收到=绿 / 发出=蓝），替代难辨认的小箭头
+        badge_bg = QColor("#16A34A") if not out else QColor(p["PRIMARY"])
+        f_meta = QFont(option.font)
+        f_meta.setPointSize(max(8, f_meta.pointSize() - 1))
+        painter.setFont(f_meta)
+        fm_meta = painter.fontMetrics()
+        badge_txt = "收到" if not out else "发出"
+        bw_pad, badge_w = 8, fm_meta.horizontalAdvance(badge_txt) + 12
+        badge_rect = QRectF(x, rect.top() + 4, badge_w, self.META_H - 4)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(badge_bg)
+        painter.drawRoundedRect(badge_rect, 7, 7)
+        painter.setPen(QColor("#FFFFFF"))
+        painter.drawText(badge_rect, Qt.AlignCenter, badge_txt)
+        painter.setPen(QColor(p["TEXT_2"]))
+        mx = x + badge_w + 8
+        painter.drawText(QRectF(mx, rect.top() + 4, rect.width() - mx - self.PAD,
+                                self.META_H),
+                         Qt.AlignLeft | Qt.AlignVCenter, meta)
         painter.setPen(QColor(p["TEXT_2"]) if recalled else QColor(p["TEXT"]))
         if recalled:
             painter.drawText(QRectF(x, rect.top() + 4 + self.META_H, content_w, body_h),
@@ -170,8 +185,10 @@ class TransferPage(QWidget):
         head.addStretch(1)
         self.search = SearchBox("搜索记录")
         self.search.textChanged.connect(lambda _: self.refresh())
-        self.search.setFixedWidth(220)
-        head.addWidget(self.search)
+        # V4.10-beta2：改弹性最小宽（fixed 220 在窄窗口挤压方向/日期控件）
+        self.search.setMinimumWidth(180)
+        self.search.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        head.addWidget(self.search, 1)
         # V4.9.2：设备右键"查看往来传输文件"进入的过滤芯片
         self._peer_name = None
         self._peer_id = None   # V4.9.7：peer 过滤 id 基准
@@ -182,24 +199,41 @@ class TransferPage(QWidget):
         # V4.10：消息页签筛选（方向 / 日期）；仅 messages 页签可见
         self.msg_dir_combo = QComboBox()
         self.msg_dir_combo.addItems(["全部方向", "收到的", "发出的"])
-        self.msg_dir_combo.setFixedWidth(96)
+        self.msg_dir_combo.setMinimumWidth(100)
         self.msg_dir_combo.currentIndexChanged.connect(lambda _: self.refresh())
         self.msg_dir_combo.hide()
-        head.addWidget(self.msg_dir_combo)
         self.msg_date_edit = QLineEdit()
-        self.msg_date_edit.setPlaceholderText("YYYY-MM-DD")
-        self.msg_date_edit.setFixedWidth(110)
+        self.msg_date_edit.setPlaceholderText("日期 YYYY-MM-DD")
+        self.msg_date_edit.setMinimumWidth(150)
         self.msg_date_edit.textChanged.connect(lambda _: self.refresh())
         self.msg_date_edit.hide()
-        head.addWidget(self.msg_date_edit)
+        # V4.10-beta2：筛选条独立成行（与分段条同行），顶栏不再拥挤截断
+        self.filter_bar = QWidget()
+        fl = QHBoxLayout(self.filter_bar)
+        fl.setContentsMargins(0, 0, 0, 0)
+        fl.setSpacing(10)
+        self.filter_lbl = QLabel("筛选")
+        self.filter_lbl.setObjectName("muted")
+        fl.addWidget(self.filter_lbl)
+        fl.addWidget(self.msg_dir_combo)
+        fl.addWidget(self.msg_date_edit)
+        fl.addStretch(1)
+        self.filter_bar.hide()
+        lay.addWidget(self.filter_bar)
         self.open_dir_btn = button("打开接收目录", "soft", icon="folder-open", fixed_width=134)
         self.open_dir_btn.clicked.connect(lambda: self.open_path(self.be.cfg["share_dir"]))
         head.addWidget(self.open_dir_btn)
         lay.addLayout(head)
+        # V4.10-beta2：第二行筛选（设备搜索 / 方向 / 日期 / 打开目录过挤时，
+        # 消息页签的筛选条独立成行，避免顶栏截断）——首行保留搜索与操作
         # 分段
         self.seg = Segmented(self.TABS, "active")
         self.seg.changed.connect(self.switch)
-        lay.addWidget(self.seg, 0, Qt.AlignLeft)
+        seg_row = QHBoxLayout()
+        seg_row.setSpacing(12)
+        seg_row.addWidget(self.seg, 0, Qt.AlignLeft)
+        seg_row.addWidget(self.filter_bar, 1)
+        lay.addLayout(seg_row)
         lay.addWidget(hline())
         # 主体
         self.stack = QStackedWidget()
@@ -270,10 +304,9 @@ class TransferPage(QWidget):
 
     def switch(self, key: str):
         self._sel.clear()
-        # V4.10：方向/日期筛选仅消息页签显示
+        # V4.10：方向/日期筛选仅消息页签显示（筛选条独立成行）
         is_msg = key == "messages"
-        self.msg_dir_combo.setVisible(is_msg)
-        self.msg_date_edit.setVisible(is_msg)
+        self.filter_bar.setVisible(is_msg)
         self.refresh()
         # V4.9.8：切页签立即同步角标（旧实现等下一个事件，最长滞后数秒）
         try:

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
 import lan_core as core
 import network_tools
 from qt_theme import palette
-from qt_widgets import (button, icon_button, status_pill, hline, avatar_pixmap)
+from qt_widgets import (button, icon_button, status_pill, status_led, hline, avatar_pixmap)
 from qt_mobile_dialog import qr_pixmap
 from qt_backend import human_size, save_config
 from lan_core import (create_grant, http_post_json, load_requests, save_requests)
@@ -74,7 +74,7 @@ class _DeviceRow(QFrame):
         info.addWidget(self.nm)
         info.addWidget(self.meta)
         lay.addLayout(info, 1)
-        self.pill = status_pill("在线" if dev["online"] else "离线")
+        self.pill = status_led(dev["online"])   # V4.10-beta2：红绿灯
         lay.addWidget(self.pill)
         self.set_theme(theme)
 

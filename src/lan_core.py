@@ -71,7 +71,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.10.0-beta1"
+APP_VERSION = "V4.10.0-beta2"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
@@ -203,6 +203,15 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.10.0-beta2", "2026-12-03", [
+        "记录页顶栏布局修复：搜索框与筛选控件不再互相挤压截断。",
+        "设备页局域网设备行重修：头像圆形裁切不再溢出堆叠，行高与信息布局规整。",
+        "手机网页设备选中态修复：不再白底白字；在线/离线改为红绿灯圆点标识。",
+        "设置页头像预览修复：右侧大预览不再被裁切残缺。",
+        "设置-本机信息页 UI 升级：卡片式布局，与设备页本机卡片一致。",
+        "消息记录方向识别强化：收到/发出改为彩色徽标（不再仅靠小箭头区分）。",
+        "在线/离线全面改为红绿灯圆点（绿=在线、红=离线），设备行与网页设备条目统一。",
+    ]),
     ("V4.10.0-beta1", "2026-12-03", [
         "修复严重问题：官方新头像未随安装包分发——打包清单遗漏 avatars_v2 目录，运行时全部回退到内置绘制的旧版头像；现已打包并通过资源一致性校验。",
         "按 Beta 规范整顿：首页仅显示在线且可接收的设备；离线历史设备统一移入设备管理（不删除身份与历史记录）。",

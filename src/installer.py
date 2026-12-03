@@ -22,7 +22,7 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-VERSION = "4.10.0.1"
+VERSION = "4.10.0.2"
 VERSION_LABEL = "V4.9"
 DEFAULT_DIR = r"E:\JDropanzhuang"
 PRODUCT = "JDrop"

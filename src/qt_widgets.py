@@ -65,6 +65,12 @@ def avatar_pixmap(peer: dict, size: int, theme: str, dpr: float = 1.0) -> QPixma
     if pm is None or pm.isNull():
         img = avatar_library.render(aid, px, pal, theme)
         pm = _pil_to_pixmap(img)
+    # V4.10-beta2 P0：官方资产是 128×128 原图——必须缩放到请求尺寸，
+    # 否则 out 直接沿用原图尺寸（dpr=1 时 128 逻辑像素），设备行/
+    # 设置页预览全部溢出堆叠（Beta1 事故根因）
+    if pm.width() != px or pm.height() != px:
+        pm = pm.scaled(px, px, Qt.KeepAspectRatioByExpanding,
+                       Qt.SmoothTransformation)
     out = QPixmap(pm.size())
     out.fill(Qt.transparent)
     q = QPainter(out)
@@ -151,7 +157,7 @@ class Avatar(QWidget):
             q.setBrush(QBrush(QColor(p["CARD"])))
             q.setPen(Qt.NoPen)
             q.drawEllipse(QPointF(cx, cy), r + 1.5, r + 1.5)
-            q.setBrush(QBrush(QColor(p["SUCCESS"] if self._online else p["TEXT_3"])))
+            q.setBrush(QBrush(QColor("#16A34A" if self._online else "#D64545")))
             q.drawEllipse(QPointF(cx, cy), r, r)
         q.end()
 
@@ -232,6 +238,21 @@ def status_pill(text: str) -> QLabel:
     from qt_theme import status_pill as _sp
     lbl = QLabel(text)
     lbl.setObjectName(_sp(text, None))
+    lbl.setAlignment(Qt.AlignCenter)
+    lbl.setFixedHeight(20)
+    return lbl
+
+
+def status_led(online: bool, online_text: str = "在线",
+               offline_text: str = "离线") -> QLabel:
+    """V4.10-beta2：红绿灯状态点（绿=在线 / 红=离线），替代灰底 pill。
+
+    固定色在深浅主题下均可读；QLabel 富文本单行。"""
+    lbl = QLabel()
+    dot = "#16A34A" if online else "#D64545"
+    lbl.setText(f'<span style="color:{dot};">●</span> '
+                f'{online_text if online else offline_text}')
+    lbl.setTextFormat(Qt.RichText)
     lbl.setAlignment(Qt.AlignCenter)
     lbl.setFixedHeight(20)
     return lbl

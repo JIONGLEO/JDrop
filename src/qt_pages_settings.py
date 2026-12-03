@@ -318,14 +318,41 @@ class SettingsPage(QWidget):
     # ==================================================================
     def _build_hardware(self):
         l = self._page()
-        c, cl = card("本机信息")
+        c, cl = card("本机信息", "设备名 / IP / 硬件 / 服务端口；随主题卡片式呈现")
         l.addWidget(c)
-        self.hw_text = QTextEdit()
-        self.hw_text.setReadOnly(True)
-        self.hw_text.setMinimumHeight(320)
-        self.hw_text.setPlainText("正在读取本机信息…")
-        cl.addWidget(self.hw_text)
+        # V4.10-beta2：QTextEdit 纯文本 → QGridLayout 信息网格（与设备页
+        # 本机卡片一致的卡片式 UI）
+        host = QWidget()
+        self.hw_grid = QGridLayout(host)
+        self.hw_grid.setContentsMargins(4, 4, 4, 4)
+        self.hw_grid.setHorizontalSpacing(24)
+        self.hw_grid.setVerticalSpacing(8)
+        self.hw_grid.setColumnStretch(1, 1)
+        self.hw_grid.setColumnStretch(3, 1)
+        self.hw_lbls: dict = {}
+        cl.addWidget(host)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        copy_btn = button("复制本机信息", "default", icon="copy", fixed_width=130)
+        copy_btn.clicked.connect(self._copy_hardware)
+        row.addWidget(copy_btn)
+        cl.addLayout(row)
         l.addStretch(1)
+
+    def _copy_hardware(self):
+        from PySide6.QtGui import QGuiApplication
+        lines = [f"{a}：{b}" for a, b in self._hw_rows]
+        QGuiApplication.clipboard().setText("\n".join(lines))
+        self.win.toast("本机信息已复制（不含授权令牌）")
+
+    def _hw_put(self, r, c, name, value):
+        nm = QLabel(name)
+        nm.setObjectName("muted")
+        val = QLabel(str(value))
+        val.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.hw_grid.addWidget(nm, r, c * 2)
+        self.hw_grid.addWidget(val, r, c * 2 + 1)
+        self.hw_lbls[name] = val
 
     def update_hardware(self):
         data = self.be.hardware
@@ -359,8 +386,16 @@ class SettingsPage(QWidget):
         for k, v in info.items():
             if k not in dict(keymap) and k != "hostname" and v not in (None, ""):
                 rows.append((k, str(v)))
-        width = max(len(a) for a, _ in rows) * 2
-        self.hw_text.setPlainText("\n".join(f"{a.ljust(width, '\u3000')} {b}" for a, b in rows))
+        self._hw_rows = rows
+        # 网格重排（信息可能增量变化）
+        while self.hw_grid.count():
+            it = self.hw_grid.takeAt(0)
+            w = it.widget()
+            if w:
+                w.deleteLater()
+        self.hw_lbls.clear()
+        for i, (a, b) in enumerate(rows):
+            self._hw_put(i // 2, i % 2, a, b)
 
     # ==================================================================
     # 网络诊断

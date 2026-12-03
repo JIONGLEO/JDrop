@@ -270,6 +270,15 @@ class DevicesPage(QWidget):
         self._theme = theme
         self.member_view._theme_name = theme
         self.member_view.viewport().update()
+        # V4.10-beta2：列表选中态修复——系统默认蓝底白字在离线灰字上不可读
+        p = palette(self._theme)
+        ls = (f"QListWidget::item {{ padding: 6px 10px; border-radius: 8px; "
+              f"color: {p['TEXT']}; }} "
+              f"QListWidget::item:selected {{ background: {p['PRIMARY_SOFT']}; "
+              f"color: {p['TEXT']}; }} "
+              f"QListWidget::item:hover {{ background: {p['HOVER']}; }}")
+        self.web_list.setStyleSheet(ls)
+        self.web_hist_list.setStyleSheet(ls)
         self.refresh_web_devices()
 
     def showEvent(self, e):
@@ -328,11 +337,12 @@ class DevicesPage(QWidget):
         self._update_fold_text(len(online), len(hist))
 
     def _web_item(self, s: dict, p: dict) -> QListWidgetItem:
-        """V4.10：网页设备条目——名称 + 平台 + IP + 状态（缺失显示未知）。"""
+        """V4.10-beta2：网页设备条目——红绿灯圆点 + 平台 + IP（缺失显示未知）。"""
         plat = s.get("platform") or "未知平台"
         ip = s.get("ip") or "IP 未知"
-        state = "在线" if s["online"] else "离线"
-        it = QListWidgetItem(f"{s['name']}　{plat}　{ip}　{state}")
+        dot = "🟢" if s["online"] else "🔴"
+        it = QListWidgetItem(f"{dot} {s['name']}　{plat}　{ip}　"
+                             f"{'在线' if s['online'] else '离线'}")
         it.setData(Qt.UserRole, s)
         if not s["online"]:
             it.setForeground(QColor(p["TEXT_2"]))

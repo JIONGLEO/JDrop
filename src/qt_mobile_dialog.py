@@ -193,7 +193,8 @@ class MobileDialog(QDialog):
             rl.setContentsMargins(12, 8, 12, 8)
             rl.setSpacing(8)
             info = QVBoxLayout()
-            nm = QLabel(f"{s['name']}  ·  {'在线' if s['online'] else '离线'}"
+            nm = QLabel(f"{'🟢' if s['online'] else '🔴'} {s['name']}  ·  "
+                        f"{'在线' if s['online'] else '离线'}"
                         + ("  ·  传输中" if s["transferring"] else ""))
             nm.setStyleSheet(f"color: {p['TEXT']}; font-size: 13px; font-weight: 600;")
             meta = QLabel(f"{s['ip']} · 已收推送 {s['outbox_count']} 项")

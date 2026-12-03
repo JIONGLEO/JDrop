@@ -1529,7 +1529,7 @@ renderDevs();}catch(e){}}
 function renderDevs(){const box=$('devs');box.innerHTML='';
 if(!DEVS.length){box.innerHTML='<p class="muted">暂无其他可达设备。</p>';}
 for(const d of DEVS){const row=document.createElement('div');row.className='dev'+(SEL.has(d.id)?' sel':'')+(d.online?'':' off');
-row.innerHTML='<span class="ck">'+(SEL.has(d.id)?'✓':'')+'</span><span class="nm"></span><span class="tag">'+(d.kind==='web'?'网页设备':'电脑')+'</span><span class="tag '+(d.online?'ok':'')+'">'+(d.online?'在线':'离线')+'</span>';
+row.innerHTML='<span class="ck">'+(SEL.has(d.id)?'✓':'')+'</span><span class="nm"></span><span class="tag">'+(d.kind==='web'?'网页设备':'电脑')+'</span><span class="tag '+(d.online?'ok':'err')+'">'+(d.online?'● 在线':'● 离线')+'</span>';
 row.querySelector('.nm').textContent=d.name;
 row.onclick=()=>{if(!d.online){toast('「'+d.name+'」离线，不能选为目标');return;}if(SEL.has(d.id))SEL.delete(d.id);else SEL.add(d.id);renderDevs();};
 box.append(row);}
