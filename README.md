@@ -127,14 +127,14 @@
 
 ### Windows（x64）
 
-**`JDrop_V4.9.7_Setup.exe`** —— 唯一需要下载的文件。双击运行标准安装向导，默认装到 `E:\JDropanzhuang`（可改路径，免管理员），完成后自动启动并生成桌面 / 开始菜单快捷方式。覆盖安装不影响聊天记录与接收文件；后续版本在软件内「设置 → 关于 → 检查更新」一键升级。
+**`JDrop_V4.9.7.1_Setup.exe`** —— 唯一需要下载的文件。双击运行标准安装向导，默认装到 `E:\JDropanzhuang`（可改路径，免管理员），完成后自动启动并生成桌面 / 开始菜单快捷方式。覆盖安装不影响聊天记录与接收文件；后续版本在软件内「设置 → 关于 → 检查更新」一键升级。
 
 > Release 中的 `JDrop.exe` 资产仅供应用内更新链路下载使用，日常安装请只用 Setup。SmartScreen 可能提示未知发布者，选择"仍要运行"。
 
 ### macOS（14.0+，V4.9.6）
 
-- **`JDrop_V4.9.7_macOS_arm64.zip`**（Apple Silicon）
-- **`JDrop_V4.9.7_macOS_x86_64.zip`**（Intel）
+- **`JDrop_V4.9.7.1_macOS_arm64.zip`**（Apple Silicon）
+- **`JDrop_V4.9.7.1_macOS_x86_64.zip`**（Intel）
 
 解压得到 `JDrop_V4.9.7.app`，拖入「应用程序」即可。首次打开请**右键 → 打开**（未签名应用的安全提示）。应用内置 Python 3.13 运行时与 PySide6，无需安装任何依赖。macOS 版与 Windows 版协议完全互通；V4.9.6 修复了程序坞点击无法打开窗口的问题。
 

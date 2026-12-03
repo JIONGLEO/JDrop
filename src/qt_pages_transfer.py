@@ -418,9 +418,9 @@ class TransferPage(QWidget):
             return
         counts = {"active": len(self._active_rows()), "received": len(build_received_rows()),
                   "sent": len(build_sent_rows()), "failed": len(self._failed_rows())}
-        # 分段计数
+        # V4.9.7a：消息页签不再显示历史总数（39 会被误当清不掉的角标）
         for k, b in self.seg._btns.items():
-            b.setText(self._tab_label(k, counts.get(k, 0)))
+            b.setText(self._tab_label(k, counts.get(k, 0)) if k != "messages" else "消息")
         rows = {"active": self._active_rows, "received": build_received_rows,
                 "sent": build_sent_rows, "failed": self._failed_rows}[key]()
         kw = self.search.text().strip().lower()
@@ -439,6 +439,17 @@ class TransferPage(QWidget):
             rows = [r for r in rows if _peer_match(r)]
         hist = key in ("received", "sent", "failed")
         self.delegate.checkable = hist
+        if key == "received":
+            # V4.9.7a：进入已接收页签即视为已读——未读角标只提示"有新文件"，
+            # 看过列表即清除（旧实现只有点开文件才清，角标永远挂着）
+            recs = load_json(RECV_RECORDS_PATH, {})
+            changed = False
+            for r in recs.values():
+                if r.get("unread"):
+                    r["unread"] = False
+                    changed = True
+            if changed:
+                save_json_atomic(RECV_RECORDS_PATH, recs)
         for r in rows:
             r["_sel"] = self._row_key(r) in self._sel
         self.sel_bar.setVisible(hist and bool(rows))
@@ -475,7 +486,7 @@ class TransferPage(QWidget):
         if not rows:
             self.msg_list.addItem("暂无文字消息。传输首页「发文字 / 链接」或文件备注会出现在这里。")
         if "messages" in self.seg._btns:
-            self.seg._btns["messages"].setText(self._tab_label("messages", len(rows)))
+            self.seg._btns["messages"].setText("消息")
 
     def _msg_menu(self, pos):
         """V4.9.7：消息气泡右键——复制全文。"""

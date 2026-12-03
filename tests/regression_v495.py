@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """V4.9.5 回归验收：核心修复逐条验证（单元 + 双实例真实 HTTP 集成）。
 
 单元段：隔离 LOCALAPPDATA 后直接调用后端函数；
@@ -267,7 +267,7 @@ def unit_launcher():
     built = BASE / "dist" / "JDrop.exe"
     if built.is_file():
         v = launcher._exe_version(built)
-        check("U13 PE 版本资源可读", v == (4, 9, 6, 0), str(v))
+        check("U13 PE 版本资源可读", v == (4, 9, 7, 1), str(v))
         staged2 = TMP / "staged_real.exe"
         target2 = TMP / "target_real.exe"
         shutil.copyfile(built, staged2)
