@@ -13,6 +13,7 @@ import socket
 import sys
 import threading
 import time
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QSize, QRectF, QTranslator, QAbstractNativeEventFilter
 from PySide6.QtGui import (QIcon, QFont, QGuiApplication, QCursor, QAction,
@@ -606,23 +607,28 @@ def main() -> int:
     app.setFont(QFont("Microsoft YaHei UI", 9))
     # 单实例
     mutex_handle = None
+    st_ui = any(a.startswith("--selftest-ui") for a in sys.argv)
     if single_instance:
-        olds = single_instance.find_old_instances()
-        if olds:
-            single_instance.close_old_instances(olds)
+        if not st_ui:
+            olds = single_instance.find_old_instances()
+            if olds:
+                single_instance.close_old_instances(olds)
         mutex_handle = single_instance.acquire_mutex()
         if mutex_handle is None:
-            # 已有同版实例在运行：经 IPC 唤起其窗口后本进程退出
-            # V4.9.5：唤起失败（端口被占/其他用户会话）不再静默退出，
-            # 用户"点了没反应"时至少能看到原因
-            if not _ipc_wake("front"):
-                from PySide6.QtWidgets import QMessageBox
-                QMessageBox.information(
-                    None, APP_NAME,
-                    "JDrop 已在运行（可能在其他用户会话或托盘内），"
-                    "但未能唤起其窗口。\n请在任务栏/托盘找到已运行的 JDrop，"
-                    "或退出后重试。")
-            return 0
+            if st_ui:
+                pass   # V4.9.7.2：构建自检必须完整构建 UI，跳过单实例早退
+            else:
+                # 已有同版实例在运行：经 IPC 唤起其窗口后本进程退出
+                # V4.9.5：唤起失败（端口被占/其他用户会话）不再静默退出，
+                # 用户"点了没反应"时至少能看到原因
+                if not _ipc_wake("front"):
+                    from PySide6.QtWidgets import QMessageBox
+                    QMessageBox.information(
+                        None, APP_NAME,
+                        "JDrop 已在运行（可能在其他用户会话或托盘内），"
+                        "但未能唤起其窗口。\n请在任务栏/托盘找到已运行的 JDrop，"
+                        "或退出后重试。")
+                return 0
     # 数据迁移（多候选目录时弹 Qt 目录选择）
     try:
         core.migrate_legacy_if_needed(
@@ -639,6 +645,16 @@ def main() -> int:
             lambda conv: bridge.post(lambda c=conv: win.open_external(c)))
         system_notify.set_main_dispatch(lambda fn: bridge.post(fn))
     start_ipc_server(win)
+    # V4.9.7.2：构建自检入口——完整走 _build_ui/HomePage（frozen 冷启动
+    # 冒烟），验证打包后 import/资源齐全；写入 OK 文件即退出
+    for a in sys.argv:
+        if a.startswith("--selftest-ui="):
+            try:
+                Path(a.split("=", 1)[1]).write_text("OK", encoding="utf-8")
+            except Exception:
+                pass
+            win.quit_app()
+            return 0
     # V4.9.6：优雅退出三件套——IPC quit 钩子 + 自定义退出消息原生过滤器
     if single_instance and sys.platform == "win32":
         single_instance.IPC_QUIT_HOOK = lambda: core._ipc_send({"cmd": "quit"})

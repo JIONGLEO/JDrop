@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
 import lan_core as core
 import network_tools
 from qt_theme import palette
-from qt_widgets import button, icon_button, status_pill, hline
+from qt_widgets import (button, icon_button, status_pill, hline, avatar_pixmap)
 from qt_mobile_dialog import qr_pixmap
 from qt_backend import human_size, save_config
 from lan_core import (create_grant, http_post_json, load_requests, save_requests)
@@ -70,10 +70,11 @@ class _DeviceRow(QFrame):
     def set_theme(self, theme: str):
         import qt_icons
         from PySide6.QtGui import QIcon
-        from avatar_library import avatar_pixmap
         p = palette(theme)
         if getattr(self, "_avatar", False):
             # V4.9.7：对方设置了头像则同步显示（与首页/消息一致），否则平台图标
+            # V4.9.7.2：avatar_pixmap 在 qt_widgets（4.9.7.1 误从 avatar_library
+            # 导入且为懒加载分支，真机有头像即 ImportError 崩溃）
             self.ic.setPixmap(avatar_pixmap(
                 {"avatar_id": self.dev.get("avatar_id", ""),
                  "eye_color_id": self.dev.get("eye_color_id", "")},

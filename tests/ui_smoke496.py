@@ -78,6 +78,14 @@ step("记录页五页签", lambda: [win.transfer_page.seg.set_current(k) or
                                         "messages")])
 step("双击设备直达记录页", lambda: (win.goto_records(peer_name="X"),
                                    win.transfer_page.set_peer_filter(None)))
+# V4.9.7.2：头像设备行（frozen 冷启动 ImportError 回归——avatar_pixmap 必须
+# 来自 qt_widgets；构造+set_theme 双路径强制执行头像分支）
+from qt_pages_home import _DeviceRow
+step("头像设备行渲染", lambda: _DeviceRow(
+    {"id": "x", "name": "头像机", "kind": "native", "online": True,
+     "avatar_id": "cat", "eye_color_id": "mint"}, "light").set_theme("dark"))
+step("无头像设备行渲染", lambda: _DeviceRow(
+    {"id": "y", "name": "普通机", "kind": "native", "online": True}, "dark"))
 
 win.close()
 be.shutdown()
