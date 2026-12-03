@@ -31,18 +31,21 @@ from lan_core import APP_NAME, APP_VERSION, ACTIVE_STATES
 
 class _MsgDelegate(QStyledItemDelegate):
     """V4.9.7：消息会话流气泡 Delegate——左右对齐（发出靠右）、wordWrap 全文、
-    未读蓝点、时间署名；支持任意长度文字展示。"""
+    未读蓝点、时间署名；支持任意长度文字展示。
+    V4.9.7a：文字颜色随主题显式指定（QTextDocument 默认黑色在深色气泡上不可读），
+    署名改 TEXT_2（浅色主题下 TEXT_3 过浅难以分辨）。"""
 
     TEXT = Qt.UserRole + 1
     META = Qt.UserRole + 2     # "对方 · 时间" 署名
     OUT = Qt.UserRole + 3      # True=我发出
     UNREAD = Qt.UserRole + 4
 
-    def _doc(self, text, font, width):
+    def _doc(self, text, font, width, color):
         doc = QTextDocument()
         doc.setDefaultFont(font)
         doc.setDocumentMargin(0)
-        doc.setPlainText(text)
+        import html as _html
+        doc.setHtml(f'<span style="color:{color};">{_html.escape(text)}</span>')
         doc.setTextWidth(max(60, int(width)))
         return doc
 
@@ -59,7 +62,8 @@ class _MsgDelegate(QStyledItemDelegate):
         unread = bool(index.data(self.UNREAD))
         p = palette(self._theme())
         bw = self._bubble_w(option)
-        doc = self._doc(m, option.font, bw - 24)
+        text_color = p["BUBBLE_OUT_TEXT"] if out else p["TEXT"]
+        doc = self._doc(m, option.font, bw - 24, text_color)
         th = doc.size().height()
         row_h = option.rect.height()
         bubble_h = th + 18
@@ -69,13 +73,12 @@ class _MsgDelegate(QStyledItemDelegate):
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(p["BUBBLE_OUT"] if out else p["BUBBLE_IN"]))
         painter.drawRoundedRect(rect, 10, 10)
-        painter.setPen(QColor(p["BUBBLE_OUT_TEXT"] if out else p["TEXT"]))
         painter.setFont(option.font)
         painter.save()
         painter.translate(rect.left() + 12, rect.top() + 8)
         doc.drawContents(painter)
         painter.restore()
-        painter.setPen(QColor(p["TEXT_3"]))
+        painter.setPen(QColor(p["TEXT_2"]))
         painter.setFont(option.font)
         meta_y = rect.bottom() + 4
         painter.drawText(QRectF(x, meta_y, bw, 16),
@@ -91,7 +94,7 @@ class _MsgDelegate(QStyledItemDelegate):
         from PySide6.QtCore import QSize
         m = index.data(self.TEXT) or ""
         bw = self._bubble_w(option)
-        doc = self._doc(m, option.font, bw - 24)
+        doc = self._doc(m, option.font, bw - 24, "#000000")
         return QSize(option.rect.width() if option.rect.width() > 0 else 640,
                      int(doc.size().height()) + 36)
 

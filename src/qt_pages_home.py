@@ -575,10 +575,13 @@ class HomePage(QWidget):
             gw_items = []
         ignored = getattr(self.win, "_gwtrust_ignored", set())
         gw_show = [(g, t) for g, t in gw_items[:2] if g not in ignored]
+        # V4.9.7a：文件撤回确认卡片（4.9.6 删除对话弹窗时把入口带走了）
+        recalls = self.be.recall_pending()[:2]
         # V4.9.5：内容签名不变则不重建——旧实现每个进度事件（120ms）都
         # deleteLater 重建卡片，按钮在 press/release 之间被销毁，点击丢失
         sig = (tuple((r.get("task_id", ""), r.get("sent_at", 0)) for r in reqs[:3]),
-               tuple(g for g, _ in gw_show))
+               tuple(g for g, _ in gw_show),
+               tuple((r.get("file_id", ""), r.get("status", "")) for r in recalls))
         if sig == getattr(self, "_req_sig", None):
             return
         self._req_sig = sig
@@ -588,6 +591,24 @@ class HomePage(QWidget):
             if w:
                 w.deleteLater()
         p = palette(self._theme)
+        for rc in recalls:
+            card = QFrame()
+            card.setObjectName("reqcard")
+            card.setStyleSheet(f"QFrame#reqcard {{ background: {p['CARD']}; "
+                               f"border: 1px solid {p['WARNING']}; border-radius: 10px; }}")
+            rl = QHBoxLayout(card)
+            rl.setContentsMargins(12, 8, 12, 8)
+            lb = QLabel(f"撤回请求：{rc.get('sender_name', '对方')} 想撤回已发送的 "
+                        f"「{rc.get('name', '')}」（允许后文件移入回收站）")
+            lb.setWordWrap(True)
+            rl.addWidget(lb, 1)
+            okb = button("允许撤回", "primary", fixed_width=88)
+            okb.clicked.connect(lambda _, f=rc.get("file_id", ""): self._recall_allow(f))
+            rl.addWidget(okb)
+            nob = button("拒绝", "ghost", fixed_width=64)
+            nob.clicked.connect(lambda _, f=rc.get("file_id", ""): self._recall_deny(f))
+            rl.addWidget(nob)
+            self.req_lay.addWidget(card)
         for req in reqs[:3]:
             card = QFrame()
             card.setObjectName("reqcard")
@@ -628,6 +649,16 @@ class HomePage(QWidget):
             rl.addWidget(nob)
             self.req_lay.addWidget(card)
         self.req_host.setVisible(self.req_lay.count() > 0)
+
+    def _recall_allow(self, fid: str):
+        ok, msg = self.be.respond_recall(fid, True)
+        self.win.toast(msg if ok else f"{msg}")
+        self.refresh_requests()
+
+    def _recall_deny(self, fid: str):
+        ok, msg = self.be.respond_recall(fid, False)
+        self.win.toast(msg if ok else f"{msg}")
+        self.refresh_requests()
 
     def _gw_trust(self, gw_id: str, name: str):
         if self.be.federation.confirm_trust(gw_id):

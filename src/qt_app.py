@@ -224,6 +224,12 @@ class MainWindow(QMainWindow):
                 self.transfer_page.refresh()
             self.home_page.refresh_active()
             self.home_page.refresh_requests()
+        if "recall" in keys:
+            # V4.9.7a：撤回确认卡片 + 气泡收口
+            self._refresh_badges()
+            if self.stack.currentIndex() == 1:
+                self.transfer_page.refresh()
+            self.home_page.refresh_requests()
         if "records" in keys:
             self._refresh_badges()   # V4.9.4：记录页已读/新接收 → 角标同步
             if self.stack.currentIndex() == 1:

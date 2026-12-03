@@ -169,6 +169,29 @@ class Backend:
                         "name": d["name"], "online": d["online"]}
         return None
 
+    # ------------------------------------------------------------------
+    # V4.9.7a：文件撤回确认（接收方）——4.9.6 删除对话弹窗时把确认入口带走了
+    # ------------------------------------------------------------------
+    def recall_pending(self) -> list:
+        from lan_core import RECALL_PENDING_PATH
+        pend = load_json(RECALL_PENDING_PATH, {})
+        return [dict(v) for v in pend.values() if v.get("status") == "等待确认"]
+
+    def respond_recall(self, fid: str, accept: bool) -> tuple:
+        """向本机服务端回送撤回确认（/api/recall/confirm 校验原发送方一致）。"""
+        from lan_core import RECALL_PENDING_PATH, http_post_json
+        pend = load_json(RECALL_PENDING_PATH, {})
+        pnd = pend.get(fid)
+        if not pnd:
+            return False, "撤回请求不存在或已处理"
+        body = {"file_id": fid, "from_id": pnd.get("sender_id", ""),
+                "accept": bool(accept)}
+        try:
+            http_post_json("127.0.0.1", self.http_port, "/api/recall/confirm", body)
+        except Exception as e:
+            return False, f"确认失败：{e}"
+        return True, "已允许撤回，文件移入回收站" if accept else "已拒绝撤回"
+
     def send_text_to(self, sender_id: str, sender_name: str, targets: list,
                      text: str) -> tuple:
         """文字/链接按授权路由：原生走 MessageManager，网页走 inbox / 网关中继。"""
@@ -600,6 +623,14 @@ class Backend:
                 refresh.add("messages")
             elif t in ("message_status", "message_recalled"):
                 refresh.add("messages")
+            elif t == "recall_request_in":
+                # V4.9.7a：撤回确认入口恢复——首页常驻卡片 [允许撤回][拒绝]
+                if not self.cfg.get("message_mute", False):
+                    play_alert()
+                refresh.update(("receive", "recall"))
+            elif t == "recall_refused":
+                statuses.append(f"对方拒绝了撤回请求（{ev.get('name', '')}）")
+                refresh.update(("recall", "messages"))
             elif t in ("progress", "task_update", "task_terminal"):
                 # V4.9.4：发送任务 → 对话消息单一同步入口（状态/进度/失败原因）
                 if t != "progress" and self.sync_msg_from_task(ev.get("task_id", "")):
@@ -629,6 +660,7 @@ class Backend:
             elif t == "recalled":
                 notes.append(("文件被撤回", f"{ev['from']} 撤回了 {ev['name']}，文件已移入回收站",
                               "recall", None))
+                refresh.update(("recall", "records"))
             elif t == "recall_failed":
                 statuses.append(f"撤回失败：{ev.get('name', '')} 文件已不在原位置")
             elif t == "manual_probe":
