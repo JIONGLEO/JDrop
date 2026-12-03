@@ -499,21 +499,36 @@ class MobileWebManager:
         return None
 
     def new_dl_ticket(self, sid: str, fid: str) -> str:
-        """V4.9.6：一次性下载票据（60 秒）——长期凭证不再进 URL
-        （浏览器历史/代理日志/Referrer 均可泄露）。"""
+        """V4.9.7：下载票据（5 分钟窗口内可复用）——长期凭证不进 URL。
+        V4.9.6 的单次消费打断了浏览器 Range 断点续传（第二次 GET 403）。"""
         now = time.time()
         for k in [k for k, v in self._dl_tickets.items() if v[2] < now]:
             self._dl_tickets.pop(k, None)
+        for t, v in self._dl_tickets.items():
+            if v[0] == sid and v[1] == fid and v[2] > now:
+                return t   # 同文件有效期内复用同一票据
         ticket = secrets.token_urlsafe(24)
-        self._dl_tickets[ticket] = (sid, fid, now + 60)
+        self._dl_tickets[ticket] = (sid, fid, now + 300)
         return ticket
 
-    def pop_dl_ticket(self, ticket: str):
+    def check_dl_ticket(self, ticket: str, dev=None):
+        """V4.9.7：验票不消费（窗口内可多次使用，支持 Range 续传）。
+        dev 为设备注册表（可选）——吊销设备即时拒绝。"""
+        now = time.time()
         with self.lock:
-            entry = self._dl_tickets.pop(ticket, None)
-        if entry and time.time() < entry[2]:
-            return entry   # (sid, fid, expires)
-        return None
+            entry = self._dl_tickets.get(ticket)
+            if entry and entry[2] < now:
+                self._dl_tickets.pop(ticket, None)   # 过期惰性清理
+                entry = None
+        if not entry:
+            return None
+        if dev is not None:
+            sess = self.sessions.get(entry[0])
+            d = self.registry.get((sess or {}).get("device_id", "")) if sess else None
+            if d is None or d.get("revoked"):
+                self._dl_tickets.pop(ticket, None)
+                return None
+        return entry   # (sid, fid, expires)
 
     def remove_outbox(self, sid: str, fid: str) -> bool:
         with self.lock:
@@ -970,7 +985,9 @@ def _handle_dispatch(handler, ctx, parsed):
         qs = urllib.parse.parse_qs(parsed.query)
         ticket = qs.get("ticket", [""])[0]
         if ticket:
-            entry = mgr.pop_dl_ticket(ticket)
+            # V4.9.7：验票不消费（5 分钟窗口内可复用，支持 Range 续传），
+            # 并即时校验设备未吊销
+            entry = mgr.check_dl_ticket(ticket, dev=getattr(mgr, "registry", None))
             if entry is None:
                 err("UNTRUSTED", "下载票据无效或已过期，请刷新列表重试")
                 return
@@ -992,8 +1009,9 @@ def _handle_dispatch(handler, ctx, parsed):
             return
 
     # ---- 以下全部需要会话凭证 ----
-    token = handler.headers.get("X-M-Token", "") or \
-        urllib.parse.parse_qs(parsed.query).get("token", [""])[0]
+    # V4.9.7：凭证只走请求头（下载走一次性票据）——旧 query ?token= 回落
+    # 会让长期凭证留在浏览器历史/日志中，与本版安全目标相悖
+    token = handler.headers.get("X-M-Token", "")
     sess = mgr.auth(token, ip)
     if sess is None:
         err("UNTRUSTED", "会话无效或已断开，请重新扫码")
@@ -1470,12 +1488,11 @@ row.onclick=()=>{if(!d.online){toast('「'+d.name+'」离线，不能选为目�
 box.append(row);}
 $('selcount').textContent='已选 '+SEL.size+' 台';}
 function devName(id){const d=DEVS.find(x=>x.id===id);return d?d.name:id.slice(0,6);}
-async function pollTransfer(u,tid){const tick=async()=>{if(!UPS[u.uid])return;try{const d=await api('/api/m/transfer/status?transfer_id='+encodeURIComponent(tid));
+async function pollTransfer(u,tid){const t0=Date.now();const tick=async()=>{if(!UPS[u.uid])return;if(Date.now()-t0>24*3600*1000){u.msg='投递仍在后台进行，结果稍后在电脑记录中查看';upRow(u);saveUps();return;}try{const d=await api('/api/m/transfer/status?transfer_id='+encodeURIComponent(tid));
 const ent=Object.entries(d.targets||{});const term=ent.filter(([k,v])=>['完成','失败','拒绝','取消'].includes(v.state));
 u.msg=ent.map(([k,v])=>devName(k)+'：'+v.state+(v.msg&&v.state==='失败'?'（'+v.msg+'）':'')).join('；');
 if(term.length===ent.length&&ent.length){const bad=term.filter(([k,v])=>v.state!=='完成').length;u.state=bad?'partial':'done';u.msg=(bad?'部分目标未完成：':'全部目标已接收：')+u.msg;upRow(u);saveUps();return;}
-upRow(u);}catch(e){if(/不存在|404|失效/.test(e.message||'')){u.state='error';u.msg='任务已过期或被清理';upRow(u);saveUps();return;}}setTimeout(tick,2000);};tick();}
-// ---- 上传队列（含断点续传）----
+upRow(u);}catch(e){if(/不存在|404|失效/.test(e.message||'')){u.state='error';u.msg='任务已过期或被清理';upRow(u);saveUps();return;}}setTimeout(tick,2000);};tick();}// ---- 上传队列（含断点续传）----
 const UPS={};
 function saveUps(){const o={};for(const k in UPS){const u=UPS[k];if(u.file)o[k]={uid:u.uid,name:u.name,size:u.size,state:u.state};}sessionStorage.setItem('jdrop_ups',JSON.stringify(o));}
 function upRow(u){let row=$('up_'+u.uid);if(!row){row=document.createElement('div');row.className='upitem';row.id='up_'+u.uid;row.innerHTML='<div class="row"><span class="nm" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px"></span><span class="tag"></span></div><div class="bar"><i></i></div><div class="muted st" style="margin-top:4px"></div>';$('uploads').prepend(row);}row.querySelector('.nm').textContent=u.name;const tag=row.querySelector('.tag');tag.textContent=u.state==='done'?'已完成':u.state==='partial'?'部分失败':u.state==='routed'?'投递中':u.state==='pending'?'等待电脑确认':u.state==='denied'?'已拒绝':u.state==='error'?'失败':fmt(u.size);tag.className='tag '+(u.state==='done'?'ok':u.state==='pending'||u.state==='routed'?'warn':u.state==='denied'||u.state==='error'||u.state==='partial'?'err':'');row.querySelector('.bar i').style.width=(u.size?Math.min(100,(u.offset||0)*100/u.size):0)+'%';row.querySelector('.st').textContent=u.msg||'';return row;}
@@ -1499,8 +1516,11 @@ async function refreshInbox(){try{const d=await api('/api/m/message/inbox');cons
 // 扫码直达：#c=<接入码>；已有长期凭证时随码提交，服务端恢复原设备而非新建
 const m=location.hash.match(/c=([A-Za-z0-9_-]+)/);
 if(m){history.replaceState(null,'',location.pathname);pair(m[1]);}
-else if(S.cred){resume().catch(e=>{if(e.code==='UNTRUSTED'){clearAuth('凭证已失效，请重新扫码');}else{$('pair').classList.remove('hidden');toast('网络暂不可用：身份已保留，正在自动重试');const rt=()=>{if(!S.cred)return;resume().catch(()=>setTimeout(rt,4000));};setTimeout(rt,4000);}});}
-setInterval(()=>{if(S.token){refreshFiles();refreshDevs();}},5000);
+else if(S.cred){resume().catch(e=>{if(e.code==='UNTRUSTED'){clearAuth('凭证已失效，请重新扫码');}else{$('pair').classList.remove('hidden');toast('网络暂不可用：身份已保留，正在自动重试');let delay=4000;const rt=()=>{if(!S.cred)return;resume().then(()=>{}).catch(()=>{delay=Math.min(delay*2,60000);setTimeout(rt,delay);});};setTimeout(rt,delay);}});}
+// V4.9.7：前后台感知——后台暂停轮询省电，回前台立即刷新（网络恢复感知更快）
+setInterval(()=>{if(S.token&&!document.hidden){refreshFiles();refreshDevs();}},5000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.token){refreshInfo();refreshFiles();refreshDevs();refreshInbox();}});
+window.addEventListener('online',()=>{if(S.token){refreshInfo();refreshFiles();refreshDevs();}});
 if('serviceWorker'in navigator){navigator.serviceWorker.register('/m/sw.js').catch(()=>{});}
 </script>
 </body>

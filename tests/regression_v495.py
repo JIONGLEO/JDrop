@@ -340,7 +340,7 @@ def integration():
         tasks = wait_tasks(A, timeout=20)
         check("I1 暂停中取消正常收口", tasks.get(tid, {}).get("status") == "已取消",
               str(tasks.get(tid)))
-        check("I1 并发槽完全释放", A.cmd("sem_value")["data"]["value"] == 2)
+        check("I1 并发槽完全释放", A.cmd("sem_value")["data"]["value"] == 4)
         small = src / "small.bin"
         small.write_bytes(os.urandom(200_000))
         A.cmd("send_files", paths=[str(small)], targets=[B.did])
@@ -435,7 +435,9 @@ def integration():
         trid = next(iter(trs))
         st, d = A.http("GET", "/api/m/files", token=pa["token"])
         fid = d["data"]["files"][0]["id"]
-        A.http("GET", f"/api/m/download?id={fid}&token={pa['token']}",
+        # V4.9.7：下载走一次性票据（query token 回落已移除）
+        st, tk = A.http("POST", "/api/m/dlticket", {"id": fid}, token=pa["token"])
+        A.http("GET", f"/api/m/download?id={fid}&ticket={tk['data']['ticket']}",
                raw=True)  # 先完整下载一次会确认；改用 Range 先测
         # 重新推送一份做 Range 测试
         push2 = src / "push2.bin"
@@ -446,17 +448,19 @@ def integration():
         trid2 = [k for k in trs if k != trid][0]
         st, d = A.http("GET", "/api/m/files", token=pa["token"])
         fid2 = [f["id"] for f in d["data"]["files"] if f["name"] == "push2.bin"][0]
+        st, tk2 = A.http("POST", "/api/m/dlticket", {"id": fid2}, token=pa["token"])
         c_headers = {"Range": "bytes=0-1"}
         import http.client
         c = http.client.HTTPConnection("127.0.0.1", A.port, timeout=10)
-        c.request("GET", f"/api/m/download?id={fid2}&token={pa['token']}",
+        c.request("GET", f"/api/m/download?id={fid2}&ticket={tk2['data']['ticket']}",
                   headers=c_headers)
         r = c.getresponse()
         r.read()
         c.close()
         sub = A.cmd("transfer", tid=trid2)["data"]["targets"][pa["device_id"]]
         check("I5 Range 片段不标记完成", sub["state"] == "待领取", str(sub))
-        st, raw = A.http("GET", f"/api/m/download?id={fid2}&token={pa['token']}", raw=True)
+        st, raw = A.http("GET", f"/api/m/download?id={fid2}&ticket={tk2['data']['ticket']}",
+                         raw=True)
         sub = A.cmd("transfer", tid=trid2)["data"]["targets"][pa["device_id"]]
         check("I5 完整下载才确认完成", st == 200 and sub["state"] == "完成", str(sub))
 

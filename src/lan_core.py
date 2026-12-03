@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """
 JDrop · 局域网传输助手 LAN Core V4.8.3
 - 三栏工作台 / 传输中心 / 接收中心 / 消息中心 / 成员设备 / 历史记录 / 设置
@@ -71,14 +71,14 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.9.6"
+APP_VERSION = "V4.9.7"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
 NOTIFY_TTL_MS = 4500
 
 CHUNK_SIZE = 2 * 1024 * 1024          # 2 MiB 分块
-MAX_CONCURRENT_TARGETS = 2            # 接收人维度并发
+MAX_CONCURRENT_TARGETS = 4            # 接收人维度并发
 GRANT_TTL = 300                       # 单次授权有效期 5 分钟（规范 2.3 默认）
 REQUEST_TTL = 300                     # 申请有效期 5 分钟
 NOTIFY_RATE_LIMIT = 60                # 同设备提醒限流 60 秒
@@ -203,6 +203,23 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.9.7", "2026-12-03", [
+        "传输速度大幅提升：同一任务多文件复用 keep-alive 连接（不再每文件重新握手），1.5GB 端到端实测 168.6→249.6 MB/s。",
+        "传输稳定性双星：WiFi 抖动等瞬态网络错误自动重试（1/2/4 秒退避，显示「重连中」），失败文件以断点续传接续，不再一次断线就整文件报废；续传前缀哈希改后台计算（1GB 残留不再阻塞接收 5–15 秒）。",
+        "消息页签升级为气泡式会话流：左右对齐气泡、长消息全文换行展示、右键复制、主题配色统一，切入即自动已读（角标同步清零，修复未读永久累积）。",
+        "修复手机断点续传被下载票据打断：票据改 5 分钟窗口内可复用（Range 续传不再 403）；下载接口移除凭证 URL 回落；吊销设备即时拒绝票据。",
+        "修复备注解析借用设备名函数导致的问题：空备注不再被写成「同事」、备注真正支持 200 字、按 emoji 感知簇截断，两端显示一致。",
+        "手机下载完成后文件立即从列表消失（不再残留 24 小时）；已领文件重复下载不再取票成功后 404。",
+        "修复删除对话弹窗时带走了消息已读逻辑；修复取消与允许回调竞态（终态闸门，取消后回调迟到不再照发）。",
+        "修复取消/暂停中断发送时连接未关闭（不再积压半开 socket）；磁盘空间预扣补上配额在途预留（并发上传不再超卖）；配额结算改原子幂等（崩溃重启不重复计入当日累计）。",
+        "设备过滤/直达按设备 ID 精确匹配：设备改名或重名不再串扰；历史记录无 id 时回退名称匹配。",
+        "界面优化：设备列表同步显示对方头像（不再千篇一律电脑图标）；一键全选/取消全选在线设备；备注框仅在有待发文件时可用；清空待发清单二次确认；撤回文案明示「待对方确认」并给离线引导。",
+        "提醒去重：同一来源 5 秒内只弹一次系统通知（进度洪泛不再连环打扰）。",
+        "更新日志重设计：卡片式版本块 + 时间线圆点 + 条目按「修复/优化/新增」分类着色。",
+        "手机网页：后台自动暂停轮询省电、回前台/网络恢复立即刷新、重连指数退避（4s→60s 封顶）、投递轮询加 24 小时上限。",
+        "并发目标槽 2→4（多目标并行吞吐提升）。",
+        "双平台同版发布：Windows x64 + macOS（arm64/x86_64，macOS 14+）。",
+    ]),
     ("V4.9.6", "2026-12-03", [
         "一切以传输为主：对话弹窗彻底移除，文字消息统一进入记录页「消息」页签；设备双击直达该设备的往来记录。",
         "文件可撤回：记录页「已发送」右键新增「撤回文件」，对方在线即可把已送达文件撤回（对方移入回收站）。",
@@ -1645,6 +1662,23 @@ class QuotaManager:
             self.reserved.pop(str(rid), None)
             self._persist()
 
+    def reserved_total(self) -> int:
+        """V4.9.7：在途预留总字节（磁盘空间预扣用，防并发超卖）。"""
+        with self._lock:
+            return sum(self.reserved.values())
+
+    def settle(self, rid: str, commit_bytes: int) -> bool:
+        """V4.9.7：原子结算——预留存在才结算（存在即 pop + 计入），
+        天然幂等：崩溃重启后预留已不在，不会重复计入当日累计。"""
+        with self._lock:
+            self._rollover()
+            if str(rid) not in self.reserved:
+                return False
+            self.reserved.pop(str(rid), None)
+            self.completed += max(0, int(commit_bytes))
+            self._persist()
+            return True
+
     def reset_today(self):
         """V4.9.5：手动重置当日累计，同时清在途预留。
 
@@ -2007,6 +2041,13 @@ class TaskManager:
         with self.lock:
             t = self.tasks.get(task_id)
             if t:
+                # V4.9.7：终态闸门——已允许/已拒绝/已取消不可被改写成其他状态
+                # （回调与取消竞态：用户取消后回调迟到不得覆写回"已允许"照发）
+                terminal = ("已允许", "已拒绝", "已取消")
+                if t.get("request_state") in terminal and \
+                        t.get("request_state") != state:
+                    self.wake_request(task_id)
+                    return
                 t["request_state"] = state
                 if grant_id:
                     t["grant_id"] = grant_id
@@ -2551,7 +2592,10 @@ def make_handler(ctx):
             fname = safe_name
 
             rel_raw = urllib.parse.unquote(headers.get("X-Rel-Path", "") or "")
-            note = clamp_display_name(urllib.parse.unquote(headers.get("X-Note", "") or ""))[:200]
+            # V4.9.7：备注独立解析——不再借用 clamp_display_name（空值 fallback
+            # "同事" 污染台账、32 字截断破坏 200 字语义），两端显示保持一致
+            note = urllib.parse.unquote(headers.get("X-Note", "") or "")[:200]
+            note = note.replace("\x00", "").strip()
             # V4.9.5：授权清单按相对路径建键，文件夹内同名文件不再互相串扰
             file_meta["rel"] = rel_raw
             rel_parent = rel_raw.rsplit("/", 1)[0] if "/" in rel_raw else ""
@@ -2593,8 +2637,9 @@ def make_handler(ctx):
                 return
 
             # 断点续传：比对已存在 .part 的任务元数据（大小/摘要），一致则续传偏移
+            # V4.9.7：前缀哈希改后台线程——旧实现同步整读 .part，1GB 残留阻塞
+            # 接收 5~15 秒且期间连接无人读；改为收数与哈希并行，最终摘要汇合校验
             resume_offset = 0
-            h = hashlib.sha256()
             meta = {}
             if part_path.exists() and meta_path.exists():
                 meta = load_json(meta_path, {})
@@ -2602,12 +2647,6 @@ def make_handler(ctx):
                         and meta.get("sha256") == declared_sha
                         and meta.get("task_id") == task_id):
                     resume_offset = part_path.stat().st_size
-                    with open(part_path, "rb") as rf:
-                        while True:
-                            c = rf.read(CHUNK_SIZE)
-                            if not c:
-                                break
-                            h.update(c)
 
             length = int(headers.get("Content-Length", 0) or 0)
             expected_length = max(0, declared_size - resume_offset)
@@ -2626,6 +2665,12 @@ def make_handler(ctx):
                     try:
                         free -= pp.stat().st_size
                     except OSError:
+                        pass
+                # V4.9.7：并发两路都在写入前通过检查仍可超卖——补扣配额在途预留
+                if quota is not None:
+                    try:
+                        free -= quota.reserved_total()
+                    except Exception:
                         pass
             except Exception:
                 free = expected_length
@@ -2655,6 +2700,36 @@ def make_handler(ctx):
             success = False
             try:
                 received = resume_offset
+                # V4.9.7：哈希线程——先吞前缀，再消费入块队列（有界 256×2MiB，
+                # 哈希跟不上时背压阻塞收包，内存有上限）；摘要在线程内汇合
+                h_q: queue.Queue = queue.Queue(maxsize=256)
+                hash_done = threading.Event()
+                hash_result = {"digest": None}
+
+                def _hash_worker():
+                    try:
+                        h = hashlib.sha256()
+                        if resume_offset > 0:
+                            with open(part_path, "rb") as rf:
+                                left = resume_offset
+                                while left > 0:
+                                    c = rf.read(min(CHUNK_SIZE * 4, left))
+                                    if not c:
+                                        break
+                                    h.update(c)
+                                    left -= len(c)
+                        while True:
+                            item = h_q.get()
+                            if item is None:
+                                break
+                            h.update(item)
+                        hash_result["digest"] = h.hexdigest()
+                    except Exception:
+                        hash_result["digest"] = None
+                    finally:
+                        hash_done.set()
+
+                threading.Thread(target=_hash_worker, daemon=True).start()
                 last_push = 0.0
                 last_meta = time.monotonic()
                 meta_dirty = False
@@ -2668,7 +2743,7 @@ def make_handler(ctx):
                             if not chunk:
                                 break
                             out.write(chunk)
-                            h.update(chunk)
+                            h_q.put(chunk)   # 队列满即背压（哈希线程追上为止）
                             received += len(chunk)
                             # V4.9.4 速度修复：断点元数据改为每 2s 落盘一次（原先每 2MiB 块都
                             # 原子写+fsync，直接卡在 socket 读循环里，是局域网速度的主要瓶颈）。
@@ -2694,6 +2769,10 @@ def make_handler(ctx):
                         out.flush()
                 except Exception:
                     interrupted = True
+                try:
+                    h_q.put_nowait(None)   # 收尾哈希线程（中断路径也要放行）
+                except Exception:
+                    pass
                 if meta_dirty and received < declared_size:
                     # 中断且未落盘：补写一次元数据保证续传点准确
                     try:
@@ -2705,8 +2784,10 @@ def make_handler(ctx):
                     except Exception:
                         pass
 
-                if interrupted:
-                    # 异常中断：保留 .part 与元数据待续传；释放本次预留（续传时重新预留）
+                hash_done.wait(timeout=300)   # V4.9.7：等哈希线程汇合
+                actual_sha = hash_result["digest"]
+                if interrupted or actual_sha is None:
+                    # 中断 / 哈希线程异常：保留 .part 与元数据待续传；释放本次预留
                     if reserved and quota is not None:
                         quota.release(file_id)
                     self._respond_policy("INTERNAL", "传输中断，临时文件保留可续传")
@@ -2719,7 +2800,6 @@ def make_handler(ctx):
                         quota.release(file_id)
                     self._respond_policy("INTERNAL", "传输中断，临时文件保留可续传")
                     return
-                actual_sha = h.hexdigest()
                 if declared_sha and actual_sha != declared_sha:
                     self._cleanup_part(part_path)
                     self._cleanup_part(meta_path)
@@ -3192,6 +3272,7 @@ class SenderEngine:
     def _worker(self, task: dict):
         task_id = task["task_id"]
         sem = self.tasks._sem
+        conn_holder = {}   # V4.9.7：keep-alive 连接持有（finally 兜底关闭）
         sem.acquire()
         try:
             if self._is_cancelled(task_id):
@@ -3233,11 +3314,11 @@ class SenderEngine:
                     return
                 if f.get("status") == "已完成":
                     continue
-                ok, reason = self._send_one(task, f, speed_win)
+                ok, reason = self._send_one_retry(task, f, speed_win, conn_holder)
                 # V4.9.5：条件模式超限被拒 → 转申请流程，批准后自动续发
                 if not ok and reason == "NEED_CONFIRM" and not task.get("grant_id"):
                     if self._request_and_wait(task):
-                        ok, reason = self._send_one(task, f, speed_win)
+                        ok, reason = self._send_one_retry(task, f, speed_win, conn_holder)
                 if not ok:
                     # V4.9.4：失败/取消都写台账——记录页必须能看见"发了什么、结果如何"
                     if self._is_cancelled(task_id):
@@ -3265,6 +3346,7 @@ class SenderEngine:
             except Exception:
                 pass
         finally:
+            self._drop_conn(conn_holder)
             sem.release()
             # V4.9.5：终态后清理标志，避免 _cancel/_pause 无界增长与重试残留
             with self._lock:
@@ -3349,11 +3431,27 @@ class SenderEngine:
         except Exception:
             return 0
 
-    def _send_one(self, task: dict, f: dict, speed_win: deque) -> tuple:
+    @staticmethod
+    def _drop_conn(conn_holder):
+        if conn_holder is not None:
+            conn = conn_holder.pop("conn", None)
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    def _send_one(self, task, f, speed_win):
+        ok, reason, _transient = self._send_one_ex(task, f, speed_win)
+        return ok, reason
+
+    def _send_one_ex(self, task, f, speed_win, conn_holder=None):
+        """V4.9.7：返回 (ok, reason, transient)——瞬态网络错误由
+        _send_one_retry 自动重试续传（STATUS_RECONNECT 语义落地）。"""
         task_id = task["task_id"]
         path = Path(f["path"])
         if not path.is_file():
-            return False, "本地文件不存在或已被删除"
+            return False, "本地文件不存在或已被删除", False
         # 发送前校验源文件未变，变更/删除则拒绝续发
         # V4.9.4 速度：准备阶段已算过 sha256，这里不再对整个文件重算（1.2GB 多读两遍）；
         # 改为"大小 + 修改时间 + 文件名"三重比对，任一变化才回退到全量摘要校验。
@@ -3361,13 +3459,13 @@ class SenderEngine:
             st_ = path.stat()
             cur_size = st_.st_size
             if cur_size != f["size"]:
-                return False, "源文件大小已变化，已取消发送"
+                return False, "源文件大小已变化，已取消发送", False
             if f.get("src_mtime") and abs(float(f["src_mtime"]) - st_.st_mtime) < 0.01:
                 pass   # 未修改，沿用准备阶段摘要
             elif sha256_file(path) != f["sha256"]:
-                return False, "源文件内容已变更，已取消发送"
+                return False, "源文件内容已变更，已取消发送", False
         except Exception as e:
-            return False, f"源文件校验失败：{e}"
+            return False, f"源文件校验失败：{e}", False
 
         resume_offset = self._negotiate_resume(task, f)
         if resume_offset > f["size"]:
@@ -3379,21 +3477,24 @@ class SenderEngine:
             pause_ev.set()
             self._pause[task_id] = pause_ev
         conn = None
+        if conn_holder is not None:
+            conn = conn_holder.get("conn")   # V4.9.7：同任务多文件复用 keep-alive
         try:
-            conn = http.client.HTTPConnection(
-                task["target_ip"], task["target_port"], timeout=60)
-            # V4.9.4 速度：TCP_NODELAY 关 Nagle（2MiB 块本身就是大包，Nagle 只增加延迟），
-            # 发送缓冲提到 4MiB 减少阻塞等待
-            try:
-                conn.connect()
-                sock = conn.sock
-                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if conn is None:
+                conn = http.client.HTTPConnection(
+                    task["target_ip"], task["target_port"], timeout=60)
+                # V4.9.4 速度：TCP_NODELAY 关 Nagle（2MiB 块本身就是大包，Nagle 只增加延迟），
+                # 发送缓冲提到 4MiB 减少阻塞等待
                 try:
-                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 * 1024 * 1024)
-                except OSError:
+                    conn.connect()
+                    sock = conn.sock
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    try:
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 * 1024 * 1024)
+                    except OSError:
+                        pass
+                except Exception:
                     pass
-            except Exception:
-                pass
             rel = f.get("rel", "")
             headers = {
                 "Content-Type": "application/octet-stream",
@@ -3407,10 +3508,12 @@ class SenderEngine:
                 "X-Sha256": f["sha256"],
                 "X-Resume": "1" if resume_offset > 0 else "0",
             }
-            # V4.9.6：文件可携带文字备注（随传输头送达，接收台账/记录页显示）
+            # V4.9.7：文件可携带文字备注（随传输头送达，接收台账/记录页显示）；
+            # 按感知簇截断，避免把 emoji/ZWJ 序列切出孤立代理对
             note = str(task.get("note", "") or task.get("message", "") or "").strip()
             if note:
-                headers["X-Note"] = urllib.parse.quote(note[:200])
+                note = "".join(split_graphemes(note)[:200])
+                headers["X-Note"] = urllib.parse.quote(note)
             if task.get("grant_id"):
                 headers["X-Grant-Id"] = task["grant_id"]
             remaining = f["size"] - resume_offset
@@ -3432,17 +3535,19 @@ class SenderEngine:
                         # V4.9.5：带超时轮询，暂停中也能响应取消（双保险）
                         while not pause_ev.wait(0.5):
                             if self._is_cancelled(task_id):
-                                return False, "已取消"
+                                self._drop_conn(conn_holder)
+                                return False, "已取消", False
                         self.tasks.update(task_id, status="传输中")
                     if self._is_cancelled(task_id):
-                        return False, "已取消"
+                        # V4.9.7：取消路径显式关闭连接（不再积压半开 socket）
+                        self._drop_conn(conn_holder)
+                        return False, "已取消", False
                     chunk = fp.read(min(CHUNK_SIZE, remaining - sent))
                     if not chunk:
                         break
                     conn.send(chunk)
                     sent += len(chunk)
                     done = resume_offset + sent
-                    f["done_bytes"] = done
                     speed_win.append((time.time(), done))
                     speed = 0.0
                     if len(speed_win) >= 2:
@@ -3451,40 +3556,69 @@ class SenderEngine:
                         dt = t1 - _t0
                         if dt > 0:
                             speed = (b1 - b0) / dt
-                    f["speed"] = speed
-                    f["eta"] = (f["size"] - done) / speed if speed > 0 else None
-                    # V4.9.4 速度：进度/事件节流到每 250ms 一次（原先每 2MiB 块都持久化整个
-                    # 任务 JSON + 推事件，与 UI 线程争锁；千兆下 1.2GB 要写 600 次）
+                    eta = (f["size"] - done) / speed if speed > 0 else None
+                    # V4.9.7：进度字段一律走持锁 set_file（250ms 节流）——
+                    # 彻底移除 worker 对 f 的无锁直写（持久化竞态根因）
                     now_t = time.monotonic()
                     if now_t - last_push >= 0.25 or done >= f["size"]:
                         last_push = now_t
                         self.tasks.set_file(task_id, f["file_id"], done_bytes=done,
-                                            speed=speed, eta=f["eta"])
+                                            speed=speed, eta=eta)
                         self.ctx.event_queue.put({
                             "type": "progress", "task_id": task_id,
                             "file_id": f["file_id"], "done_bytes": done,
                             "total_bytes": f["size"], "t": time.time()})
             resp = conn.getresponse()
             raw = resp.read().decode("utf-8", "ignore")
-            conn.close()
+            keep = not resp.will_close
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conn = None
+            if conn_holder is not None:
+                conn_holder["conn"] = conn
             try:
                 result = json.loads(raw)
             except Exception:
                 result = {"ok": False, "msg": raw}
             if resp.status == 200 and result.get("ok"):
-                return True, "ok"
+                return True, "ok", False
             # V4.9.5：条件模式超限哨兵，worker 据此转申请流程
             if result.get("code") == "NEED_CONFIRM":
-                return False, "NEED_CONFIRM"
-            return False, result.get("msg", f"HTTP {resp.status}")
+                return False, "NEED_CONFIRM", False
+            return False, result.get("msg", f"HTTP {resp.status}"), False
         except Exception as e:
-            try:
-                if conn:
-                    conn.close()
-            except Exception:
-                pass
+            self._drop_conn(conn_holder)
             # V4.9.4：对话里给用户看的是可读原因，不裸露 WinError/套接字错误码
-            return False, friendly_send_error(e)
+            reason = friendly_send_error(e)
+            s = str(e).lower()
+            transient = isinstance(e, (socket.timeout, TimeoutError, ConnectionError,
+                                       ConnectionResetError, BrokenPipeError)) or any(
+                m in s for m in ("timed out", "timeout", "10054", "10060", "10053",
+                                 "connection reset", "broken pipe",
+                                 "connection aborted", "远程主机强迫关闭"))
+            return False, reason, transient
+
+    def _send_one_retry(self, task, f, speed_win, conn_holder):
+        """V4.9.7 稳定性双星：瞬态网络错误（WiFi 抖动/半开连接）自动重试，
+        接收端已有 .part 偏移，重发经 X-Resume 断点续传；取消随时中断。"""
+        reason = ""
+        for attempt in range(3):
+            ok, reason, transient = self._send_one_ex(task, f, speed_win, conn_holder)
+            if ok or not transient or attempt == 2:
+                return ok, reason
+            if self._is_cancelled(task["task_id"]):
+                return False, "已取消"
+            self.tasks.update(task["task_id"], status=STATUS_RECONNECT)
+            delay = 1.0 * (2 ** attempt)
+            deadline = time.monotonic() + delay
+            while time.monotonic() < deadline:
+                if self._is_cancelled(task["task_id"]):
+                    self._drop_conn(conn_holder)
+                    return False, "已取消"
+                time.sleep(0.2)
+        return False, reason
 
     _FILE_STATUS_TO_RECORD = {"已完成": "已送达", STATUS_FAILED: "发送失败",
                               STATUS_CANCELLED: "已取消", STATUS_REFUSED: "已拒绝"}
@@ -3515,6 +3649,7 @@ class SenderEngine:
                 records.append({
                     "id": fid, "name": f.get("name", ""),
                     "target_name": task.get("target_name", ""),
+                    "target_id": task.get("target_id", ""),   # V4.9.7：peer 过滤按 id
                     "target_ip": task.get("target_ip", ""),
                     "target_port": task.get("target_port", 0),
                     "time": now, "size": f.get("size", 0),

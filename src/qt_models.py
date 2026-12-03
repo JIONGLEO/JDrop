@@ -542,6 +542,7 @@ def build_received_rows() -> list:
             sub += f" · 备注：{note}"   # V4.9.6：随文件携带的文字备注
         rows.append({
             "kind": "received", "rid": rid, "title": r.get("name", ""),
+            "peer": r.get("sender_id", ""),   # V4.9.7：peer 过滤按 id
             "subtitle": sub,
             "status": "", "path": path, "missing": missing,
             "unread": bool(r.get("unread")), "time": r.get("time", ""),
@@ -567,6 +568,7 @@ def build_sent_rows() -> list:
         rows.append({
             "kind": "sent", "rid": r.get("id") or f"idx:{i}", "ridx": i,
             "raw": r, "title": r.get("name", ""), "subtitle": sub,
+            "peer": r.get("target_id", ""),   # V4.9.7：peer 过滤按 id
             "status": pill, "path": "", "time": r.get("time", ""),
         })
     rows.sort(key=lambda x: x["time"], reverse=True)

@@ -63,24 +63,43 @@ class ChangelogDialog(QDialog):
         self.view.setHtml(self._html(p))
 
     def _html(self, p: dict) -> str:
-        parts = []
+        """V4.9.7 重设计：卡片式版本块 + 左侧时间线圆点；条目按前缀分类着色
+        （修复=橙、新增/优化=绿、双平台/其他=主题蓝），阅读层级更清晰。"""
+        parts = [
+            f'<style>hr {{ border:none;border-top:1px solid {p["DIVIDER"]}; }}</style>']
         n = len(core.CHANGELOG)
         for idx, (ver, date, items) in enumerate(core.CHANGELOG):
             first = idx == 0
             badge = (f'<span style="background:{p["PRIMARY"]};color:#ffffff;font-size:11px;'
                      f'font-weight:600;border-radius:4px;padding:1px 6px;margin-left:8px;">当前版本</span>'
                      if first else "")
+            card_bg = p.get("CARD", "#FFFFFF") if first else p.get("CARD_ALT", p["CARD"])
+            dot_color = p["PRIMARY"] if first else p["TEXT_3"]
             parts.append(
-                f'<p style="margin-top:{0 if first else 20}px;margin-bottom:2px;">'
-                f'<span style="font-size:18px;font-weight:700;color:{p["PRIMARY"]};">{html.escape(ver)}</span>'
-                f'{badge}</p>'
-                f'<p style="margin:0 0 6px 2px;color:{p["MUTED"] if "MUTED" in p else p["TEXT_2"]};font-size:12px;">{html.escape(date)}</p>')
+                f'<table style="margin-top:{0 if first else 14}px;" cellspacing="0" cellpadding="0"><tr>'
+                # 时间线：圆点 + 竖线
+                f'<td style="width:20px;vertical-align:top;padding-top:6px;">'
+                f'<span style="display:inline-block;width:10px;height:10px;border-radius:5px;'
+                f'background:{dot_color};"></span></td>'
+                f'<td style="padding-left:6px;">'
+                f'<div style="background:{card_bg};border:1px solid {p["BORDER"]};'
+                f'border-radius:10px;padding:12px 14px;">'
+                f'<p style="margin:0;">'
+                f'<span style="font-size:17px;font-weight:700;color:{p["PRIMARY"]};">{html.escape(ver)}</span>'
+                f'<span style="color:{p["TEXT_2"]};font-size:12px;margin-left:10px;">{html.escape(date)}</span>'
+                f'{badge}</p>')
             for line in items:
+                color = p["PRIMARY"]
+                for pre, c in (("修复", p["WARNING"]), ("优化", p["SUCCESS"]),
+                               ("新增", p["SUCCESS"])):
+                    if line.startswith(pre):
+                        color = c
+                        break
                 parts.append(
-                    f'<p style="margin:3px 0 3px 0;color:{p["TEXT"]};font-size:13px;">'
-                    f'<span style="color:{p["PRIMARY"]};">•</span>&nbsp;&nbsp;{html.escape(line)}</p>')
-            if idx != n - 1:
-                parts.append(f'<hr style="border:none;border-top:1px solid {p["DIVIDER"]};margin:14px 0 0 0;">')
+                    f'<p style="margin:6px 0 0 0;color:{p["TEXT"]};font-size:13px;line-height:1.5;">'
+                    f'<span style="color:{color};font-weight:700;">●</span>&nbsp;&nbsp;'
+                    f'{html.escape(line)}</p>')
+            parts.append("</div></td></tr></table>")
         return "".join(parts)
 
     def keyPressEvent(self, e):

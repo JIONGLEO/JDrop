@@ -12,10 +12,12 @@ import sys
 import json
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal, QPoint
-from PySide6.QtGui import QGuiApplication, QCursor
+from PySide6.QtCore import Qt, Signal, QPoint, QRectF
+from PySide6.QtGui import (QGuiApplication, QCursor, QTextDocument, QColor,
+                           QPainter)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QMenu,
-                               QStackedWidget, QSizePolicy, QListWidget, QListWidgetItem)
+                               QStackedWidget, QSizePolicy, QListWidget, QListWidgetItem,
+                               QStyledItemDelegate)
 
 import qt_theme
 from qt_theme import palette
@@ -25,6 +27,76 @@ from qt_models import (task_view, TaskModel, build_received_rows, build_sent_row
 from qt_backend import (human_size, load_json, save_json_atomic, RECV_RECORDS_PATH,
                         SENT_RECORDS_PATH)
 from lan_core import APP_NAME, APP_VERSION, ACTIVE_STATES
+
+
+class _MsgDelegate(QStyledItemDelegate):
+    """V4.9.7：消息会话流气泡 Delegate——左右对齐（发出靠右）、wordWrap 全文、
+    未读蓝点、时间署名；支持任意长度文字展示。"""
+
+    TEXT = Qt.UserRole + 1
+    META = Qt.UserRole + 2     # "对方 · 时间" 署名
+    OUT = Qt.UserRole + 3      # True=我发出
+    UNREAD = Qt.UserRole + 4
+
+    def _doc(self, text, font, width):
+        doc = QTextDocument()
+        doc.setDefaultFont(font)
+        doc.setDocumentMargin(0)
+        doc.setPlainText(text)
+        doc.setTextWidth(max(60, int(width)))
+        return doc
+
+    def _bubble_w(self, option):
+        vw = option.rect.width() if option.rect.width() > 0 else 640
+        return min(560, int(vw * 0.72))
+
+    def paint(self, painter, option, index):
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        m = index.data(self.TEXT) or ""
+        meta = index.data(self.META) or ""
+        out = bool(index.data(self.OUT))
+        unread = bool(index.data(self.UNREAD))
+        p = palette(self._theme())
+        bw = self._bubble_w(option)
+        doc = self._doc(m, option.font, bw - 24)
+        th = doc.size().height()
+        row_h = option.rect.height()
+        bubble_h = th + 18
+        top = option.rect.top() + max(2, row_h - bubble_h - 18)
+        x = option.rect.right() - bw - 12 if out else option.rect.left() + 12
+        rect = QRectF(x, top, bw, bubble_h)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(p["BUBBLE_OUT"] if out else p["BUBBLE_IN"]))
+        painter.drawRoundedRect(rect, 10, 10)
+        painter.setPen(QColor(p["BUBBLE_OUT_TEXT"] if out else p["TEXT"]))
+        painter.setFont(option.font)
+        painter.save()
+        painter.translate(rect.left() + 12, rect.top() + 8)
+        doc.drawContents(painter)
+        painter.restore()
+        painter.setPen(QColor(p["TEXT_3"]))
+        painter.setFont(option.font)
+        meta_y = rect.bottom() + 4
+        painter.drawText(QRectF(x, meta_y, bw, 16),
+                         Qt.AlignLeft if not out else Qt.AlignRight, meta)
+        if unread:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(p["PRIMARY"]))
+            cx = x - 14 if not out else option.rect.right() - bw - 26
+            painter.drawEllipse(QRectF(cx, option.rect.top() + 8, 8, 8))
+        painter.restore()
+
+    def sizeHint(self, option, index):
+        from PySide6.QtCore import QSize
+        m = index.data(self.TEXT) or ""
+        bw = self._bubble_w(option)
+        doc = self._doc(m, option.font, bw - 24)
+        return QSize(option.rect.width() if option.rect.width() > 0 else 640,
+                     int(doc.size().height()) + 36)
+
+    def _theme(self):
+        return getattr(self, "_theme_name", "light")
 
 
 class TransferPage(QWidget):
@@ -53,6 +125,7 @@ class TransferPage(QWidget):
         head.addWidget(self.search)
         # V4.9.2：设备右键"查看往来传输文件"进入的过滤芯片
         self._peer_name = None
+        self._peer_id = None   # V4.9.7：peer 过滤 id 基准
         self.peer_chip = button("", "ghost", fixed_width=200)
         self.peer_chip.hide()
         self.peer_chip.clicked.connect(lambda: self.set_peer_filter(None))
@@ -78,9 +151,14 @@ class TransferPage(QWidget):
         self.stack.addWidget(self.empty)
         self.stack.addWidget(self.view)
         # V4.9.6：消息页签（文字消息平铺列表；对话弹窗已删除）
+        # V4.9.7：升级为气泡式会话流 Delegate（wordWrap 全文/未读蓝点/左右对齐）
+        self.msg_delegate = _MsgDelegate()
         self.msg_list = QListWidget()
+        self.msg_list.setItemDelegate(self.msg_delegate)
         self.msg_list.setFrameShape(QFrame.NoFrame)
         self.msg_list.setSpacing(2)
+        self.msg_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.msg_list.customContextMenuRequested.connect(self._msg_menu)
         self.stack.addWidget(self.msg_list)
         lay.addWidget(self.stack, 1)
         # V4.9.3 批量操作条（历史类 tab 显示）
@@ -110,6 +188,7 @@ class TransferPage(QWidget):
     def set_theme(self, theme: str):
         self._theme = theme
         self.view._theme_name = theme
+        self.msg_delegate._theme_name = theme   # V4.9.7：气泡随主题
         self.seg.set_theme(theme)
         self.search.set_theme(theme)
         self.empty.set_theme(theme)
@@ -232,10 +311,13 @@ class TransferPage(QWidget):
         self.win.toast(f"已清空全部记录（删除 {n} 条任务，进行中保留）" if n else "已清空全部记录")
         self.refresh()
 
-    def set_peer_filter(self, name):
-        self._peer_name = name or None
-        if name:
-            self.peer_chip.setText(f"仅看与 {name} 的往来 ✕")
+    def set_peer_filter(self, peer_id: str = "", peer_name: str = ""):
+        """V4.9.7：peer 过滤改 id 基准（改名/重名设备不再串扰）；
+        历史无 id 记录回退按名称匹配。"""
+        self._peer_id = peer_id or None
+        self._peer_name = (peer_name or "").strip() or self._peer_id
+        if self._peer_id or self._peer_name:
+            self.peer_chip.setText(f"仅看与 {self._peer_name} 的往来 ✕")
             self.peer_chip.show()
         else:
             self.peer_chip.hide()
@@ -265,6 +347,7 @@ class TransferPage(QWidget):
             eta = (remain / speed) if speed > 0 else None
             rows.append({
                 "kind": "active", "task_id": t.get("task_id", ""), "direction": t.get("direction", "send"),
+                "peer": t.get("target_id", ""),   # V4.9.7：peer 过滤按 id
                 "title": names, "subtitle": f"{direction} {t.get('target_name', '')} · "
                                             f"{human_size(done)} / {human_size(total)}",
                 "status": t.get("status", ""), "progress": int(done * 100 / total),
@@ -281,6 +364,7 @@ class TransferPage(QWidget):
                 files = t.get("files", [])
                 rows.append({
                     "kind": "failed", "task_id": t.get("task_id", ""), "direction": t.get("direction", "send"),
+                    "peer": t.get("target_id", ""),   # V4.9.7：peer 过滤按 id
                     "title": "、".join(f.get("name", "") for f in files[:2]) + (f" 等 {len(files)} 个" if len(files) > 2 else ""),
                     "subtitle": f"发送给 {t.get('target_name', '')} · {len(files)} 个文件",
                     "status": t["status"], "raw": t,
@@ -316,6 +400,15 @@ class TransferPage(QWidget):
     def refresh(self):
         key = self.seg.current()
         if key == "messages":
+            # V4.9.7：切入消息页签即全部已读（对话弹窗删除后的唯一入口，
+            # mark_read 顺带向对方回送已读回执），角标同步清零
+            store = self.be.messages.store.get("conversations", {})
+            for pid, conv in list(store.items()):
+                if conv.get("unread"):
+                    try:
+                        self.be.messages.mark_read(pid)
+                    except Exception:
+                        pass
             self._render_messages()
             self.stack.setCurrentIndex(2)
             self.sel_bar.hide()
@@ -332,9 +425,15 @@ class TransferPage(QWidget):
             rows = [r for r in rows
                     if kw in str(r.get("title", "")).lower()
                     or kw in str(r.get("subtitle", "")).lower()]
-        if self._peer_name:
-            pn = self._peer_name.lower()
-            rows = [r for r in rows if pn in str(r.get("subtitle", "")).lower()]
+        if self._peer_id or self._peer_name:
+            pid = (self._peer_id or "").lower()
+            pn = (self._peer_name or "").lower()
+            def _peer_match(r):
+                rid = str(r.get("peer") or r.get("pid") or "").lower()
+                if pid and rid:
+                    return rid == pid          # 有 id 的行按 id 精确匹配
+                return pn in str(r.get("subtitle", "")).lower()   # 旧记录回退名称
+            rows = [r for r in rows if _peer_match(r)]
         hist = key in ("received", "sent", "failed")
         self.delegate.checkable = hist
         for r in rows:
@@ -357,17 +456,34 @@ class TransferPage(QWidget):
         kw = self.search.text().strip().lower()
         if kw:
             rows = [r for r in rows if kw in r["title"].lower() or kw in r["subtitle"].lower()]
-        if self._peer_name:
-            pn = self._peer_name.lower()
-            rows = [r for r in rows if pn in r["subtitle"].lower()]
+        if self._peer_id or self._peer_name:
+            pid = (self._peer_id or "").lower()
+            pn = (self._peer_name or "").lower()
+            rows = [r for r in rows if (pid and str(r.get("pid", "")).lower() == pid)
+                    or (not pid and pn and pn in r["subtitle"].lower())]
         self.msg_list.clear()
         for r in rows:
-            it = QListWidgetItem(f"{r['title']}\n{r['subtitle']}")
+            it = QListWidgetItem()
+            it.setData(_MsgDelegate.TEXT, r["title"])
+            it.setData(_MsgDelegate.META, r["subtitle"])
+            it.setData(_MsgDelegate.OUT, "（我发出）" in r["subtitle"])
+            it.setData(_MsgDelegate.UNREAD, False)
             self.msg_list.addItem(it)
         if not rows:
-            self.msg_list.addItem("暂无文字消息。传输首页「发文字 / 链接」或对话文件备注会出现在这里。")
+            self.msg_list.addItem("暂无文字消息。传输首页「发文字 / 链接」或文件备注会出现在这里。")
         if "messages" in self.seg._btns:
             self.seg._btns["messages"].setText(self._tab_label("messages", len(rows)))
+
+    def _msg_menu(self, pos):
+        """V4.9.7：消息气泡右键——复制全文。"""
+        idx = self.msg_list.indexAt(pos)
+        if not idx.isValid():
+            return
+        text = idx.data(_MsgDelegate.TEXT) or ""
+        mm = QMenu(self)
+        mm.addAction("复制消息内容", lambda: (QGuiApplication.clipboard().setText(text),
+                                              self.win.toast("已复制")))
+        mm.exec(self.msg_list.viewport().mapToGlobal(pos))
 
     # ------------------------------------------------------------------
     def _on_action(self, r, action: str):
@@ -422,8 +538,8 @@ class TransferPage(QWidget):
             if r.get("path"):
                 mm.addAction("打开文件夹", lambda: self._on_action(r, "dir"))
             if r.get("kind") == "sent":
-                # V4.9.6：文件撤回入口（对话弹窗删除后统一在记录页操作）
-                mm.addAction("撤回文件", lambda: self._recall(r))
+                # V4.9.7：撤回入口文案明示"待对方确认"
+                mm.addAction("撤回文件（待对方确认）", lambda: self._recall(r))
             mm.addAction("删除记录", lambda: self._on_action(r, "delrec"))
         elif r.get("kind") == "failed":
             if r.get("direction") == "send":
@@ -453,10 +569,16 @@ class TransferPage(QWidget):
             return
 
         def _done(ok, msg):
-            self.win.bridge.post(lambda: self.win.toast(
-                "文件已撤回（对方已移入回收站）" if ok else f"撤回失败：{msg}"))
+            if ok:
+                text = "文件已撤回（对方已移入回收站）"
+            elif "timed out" in str(msg).lower() or "timeout" in str(msg).lower() or "超时" in str(msg):
+                # V4.9.7：离线/未响应给可操作文案
+                text = "对方不在线或未响应，未能撤回；可稍后在记录中重试"
+            else:
+                text = f"撤回失败：{msg}"
+            self.win.bridge.post(lambda: self.win.toast(text))
         core.recall_file(raw, self.be.cfg["device_id"], _done)
-        self.win.toast("撤回请求已发送…")
+        self.win.toast("撤回请求已发送，待对方 JDrop 确认后移除…")
 
     def open_path(self, path):
         try:

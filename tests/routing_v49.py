@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """V4.9 D 阶段验收：双网关实例（独立数据目录）+ 真实 HTTP 网页端模拟。
 
 覆盖规范 §10.5 可在单机验证的部分：
@@ -90,6 +90,13 @@ class GW:
             return r.status, json.loads(payload)
         except ValueError:
             return r.status, {}
+
+    def dl(self, fid, token, timeout=60):
+        """V4.9.7：下载走一次性票据（query token 回落已移除）。"""
+        st, tk = self.http("POST", "/api/m/dlticket", {"id": fid}, token=token)
+        assert st == 200 and tk.get("ok"), tk
+        return self.http("GET", f"/api/m/download?id={fid}&ticket={tk['data']['ticket']}",
+                         raw=True, timeout=timeout)
 
     def pair(self, name):
         code = self.cmd("pair_code")["data"]["code"]
@@ -192,7 +199,7 @@ def main():
                                          ensure_ascii=False)[:900])
         files = b.http("GET", "/api/m/files", token=y["token"])[1]["data"]["files"]
         fid = next(f["id"] for f in files if f["name"] == "跨网关.bin")
-        st, got = b.http("GET", f"/api/m/download?id={fid}&token={y['token']}", raw=True)
+        st, got = b.dl(fid, y["token"])
         check("Y 下载 SHA256 一致", st == 200 and sha(got) == sha(blob))
         ok = wait(lambda: (a.cmd("transfer", tid=tid)["data"] or {}).get("state") == "完成")
         check("领取确认回传发起网关=完成", bool(ok))
@@ -206,7 +213,7 @@ def main():
         check("Y→X 反向跨网关待领取", bool(ok))
         fid2 = next(f["id"] for f in a.http("GET", "/api/m/files", token=x["token"])[1]
                     ["data"]["files"] if f["name"] == "反向.bin")
-        st, got2 = a.http("GET", f"/api/m/download?id={fid2}&token={x['token']}", raw=True)
+        st, got2 = a.dl(fid2, x["token"])
         check("X 下载反向文件 SHA 一致", st == 200 and sha(got2) == sha(blob2))
 
         # ---- 路径3：网页X → 原生B ----
@@ -236,7 +243,7 @@ def main():
                 ensure_ascii=False)[:800])
         fid3 = next(f["id"] for f in a.http("GET", "/api/m/files", token=x["token"])[1]
                     ["data"]["files"] if f["name"] == "native_src.bin")
-        st, got3 = a.http("GET", f"/api/m/download?id={fid3}&token={x['token']}", raw=True)
+        st, got3 = a.dl(fid3, x["token"])
         check("原生B→X SHA 一致", st == 200 and sha(got3) == sha(src.read_bytes()))
 
         # ---- 文字跨网关 ----
@@ -269,7 +276,8 @@ def main():
         # ---- 安全：伪造 / 重放 / 越权 ----
         st, d = b.http("POST", "/api/gw/sync", {})
         check("无签名网关请求拒绝", st == 403)
-        st, d = a.http("GET", f"/api/m/download?id={fid}&token={x['token']}", raw=True)
+        # V4.9.7：越权经取票接口验证（票据绑定会话，他人取票直接 403）
+        st, tk = a.http("POST", "/api/m/dlticket", {"id": fid}, token=x["token"])
         check("越权下载他人文件拒绝", st == 403)
         st, d = a.http("POST", "/api/m/transfer/cancel", {"transfer_id": tid}, y["token"])
         check("非参与者取消拒绝", st == 403)

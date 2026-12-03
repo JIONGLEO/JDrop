@@ -207,8 +207,8 @@ class TransferRouter:
 
     # ---------------- 状态 / 取消 ----------------
     def _settle_quota(self, tr: dict):
-        """V4.9.6：终态结算——按完成目标占比 commit（未交付目标不再虚计
-        当日累计），全部未完成则释放。幂等，防重复计数。"""
+        """V4.9.7：终态结算——按完成目标占比 commit；改用 quota.settle 原子
+        结算（预留存在才计入），崩溃重启不再重复计入当日累计。"""
         if tr.get("quota_settled"):
             return
         tr["quota_settled"] = True
@@ -217,7 +217,7 @@ class TransferRouter:
         done = sum(1 for s in subs if s["state"] == "完成")
         quota = int(tr.get("quota", 0))
         if done and subs:
-            self.ctx.quota.commit("rt:" + tid, quota * done // len(subs))
+            self.ctx.quota.settle("rt:" + tid, quota * done // len(subs))
         else:
             self.ctx.quota.release("rt:" + tid)
 
@@ -234,13 +234,25 @@ class TransferRouter:
             # V4.9.6：outbox_ids 为空时区分场景——待领取(网页直推)判失败
             # （push 异常返回空差集，文件从未交付）；跨网关中继的发起侧
             # 子任务无 outbox，ack 到达即完成
+            done_now = False
             if sub.get("outbox_ids"):
                 if set(sub["outbox_ids"]) <= set(sub["fetched"]):
                     sub.update(state="完成", msg="对方已下载确认")
+                    done_now = True
             elif sub["state"] == "待领取":
                 sub.update(state="失败", msg="发件箱条目缺失，未能交付")
             elif sub["state"] == "传输中":
                 sub.update(state="完成", msg="对方已下载确认")
+                done_now = True
+            if done_now:
+                # V4.9.7：全部确认即清发件箱条目——手机列表不再残留已领文件
+                route = self.ctx.resolve_route(target)
+                if route and route.get("sid"):
+                    for oid in sub.get("outbox_ids", []):
+                        try:
+                            self.ctx.mobile.remove_outbox(route["sid"], oid)
+                        except Exception:
+                            pass
             self._rollup(tr)
             self._persist()
             origin = tr.get("origin_gateway", "")

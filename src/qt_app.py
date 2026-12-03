@@ -12,6 +12,7 @@ import os
 import socket
 import sys
 import threading
+import time
 
 from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QSize, QRectF, QTranslator, QAbstractNativeEventFilter
 from PySide6.QtGui import (QIcon, QFont, QGuiApplication, QCursor, QAction,
@@ -139,11 +140,12 @@ class MainWindow(QMainWindow):
         if key == "settings":
             self.settings_page.switch(self.settings_page.stack.currentIndex())
 
-    def goto_records(self, peer_name: str = ""):
-        """V4.9.6：设备双击/通知直达记录页（对话弹窗已删除，统一在记录中显示）。"""
+    def goto_records(self, peer_id: str = "", peer_name: str = ""):
+        """V4.9.7：设备双击/通知直达记录页（对话弹窗已删除，统一在记录中显示）；
+        peer 过滤按 device_id（旧记录回退名称）。"""
         self.switch("records")
-        if peer_name:
-            self.transfer_page.set_peer_filter(peer_name)
+        if peer_id or peer_name:
+            self.transfer_page.set_peer_filter(peer_id, peer_name)
 
     def apply_theme(self, mode: str, save: bool = False):
         self.theme_mode = mode
@@ -296,6 +298,14 @@ class MainWindow(QMainWindow):
     def _notify(self, title, body, tag, conv):
         if self.be.cfg.get("message_mute", False):
             return
+        # V4.9.7：提醒去重——同一来源 5 秒内只提醒一次（进度洪泛/重复事件
+        # 不再连环弹系统通知），窗口可见且会话对应页面正在显示时也不打扰
+        key = tag or conv or title
+        now = time.monotonic()
+        last = getattr(self, "_note_ts", {})
+        if key and now - last.get(key, 0) < 5.0:
+            return
+        last[key] = now
         if system_notify:
             try:
                 system_notify.notify_async(title, body, tag=tag or "info", conv=conv,

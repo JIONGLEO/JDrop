@@ -115,7 +115,10 @@ class Backend:
             out.append({"id": p["id"], "name": self.peer_display(p), "kind": "native",
                         "online": True, "gateway_id": self.cfg["device_id"],
                         "ip": p.get("ip", ""), "port": p.get("port", 0),
-                        "version": p.get("version", ""), "platform": p.get("platform", "")})
+                        "version": p.get("version", ""), "platform": p.get("platform", ""),
+                        # V4.9.7：头像随发现报文透出——传输页/消息页签与首页显示一致
+                        "avatar_id": p.get("avatar_id", ""),
+                        "eye_color_id": p.get("eye_color_id", "")})
         for s in self.mobile.snapshot():
             out.append({"id": s["device_id"], "name": s["name"], "kind": "web",
                         "online": s["online"], "gateway_id": self.cfg["device_id"],

@@ -52,6 +52,7 @@ class _DeviceRow(QFrame):
         self.ic.setFixedSize(18, 18)
         lay.addWidget(self.ic)
         self._icon_name = icon
+        self._avatar = bool(dev.get("avatar_id"))   # V4.9.7：头像同步显示
         info = QVBoxLayout()
         info.setSpacing(1)
         self.nm = QLabel(dev["name"])
@@ -69,9 +70,17 @@ class _DeviceRow(QFrame):
     def set_theme(self, theme: str):
         import qt_icons
         from PySide6.QtGui import QIcon
+        from avatar_library import avatar_pixmap
         p = palette(theme)
-        self.ic.setPixmap(qt_icons.icon_pixmap(self._icon_name, p["TEXT_2"], 18,
-                                               self.devicePixelRatioF()))
+        if getattr(self, "_avatar", False):
+            # V4.9.7：对方设置了头像则同步显示（与首页/消息一致），否则平台图标
+            self.ic.setPixmap(avatar_pixmap(
+                {"avatar_id": self.dev.get("avatar_id", ""),
+                 "eye_color_id": self.dev.get("eye_color_id", "")},
+                18, theme, self.devicePixelRatioF()))
+        else:
+            self.ic.setPixmap(qt_icons.icon_pixmap(self._icon_name, p["TEXT_2"], 18,
+                                                   self.devicePixelRatioF()))
         self._apply_style(theme, self.dev.get("_selected", False))
 
     def _apply_style(self, theme: str, selected: bool):
@@ -181,6 +190,7 @@ class HomePage(QWidget):
         self.note_input = QLineEdit()
         self.note_input.setPlaceholderText("备注（随文件发送，可选，最多 200 字）")
         self.note_input.setMaxLength(200)
+        self.note_input.setEnabled(False)   # V4.9.7：有待发文件才可用
         lay.addWidget(self.note_input)
 
         # 设备选择
@@ -205,6 +215,10 @@ class HomePage(QWidget):
         self.sel_lbl = QLabel("已选 0 台")
         self.sel_lbl.setObjectName("muted")
         act.addWidget(self.sel_lbl)
+        # V4.9.7：多选逻辑优化——一键全选在线设备，再点取消全选
+        self.sel_all_btn = button("全选在线", "ghost", fixed_width=88)
+        self.sel_all_btn.clicked.connect(self._toggle_all_online)
+        act.addWidget(self.sel_all_btn)
         act.addStretch(1)
         self.text_btn = button("发文字", "ghost", icon="chat", fixed_width=92)
         self.text_btn.clicked.connect(self._send_text)
@@ -361,6 +375,8 @@ class HomePage(QWidget):
             self.add_dropped([d])
 
     def _render_pending(self):
+        # V4.9.7：备注框仅在有待发文件时可用（避免误以为能单独发备注）
+        self.note_input.setEnabled(bool(self.pending))
         if not self.pending:
             self.pending_lbl.setText("")
             self.drop_title.setText("拖入文件到这里，或点击选择")
@@ -378,7 +394,14 @@ class HomePage(QWidget):
         self.drop_title.setText(f"已选 {len(self.pending)} 项 · {human_size(total)}")
 
     def _clear_pending(self):
+        if self.pending:
+            from qt_dialogs import confirm
+            # V4.9.7：清空待发清单二次确认（与"点击选择"语义区分防误触）
+            if not confirm(self, "清空待发送", "清空当前待发送的文件清单？不影响已发送任务。",
+                           ok_text="清空", danger=True, theme=self._theme):
+                return
         self.pending = []
+        self.note_input.clear()
         self._render_pending()
 
     def _send(self):
@@ -468,6 +491,17 @@ class HomePage(QWidget):
         self.sel_lbl.setText(f"已选 {len(self.selected)} 台")
         self.send_btn.setEnabled(bool(self._online_selected()))
 
+    def _toggle_all_online(self):
+        """V4.9.7：全选/取消全选在线设备（多选逻辑优化）。"""
+        online = [d["id"] for d in self.be.device_directory()
+                  if d.get("online") and d["id"] not in set(self.be.cfg.get("hidden_devices", []))]
+        if online and not set(online) - self.selected:
+            self.selected.clear()   # 已全选 → 取消全选
+        else:
+            self.selected = set(online)
+        self._dev_sig = ""
+        self.refresh_devices()
+
     def _toggle_dev(self, did: str):
         dev = next((d for d in self.be.device_directory() if d["id"] == did), None)
         if dev is None:
@@ -495,8 +529,7 @@ class HomePage(QWidget):
         mm.exec(row.mapToGlobal(pos))
 
     def _peer_records(self, dev):
-        self.win.switch("records")
-        self.win.transfer_page.set_peer_filter(dev["name"])
+        self.win.goto_records(peer_id=dev.get("id", ""), peer_name=dev.get("name", ""))
 
     def _edit_note(self, dev):
         notes = self.be.cfg.setdefault("notes", {})
@@ -525,11 +558,11 @@ class HomePage(QWidget):
         self.win.toast("已从首页删除；设置 → 局域网设备中仍可检测并恢复显示")
 
     def _open_chat(self, did: str):
-        """V4.9.6：双击设备直达记录页（按对方过滤往来记录；对话弹窗已删除）。"""
+        """V4.9.7：双击设备直达记录页（按 device_id 过滤往来记录）。"""
         dev = next((d for d in self.be.device_directory() if d["id"] == did), None)
         if dev is None:
             return
-        self.win.goto_records(peer_name=dev.get("name", ""))
+        self.win.goto_records(peer_id=did, peer_name=dev.get("name", ""))
 
     # ------------------------------------------------------------------
     # 接收请求 / 正在传输

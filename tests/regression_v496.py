@@ -63,14 +63,17 @@ def unit_dl_ticket():
     m.lock = threading.Lock()
     m._dl_tickets = {}
     tk = m.new_dl_ticket("sid1", "fid1")
-    e = m.pop_dl_ticket(tk)
-    check("T1 下载票据一次性有效", e is not None and e[0] == "sid1" and e[1] == "fid1")
-    check("T1 票据取出即销毁", m.pop_dl_ticket(tk) is None)
+    e = m.check_dl_ticket(tk)
+    check("T1 下载票据有效", e is not None and e[0] == "sid1" and e[1] == "fid1")
+    # V4.9.7：窗口内可复用（Range 续传第二次 GET 不再 403）
+    e2 = m.check_dl_ticket(tk)
+    check("T1 票据窗口内可复用（Range 续传）", e2 is not None)
+    check("T1 同文件同窗口复用同一票据", m.new_dl_ticket("sid1", "fid1") == tk)
     m._dl_tickets["old"] = ("s", "f", time.time() - 1)
-    check("T1 过期票据拒绝", m.pop_dl_ticket("old") is None)
-    m.new_dl_ticket("s", "f")
+    check("T1 过期票据拒绝", m.check_dl_ticket("old") is None)
+    check("T1 过期票据被清理", "old" not in m._dl_tickets)
     m.new_dl_ticket("s2", "f2")
-    check("T1 票据表清理不膨胀", len(m._dl_tickets) <= 2)
+    check("T1 票据表不膨胀", len(m._dl_tickets) <= 3)
 
 
 def unit_note_rows():
