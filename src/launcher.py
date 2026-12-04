@@ -146,6 +146,22 @@ def _ipc_quit():
         pass
 
 
+def _kill_stale(app_dir: Path):
+    """V4.10-beta3：一键杀死旧版——仅按安装目录路径过滤强杀，
+    不误伤其他目录的便携版/历史版本。"""
+    import subprocess
+    try:
+        subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command",
+             "Get-Process JDrop,JDropLauncher -ErrorAction SilentlyContinue | "
+             "Where-Object { $_.Path -and $_.Path.StartsWith('" +
+             str(app_dir).replace("'", "''") + "', [StringComparison]::OrdinalIgnoreCase) } | "
+             "Stop-Process -Force"],
+            timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception:
+        pass
+
+
 def _health_ok(timeout: float = HEALTH_MAX, expect_version: str = "") -> bool:
     """V4.9：启动健康验证——新实例单实例 IPC 应答即视为启动成功。"""
     import socket
@@ -243,6 +259,11 @@ def apply_update(staged: Path, target: Path, expect_sha: str = "",
         _ipc_quit()
     deadline = time.monotonic() + WAIT_EXIT_MAX
     while not _writable(target):
+        # V4.10-beta3：一键杀死旧版——IPC 优雅退出请求 10 秒内未生效，
+        # 直接按安装目录路径强杀 JDrop/JDropLauncher（不误伤其他目录便携版），
+        # 用户无需手动退出旧软件
+        if not _writable(target) and time.monotonic() > deadline - WAIT_EXIT_MAX + 10:
+            _kill_stale(target.parent)
         if time.monotonic() > deadline:
             _msg("JDrop 仍在运行，更新未应用。\n请退出 JDrop 后重新打开快捷方式，"
                  "更新会自动完成。", error=True)

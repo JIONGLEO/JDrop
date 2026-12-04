@@ -267,7 +267,9 @@ def unit_launcher():
     built = BASE / "dist" / "JDrop.exe"
     if built.is_file():
         v = launcher._exe_version(built)
-        check("U13 PE 版本资源可读", v == (4, 9, 9, 1), str(v))
+        # V4.10-beta3：不再硬编码旧版本号——从当前 APP_VERSION 推导期望元组
+        _exp = launcher._ver_tuple(core.APP_VERSION)
+        check("U13 PE 版本资源可读", v == _exp, f"got {v} expect {_exp}")
         staged2 = TMP / "staged_real.exe"
         target2 = TMP / "target_real.exe"
         shutil.copyfile(built, staged2)

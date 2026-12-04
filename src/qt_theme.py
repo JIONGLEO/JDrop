@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+import os
+
 FONT_UI = "Microsoft YaHei UI"
 FONT_MONO = "Consolas"
 
@@ -142,8 +144,45 @@ def theme_palette(p: dict):
 # ---------------------------------------------------------------------------
 # QSS 生成
 # ---------------------------------------------------------------------------
+_ARROW_CACHE: dict = {}
+
+
+def _arrow_png(color: str) -> str:
+    """V4.10-beta3：运行时生成下拉 chevron PNG（border-triangle 在部分
+    Qt 版本渲染为灰块，改用真实图标保证一致）。返回临时文件绝对路径。"""
+    key = color
+    path = _ARROW_CACHE.get(key)
+    if path and os.path.exists(path):
+        return path
+    from PySide6.QtGui import QPixmap, QPainter, QPen, QColor, QPolygonF
+    from PySide6.QtCore import Qt, QPointF
+    dpr = 2
+    size = 12 * dpr
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    q = QPainter(pm)
+    q.setRenderHint(QPainter.Antialiasing, True)
+    pen = QPen(QColor(color))
+    pen.setWidthF(1.7 * dpr)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    q.setPen(pen)
+    q.drawPolyline(QPolygonF([QPointF(3 * dpr, 4.5 * dpr),
+                              QPointF(6 * dpr, 7.5 * dpr),
+                              QPointF(9 * dpr, 4.5 * dpr)]))
+    q.end()
+    import tempfile
+    fp = os.path.join(tempfile.gettempdir(),
+                      f"jdrop_chevron_{abs(hash(color))}.png")
+    pm.save(fp, "PNG")
+    _ARROW_CACHE[key] = fp
+    return fp
+
+
 def build_qss(p: dict) -> str:
     f = FONT_UI
+    _chev = _arrow_png(p["TEXT_2"]).replace("\\", "/")
+    _chev_h = _arrow_png(p["PRIMARY"]).replace("\\", "/")
     return f"""
 /* ===== 基础 ===== */
 QWidget {{ font-family: "{f}"; font-size: 13px; color: {p['TEXT']}; }}
@@ -235,16 +274,39 @@ QSpinBox, QDoubleSpinBox {{ background: {p['INPUT']}; border: 1px solid {p['BORD
 QSpinBox:focus, QDoubleSpinBox:focus {{ border-color: {p['PRIMARY']}; }}
 QSpinBox::up-button, QDoubleSpinBox::up-button,
 QSpinBox::down-button, QDoubleSpinBox::down-button {{ width: 0; border: none; }}
-QComboBox {{ background: {p['INPUT']}; border: 1px solid {p['BORDER']}; border-radius: 6px;
-    padding: 5px 28px 5px 10px; }}
-QComboBox:hover {{ border-color: {p['BORDER_STRONG']}; }}
-QComboBox::drop-down {{ border: none; width: 24px; }}
-QComboBox::down-arrow {{ image: none; border-left: 4px solid transparent;
-    border-right: 4px solid transparent; border-top: 5px solid {p['TEXT_2']}; width: 0; height: 0; }}
-QComboBox QAbstractItemView {{ background: {p['CARD']}; border: 1px solid {p['BORDER']};
-    border-radius: 6px; padding: 4px; selection-background-color: {p['PRIMARY_SOFT']};
-    selection-color: {p['PRIMARY']}; outline: none; }}
-QComboBox QAbstractItemView::item {{ padding: 5px 10px; border-radius: 4px; }}
+/* ===== 下拉框（V4.10-beta3 全局重做：统一精致风格） ===== */
+QComboBox {{
+    background: {p['INPUT']}; color: {p['TEXT']};
+    border: 1px solid {p['BORDER_STRONG']}; border-radius: 9px;
+    padding: 6px 34px 6px 12px; min-height: 20px;
+    selection-background-color: {p['PRIMARY_SOFT']}; selection-color: {p['PRIMARY']};
+}}
+QComboBox:hover {{ border: 1px solid {p['PRIMARY']}; background: {p['CARD']}; }}
+QComboBox:focus, QComboBox:on {{ border: 1.5px solid {p['PRIMARY']}; }}
+QComboBox::drop-down {{
+    subcontrol-origin: padding; subcontrol-position: top right;
+    width: 28px; border: none; border-left: 1px solid {p['BORDER']};
+    background: transparent;
+}}
+QComboBox:hover::drop-down {{ border-left: 1px solid {p['PRIMARY']}; }}
+QComboBox::down-arrow {{
+    image: url("{_chev}"); width: 12px; height: 12px; margin-right: 8px;
+}}
+QComboBox:hover::down-arrow, QComboBox:on::down-arrow {{
+    image: url("{_chev_h}");
+}}
+QComboBox:disabled {{ color: {p['TEXT_DISABLED']}; border-color: {p['BORDER']}; }}
+QComboBox QAbstractItemView {{
+    background: {p['CARD']}; color: {p['TEXT']};
+    border: 1px solid {p['BORDER_STRONG']}; border-radius: 10px;
+    padding: 5px; outline: none;
+    selection-background-color: {p['PRIMARY_SOFT']}; selection-color: {p['PRIMARY']};
+}}
+QComboBox QAbstractItemView::item {{
+    min-height: 26px; padding: 4px 10px; border-radius: 7px; border: none;
+}}
+QComboBox QAbstractItemView::item:hover {{ background: {p['HOVER']}; }}
+QComboBox QAbstractItemView::item:selected {{ background: {p['PRIMARY_SOFT']}; color: {p['PRIMARY']}; }}
 
 /* ===== 复选 / 单选 ===== */
 QCheckBox, QRadioButton {{ spacing: 8px; color: {p['TEXT']}; }}

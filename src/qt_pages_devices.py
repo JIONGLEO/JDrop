@@ -116,46 +116,50 @@ class DevicesPage(QWidget):
         c, cl = card("局域网电脑", "同一局域网内运行 JDrop 的电脑，自动发现")
         lay.addWidget(c)
         self.member_view = member_view(self)
-        self.member_view.setMinimumHeight(220)
+        # V4.10-beta3：列表高度随内容自适应、禁内层滚动条——消除
+        # "方块上下滑动 + 整页滑动"双滚动嵌套（beta2 固定 220 高产生内滚）
+        self.member_view.setMinimumHeight(56)
+        self.member_view.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.member_view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         cl.addWidget(self.member_view)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        rb = button("刷新", "default", icon="refresh", fixed_width=84)
-        rb.clicked.connect(self.refresh_all)
-        row.addWidget(rb)
-        cl.addLayout(row)
-        r = SettingRow("首页隐藏的设备", "首页右键删除的设备仍在这里检测；恢复后重新出现在首页")
-        self.unhide_btn = button("恢复显示", "default", fixed_width=110)
+        # V4.10-beta3：底部操作条重做——刷新与恢复显示同行、间距规整，
+        # 不再上下两行挤在一起（beta2 观感差）
+        ops = QHBoxLayout()
+        ops.setSpacing(10)
+        self.hidden_hint = QLabel("")
+        self.hidden_hint.setObjectName("muted")
+        ops.addWidget(self.hidden_hint, 1)
+        self.unhide_btn = button("恢复显示", "ghost", fixed_width=110)
         self.unhide_btn.clicked.connect(self._unhide_all)
-        r.add(self.unhide_btn)
-        cl.addWidget(r)
+        ops.addWidget(self.unhide_btn)
+        rb = button("刷新", "default", icon="refresh", fixed_width=90)
+        rb.clicked.connect(self.refresh_all)
+        ops.addWidget(rb)
+        cl.addLayout(ops)
 
         c2, cl2 = card("手机网页设备", "扫码接入的手机浏览器；历史离线设备默认折叠，可查看详情或撤销授权")
         lay.addWidget(c2)
-        # V4.10：在线分组 + 历史离线（默认折叠）
-        self.web_fold_btn = QToolButton()
-        self.web_fold_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        # V4.10-beta3：手机网页设备重做卡片式（红绿灯点 + 信息 + 操作按钮直出），
+        # 替代 QListWidget 文本行 + 点击弹菜单（beta2 样式与整体设计脱节）
+        self.web_fold_btn = button("展开历史离线设备", "ghost", fixed_width=190)
         self.web_fold_btn.setCheckable(True)
-        self.web_fold_btn.setChecked(False)
-        self.web_fold_btn.setCursor(Qt.PointingHandCursor)
         self.web_fold_btn.toggled.connect(self._toggle_web_fold)
-        cl2.addWidget(self.web_fold_btn)
-        self.web_list = QListWidget()
-        self.web_list.setFrameShape(QFrame.NoFrame)
-        self.web_list.setSpacing(4)
-        self.web_list.setMinimumHeight(160)
-        cl2.addWidget(self.web_list)
-        self.web_hist_list = QListWidget()
-        self.web_hist_list.setFrameShape(QFrame.NoFrame)
-        self.web_hist_list.setSpacing(4)
-        self.web_hist_list.setMinimumHeight(90)
-        self.web_hist_list.hide()
-        cl2.addWidget(self.web_hist_list)
-        self.web_list.itemClicked.connect(self._web_row_click)
-        self.web_hist_list.itemClicked.connect(self._web_row_click)
-        hint = QLabel("点击条目弹出操作（详情 / 断开 / 忘记 / 撤销授权）")
-        hint.setObjectName("muted")
-        cl2.addWidget(hint)
+        cl2.addWidget(self.web_fold_btn, 0, Qt.AlignLeft)
+        self.web_scroll = QScrollArea()
+        self.web_scroll.setWidgetResizable(True)
+        self.web_scroll.setFrameShape(QFrame.NoFrame)
+        self.web_host = QWidget()
+        self.web_lay = QVBoxLayout(self.web_host)
+        self.web_lay.setContentsMargins(0, 4, 0, 4)
+        self.web_lay.setSpacing(8)
+        self.web_scroll.setWidget(self.web_host)
+        cl2.addWidget(self.web_scroll)
+        self.web_hist_host = QWidget()
+        self.web_hist_lay = QVBoxLayout(self.web_hist_host)
+        self.web_hist_lay.setContentsMargins(0, 4, 0, 4)
+        self.web_hist_lay.setSpacing(8)
+        self.web_hist_host.hide()
+        cl2.addWidget(self.web_hist_host)
 
         c3, cl3 = card("手动连接", "对方未出现在列表时，按 IP 直接连接")
         lay.addWidget(c3)
@@ -270,15 +274,6 @@ class DevicesPage(QWidget):
         self._theme = theme
         self.member_view._theme_name = theme
         self.member_view.viewport().update()
-        # V4.10-beta2：列表选中态修复——系统默认蓝底白字在离线灰字上不可读
-        p = palette(self._theme)
-        ls = (f"QListWidget::item {{ padding: 6px 10px; border-radius: 8px; "
-              f"color: {p['TEXT']}; }} "
-              f"QListWidget::item:selected {{ background: {p['PRIMARY_SOFT']}; "
-              f"color: {p['TEXT']}; }} "
-              f"QListWidget::item:hover {{ background: {p['HOVER']}; }}")
-        self.web_list.setStyleSheet(ls)
-        self.web_hist_list.setStyleSheet(ls)
         self.refresh_web_devices()
 
     def showEvent(self, e):
@@ -301,6 +296,8 @@ class DevicesPage(QWidget):
                      ip=p["ip"], port=p["port"],
                      manual=p["id"].startswith("manual:")) for p in peers]
         self.member_view.model().set_rows(rows)
+        # V4.10-beta3：高度 = 行数 × 行高（56）+ 边距，无内滚动
+        self.member_view.setFixedHeight(max(1, len(rows)) * 56 + 4)
         sess = self.be.mobile.snapshot()
         online = sum(1 for s in sess if s["online"])
         self.count_lbl.setText(f"局域网 {len(rows)} 台 · 手机在线 {online} 台 · "
@@ -309,7 +306,7 @@ class DevicesPage(QWidget):
         self.unhide_btn.setText(f"恢复显示（{n}）" if n else "恢复显示")
 
     def refresh_web_devices(self):
-        """V4.10：在线与历史离线分组；离线默认折叠；搜索过滤（名称/IP/平台）。"""
+        """V4.10-beta3：卡片式渲染；在线与历史离线分组；搜索过滤。"""
         sessions = self.be.mobile.snapshot()
         kw = self.dev_search.text().strip().lower() if hasattr(self, "dev_search") else ""
         p = palette(self._theme)
@@ -321,57 +318,76 @@ class DevicesPage(QWidget):
             online = [s for s in online if _match(s)]
             hist = [s for s in hist if _match(s)]
 
-        self.web_list.clear()
-        for s in online:
-            self.web_list.addItem(self._web_item(s, p))
+        for lay_, host_ in ((self.web_lay, self.web_host),
+                            (self.web_hist_lay, self.web_hist_host)):
+            while lay_.count():
+                it = lay_.takeAt(0)
+                w = it.widget()
+                if w:
+                    w.deleteLater()
         if not online:
-            self.web_list.addItem(
-                "暂无在线手机。手机扫首页二维码即可接入。" if not kw else "（无匹配结果）")
-
-        self.web_hist_list.clear()
-        for s in hist:
-            self.web_hist_list.addItem(self._web_item(s, p))
+            lb = QLabel("暂无在线手机。手机扫首页二维码即可接入。" if not kw
+                        else "（无匹配结果）")
+            lb.setObjectName("muted")
+            self.web_lay.addWidget(lb)
+        for s in online:
+            self.web_lay.addWidget(self._web_card(s, p, online_state=True))
         if not hist:
-            self.web_hist_list.addItem("（无历史离线设备）" if kw else "暂无历史离线设备。")
-        self.web_fold_btn.setChecked(self.web_fold_btn.isChecked())
-        self._update_fold_text(len(online), len(hist))
+            lb = QLabel("暂无历史离线设备。" if not kw else "（无匹配结果）")
+            lb.setObjectName("muted")
+            self.web_hist_lay.addWidget(lb)
+        for s in hist:
+            self.web_hist_lay.addWidget(self._web_card(s, p, online_state=False))
+        self.web_fold_btn.setText(f"展开历史离线设备（{len(hist)}）"
+                                  if not self.web_fold_btn.isChecked()
+                                  else f"收起历史离线设备（{len(hist)}）")
+        self.web_hist_host.setVisible(self.web_fold_btn.isChecked())
 
-    def _web_item(self, s: dict, p: dict) -> QListWidgetItem:
-        """V4.10-beta2：网页设备条目——红绿灯圆点 + 平台 + IP（缺失显示未知）。"""
-        plat = s.get("platform") or "未知平台"
-        ip = s.get("ip") or "IP 未知"
-        dot = "🟢" if s["online"] else "🔴"
-        it = QListWidgetItem(f"{dot} {s['name']}　{plat}　{ip}　"
-                             f"{'在线' if s['online'] else '离线'}")
-        it.setData(Qt.UserRole, s)
-        if not s["online"]:
-            it.setForeground(QColor(p["TEXT_2"]))
-        return it
-
-    def _update_fold_text(self, n_online: int, n_hist: int):
-        if not hasattr(self, "web_fold_btn"):
-            return
-        self.web_fold_btn.setText(
-            f"▸ 历史离线设备（{n_hist}）——点击展开" if not self.web_fold_btn.isChecked()
-            else f"▾ 历史离线设备（{n_hist}）")
-        self.web_hist_list.setVisible(self.web_fold_btn.isChecked())
+    def _web_card(self, s: dict, p: dict, online_state: bool) -> QFrame:
+        """V4.10-beta3：网页设备卡片——红绿灯 + 名称/平台/IP + 操作按钮直出。"""
+        c = QFrame()
+        c.setObjectName("webcard")
+        c.setStyleSheet(
+            f"QFrame#webcard {{ background: {p['CARD']}; "
+            f"border: 1px solid {p['BORDER']}; border-radius: 12px; }}")
+        hl = QHBoxLayout(c)
+        hl.setContentsMargins(14, 10, 14, 10)
+        hl.setSpacing(12)
+        dot = QLabel("●")
+        dot.setStyleSheet(f"color: {'#16A34A' if online_state else '#D64545'};"
+                          "font-size: 14px;")
+        hl.addWidget(dot)
+        info = QVBoxLayout()
+        info.setSpacing(1)
+        nm = QLabel(s["name"])
+        nm.setStyleSheet(f"color: {p['TEXT']}; font-size: 13px; font-weight: 600;")
+        meta_txt = f"{s.get('platform') or '未知平台'} · {s.get('ip') or 'IP 未知'} · " \
+                   f"{'在线' if online_state else '离线'}"
+        meta = QLabel(meta_txt)
+        meta.setStyleSheet(f"color: {p['TEXT_2']}; font-size: 11px;")
+        info.addWidget(nm)
+        info.addWidget(meta)
+        hl.addLayout(info, 1)
+        b1 = button("详情", "ghost", fixed_width=64)
+        b1.clicked.connect(lambda _=False, d=dict(s): self._web_detail(d))
+        hl.addWidget(b1)
+        if online_state:
+            b2 = button("断开", "ghost", fixed_width=64)
+            b2.clicked.connect(lambda _=False, sid=s["id"]: self._disconnect(sid))
+            hl.addWidget(b2)
+        b3 = button("忘记", "ghost", fixed_width=64)
+        b3.clicked.connect(lambda _=False, sid=s["id"]: self._forget(sid))
+        hl.addWidget(b3)
+        b4 = button("撤销授权", "danger_soft", fixed_width=88)
+        b4.clicked.connect(lambda _=False, d=dict(s): self._revoke(d))
+        hl.addWidget(b4)
+        return c
 
     def _toggle_web_fold(self, on: bool):
-        self._update_fold_text(self.web_list.count(), self.web_hist_list.count())
-        self.web_hist_list.setVisible(on)
-
-    def _web_row_click(self, item):
-        s = item.data(Qt.UserRole)
-        if not s:
-            return
-        mm = QMenu(self)
-        mm.addAction("查看详情", lambda: self._web_detail(s))
-        mm.addAction("断开会话", lambda: self._disconnect(s["id"]))
-        mm.addAction("忘记此设备（删除历史）", lambda: self._forget(s["id"]))
-        mm.addSeparator()
-        mm.addAction("撤销授权（旧凭证立即失效）", lambda: self._revoke(s))
-        mm.exec(self.web_list.viewport().mapToGlobal(
-            self.web_list.visualItemRect(item).bottomLeft()))
+        self.web_hist_host.setVisible(on)
+        n = self.be.mobile.snapshot()
+        cnt = sum(1 for x in n if not x["online"])
+        self.web_fold_btn.setText("收起历史离线设备" if on else f"展开历史离线设备（{cnt}）")
 
     def _web_detail_text(self, s: dict) -> str:
         """V4.10：设备详情文本（只读展示，不含授权令牌/凭证）。"""

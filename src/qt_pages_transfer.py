@@ -17,7 +17,7 @@ from PySide6.QtGui import (QGuiApplication, QCursor, QTextDocument, QColor,
                            QPainter, QFont)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QMenu,
                                QStackedWidget, QSizePolicy, QListWidget, QListWidgetItem,
-                               QStyledItemDelegate, QComboBox, QLineEdit)
+                               QStyledItemDelegate, QComboBox, QLineEdit, QAbstractItemView)
 
 import qt_theme
 from qt_theme import palette
@@ -196,18 +196,21 @@ class TransferPage(QWidget):
         self.peer_chip.hide()
         self.peer_chip.clicked.connect(lambda: self.set_peer_filter(None))
         head.addWidget(self.peer_chip)
-        # V4.10：消息页签筛选（方向 / 日期）；仅 messages 页签可见
+        self.open_dir_btn = button("打开接收目录", "soft", icon="folder-open", fixed_width=134)
+        self.open_dir_btn.clicked.connect(lambda: self.open_path(self.be.cfg["share_dir"]))
+        head.addWidget(self.open_dir_btn)
+        lay.addLayout(head)
+        # V4.10-beta3：筛选控件重做——主题化下拉（圆角/边框/箭头随明暗主题），
+        # 修复 beta2 子控件被单独 hide 导致"筛选"标签点击无效的 bug。
+        # 筛选条独立成行（与分段条同行），顶栏不再拥挤截断。
         self.msg_dir_combo = QComboBox()
         self.msg_dir_combo.addItems(["全部方向", "收到的", "发出的"])
-        self.msg_dir_combo.setMinimumWidth(100)
+        self.msg_dir_combo.setMinimumWidth(120)
         self.msg_dir_combo.currentIndexChanged.connect(lambda _: self.refresh())
-        self.msg_dir_combo.hide()
         self.msg_date_edit = QLineEdit()
         self.msg_date_edit.setPlaceholderText("日期 YYYY-MM-DD")
         self.msg_date_edit.setMinimumWidth(150)
         self.msg_date_edit.textChanged.connect(lambda _: self.refresh())
-        self.msg_date_edit.hide()
-        # V4.10-beta2：筛选条独立成行（与分段条同行），顶栏不再拥挤截断
         self.filter_bar = QWidget()
         fl = QHBoxLayout(self.filter_bar)
         fl.setContentsMargins(0, 0, 0, 0)
@@ -219,11 +222,6 @@ class TransferPage(QWidget):
         fl.addWidget(self.msg_date_edit)
         fl.addStretch(1)
         self.filter_bar.hide()
-        lay.addWidget(self.filter_bar)
-        self.open_dir_btn = button("打开接收目录", "soft", icon="folder-open", fixed_width=134)
-        self.open_dir_btn.clicked.connect(lambda: self.open_path(self.be.cfg["share_dir"]))
-        head.addWidget(self.open_dir_btn)
-        lay.addLayout(head)
         # V4.10-beta2：第二行筛选（设备搜索 / 方向 / 日期 / 打开目录过挤时，
         # 消息页签的筛选条独立成行，避免顶栏截断）——首行保留搜索与操作
         # 分段
@@ -262,6 +260,8 @@ class TransferPage(QWidget):
         self.empty_msg.setObjectName("muted")
         self.stack.addWidget(self.empty_msg)
         self.msg_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # V4.10-beta3：消息支持 Ctrl/Shift 多选 → 右键批量删除
+        self.msg_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
         lay.addWidget(self.stack, 1)
         # V4.9.3 批量操作条（历史类 tab 显示）
         self._sel: set = set()
@@ -299,6 +299,14 @@ class TransferPage(QWidget):
         import qt_icons
         self.open_dir_btn.setIcon(QIcon(qt_icons.icon_pixmap("folder-open", p["PRIMARY"], 16,
                                                               self.devicePixelRatioF())))
+        # V4.10-beta3：下拉/日期框统一走全局主题精致样式（不再局部覆盖）；
+        # 仅给日期输入框补一个与下拉协调的圆角
+        self.msg_date_edit.setStyleSheet(
+            f"QLineEdit {{ background: {p['INPUT']}; color: {p['TEXT']}; "
+            f"border: 1px solid {p['BORDER_STRONG']}; border-radius: 9px; "
+            f"padding: 6px 12px; min-height: 20px; }}"
+            f"QLineEdit:hover {{ border-color: {p['PRIMARY']}; }}"
+            f"QLineEdit:focus {{ border: 1.5px solid {p['PRIMARY']}; }}")
         self.view.viewport().update()
         self.refresh()
 
@@ -641,18 +649,78 @@ class TransferPage(QWidget):
             self.seg._btns["messages"].setText("消息")
 
     def _msg_menu(self, pos):
-        """V4.9.9：消息气泡右键——复制全文（撤回消息禁复制）。"""
+        """V4.10-beta3：消息右键——复制 / 删除这条 / 批量删除（多选）/ 全部清除。"""
         idx = self.msg_list.indexAt(pos)
         if not idx.isValid():
             return
-        if idx.data(_MsgDelegate.RECALLED):
-            self.win.toast("该消息已撤回")
-            return
+        recalled = bool(idx.data(_MsgDelegate.RECALLED))
         text = idx.data(_MsgDelegate.TEXT) or ""
+        mid = idx.data(_MsgDelegate.KEY) or ""
         mm = QMenu(self)
-        mm.addAction("复制消息内容", lambda: (QGuiApplication.clipboard().setText(text),
-                                              self.win.toast("已复制")))
+        if not recalled and text:
+            mm.addAction("复制消息内容", lambda: (QGuiApplication.clipboard().setText(text),
+                                                  self.win.toast("已复制")))
+        mm.addAction("删除这条消息", lambda: self._delete_messages([mid]))
+        mm.addSeparator()
+        sel = self.msg_list.selectedItems()
+        if len(sel) > 1:
+            mids = [it.data(_MsgDelegate.KEY) for it in sel if it.data(_MsgDelegate.KEY)]
+            mm.addAction(f"批量删除所选（{len(mids)} 条）", lambda: self._delete_messages(mids))
+        else:
+            mm.addAction("批量删除（按住 Ctrl/Shift 多选）",
+                         lambda: self.win.toast("按住 Ctrl 或 Shift 点选多条消息后，再右键选择批量删除"))
+        mm.addSeparator()
+        mm.addAction("全部清除消息记录", self._clear_all_messages)
         mm.exec(self.msg_list.viewport().mapToGlobal(pos))
+
+    def _delete_messages(self, mids):
+        """V4.10-beta3：删除消息（含批量）。二次确认；文件与传输记录不受影响。"""
+        from qt_dialogs import confirm
+        mids = [m for m in mids if m]
+        if not mids:
+            self.win.toast("该条目无法定位消息 ID")
+            return
+        if not confirm(self, "删除消息",
+                       f"删除所选 {len(mids)} 条消息记录？不影响已传输的文件。此操作不可撤销。",
+                       ok_text="删除", danger=True, theme=self._theme):
+            return
+        store = self.be.messages.store
+        convs = store.get("conversations", {})
+        n = 0
+        for conv in convs.values():
+            msgs = conv.get("messages", [])
+            keep = [m for m in msgs if m.get("message_id") not in set(mids)]
+            n += len(msgs) - len(keep)
+            conv["messages"] = keep
+        try:
+            self.be.messages._persist()
+        except Exception:
+            pass
+        self._msg_sig = None
+        self.refresh()
+        self.win.toast(f"已删除 {n} 条消息")
+
+    def _clear_all_messages(self):
+        from qt_dialogs import confirm
+        total = sum(len(c.get("messages", []))
+                    for c in self.be.messages.store.get("conversations", {}).values())
+        if not total:
+            self.win.toast("消息记录已是空的")
+            return
+        if not confirm(self, "全部清除消息记录",
+                       f"清空全部 {total} 条消息记录？不影响已传输的文件与传输记录。此操作不可撤销。",
+                       ok_text="全部清空", danger=True, theme=self._theme):
+            return
+        for c in self.be.messages.store.get("conversations", {}).values():
+            c["messages"] = []
+            c["unread"] = 0
+        try:
+            self.be.messages._persist()
+        except Exception:
+            pass
+        self._msg_sig = None
+        self.refresh()
+        self.win.toast(f"已清空 {total} 条消息记录")
 
     # ------------------------------------------------------------------
     def _on_action(self, r, action: str):

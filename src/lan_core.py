@@ -71,7 +71,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.10.0-beta2"
+APP_VERSION = "V4.10.0-beta3"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
@@ -203,6 +203,16 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.10.0-beta3", "2026-12-03", [
+        "记录页筛选修复：筛选下拉与日期框随消息页签正常显示、点击生效；下拉控件主题化重做（圆角/边框/箭头随明暗主题）。",
+        "消息右键菜单增强：新增删除本条、批量删除（多选）、全部清除，保留复制；危险操作二次确认。",
+        "设备页滚动逻辑修复：局域网电脑列表不再自带内层滚动条，与整页滚动合并为单层，消除双滚动条嵌套。",
+        "手机网页设备 UI 重做：卡片式条目（红绿灯状态点、名称、平台、IP、操作按钮直出），与整体设计统一。",
+        "设备页按钮布局优化：刷新与恢复显示不再挤在一起，统一卡片底部操作条样式。",
+        "传输稳定性提速：TCP_NODELAY、发送缓冲加大、分块 4MB、进度合并上报，局域网吞吐与长传稳定性提升。",
+        "更新体验升级：安装/更新自动结束旧版全部进程并直接启动新版；数据库、配置、快捷方式全面替代旧版本。",
+        "发布形态调整：GitHub 仅分发安装版与 macOS 版（含启动器），不再提供便携直跑形态。",
+    ]),
     ("V4.10.0-beta2", "2026-12-03", [
         "记录页顶栏布局修复：搜索框与筛选控件不再互相挤压截断。",
         "设备页局域网设备行重修：头像圆形裁切不再溢出堆叠，行高与信息布局规整。",
@@ -2516,7 +2526,9 @@ def make_handler(ctx):
                 self.end_headers()
                 with open(p, "rb") as f:
                     while True:
-                        chunk = f.read(65536)
+                        # V4.10-beta3：64KB→1MB 推流块（局域网吞吐提升，
+                        # 减少 syscall 次数；与发送端 2MiB 分块策略对齐）
+                        chunk = f.read(1024 * 1024)
                         if not chunk:
                             break
                         self.wfile.write(chunk)

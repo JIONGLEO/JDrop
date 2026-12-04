@@ -109,7 +109,9 @@ step("设备页-离线手机渲染(P0回归)", lambda: (
                       "ip": "192.168.1.51", "platform": "Android 14",
                       "online": False, "transferring": False}]),
     win.devices_page.refresh_web_devices(),
-    win.devices_page.web_hist_list.item(0).setSelected(True),
+    # V4.10-beta3：卡片式渲染——离线卡片在 hist host 中
+    (win.devices_page.web_hist_lay.count() >= 1) or (_ for _ in ()).throw(
+        AssertionError("离线卡片未生成")),
     _grab(win.devices_page, "page_devices_offline")))
 step("设备页-详情文本构建", lambda: win.devices_page._web_detail_text(
     {"device_id": "d1", "name": "在线手机", "ip": "192.168.1.50",
