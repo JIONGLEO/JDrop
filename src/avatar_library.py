@@ -12,6 +12,7 @@ is_valid_* / DEFAULT_* / normalize_*。
 from __future__ import annotations
 
 import math
+import sys
 from pathlib import Path
 from typing import Tuple
 
@@ -98,11 +99,35 @@ def bg_color(bg_id: str) -> str:
     return BG_COLORS[normalize_bg(bg_id)]
 
 
+_ASSET_BASE_CACHE: list = []
+
+
+def _asset_base_dirs() -> list:
+    """V4.10.1：官方头像资产的候选根目录，覆盖三种运行布局：
+    - Windows onefile：__file__ 在 _MEIPASS 根 → _MEIPASS/resources
+    - macOS bundle：模块在 Resources/src，资源在 Resources/resources
+    - 源码运行：src 与 resources 同级
+    旧实现只试 __file__.parent/resources，导致 mac 找不到头像回退旧绘制。"""
+    if _ASSET_BASE_CACHE:
+        return _ASSET_BASE_CACHE
+    here = Path(__file__).resolve().parent
+    cands = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        cands.append(Path(meipass) / "resources")
+    cands.append(here / "resources")          # Windows onefile / 源码(src 同级)
+    cands.append(here.parent / "resources")   # mac bundle(src 在 Resources/src)
+    cands.append(here.parent.parent / "resources")
+    _ASSET_BASE_CACHE.extend(cands)
+    return cands
+
+
 def asset_png_path(avatar_id: str):
-    """官方资产 PNG 路径（无资产返回 None）。"""
-    p = Path(__file__).resolve().parent / "resources" / "avatars_v2" / "png" / f"{avatar_id}.png"
-    if p.is_file():
-        return p
+    """官方资产 PNG 路径（无资产返回 None）。V4.10.1 多根查找修 mac。"""
+    for base in _asset_base_dirs():
+        p = base / "avatars_v2" / "png" / f"{avatar_id}.png"
+        if p.is_file():
+            return p
     return None
 
 # 旧版（V4.7.x 15 形象已移除）ID → 现行 ID 映射；未知 ID 归 cat。

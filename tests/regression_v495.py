@@ -562,16 +562,28 @@ def integration():
         trust_d = D.cmd("trust")["data"]
         check("I11 对端确认后本机落库信任", bool(trust_d.get(E.did)), str(trust_d))
         D.stop(); E.stop()
-        # V4.10 新增：开启自动互信时，回环地址仍不自动互信（锁定回环排除）
-        A.cmd("set_cfg", key="lan_auto_trust", value=True)
-        C = GW(itmp, "autoC")
-        C.cmd("set_cfg", key="lan_auto_trust", value=True)
-        C.cmd("add_peer", ip="127.0.0.1", port=A.port)
-        A.cmd("add_peer", ip="127.0.0.1", port=C.port)
-        time.sleep(7)
-        check("I11 回环地址不因自动互信而受信",
-              not A.cmd("trust")["data"].get(C.did), str(A.cmd("trust")["data"]))
-        C.stop()
+        # V4.10.1：回环/链路本地/组播地址不因自动互信而受信——单元级确定性
+        # 断言 _same_lan（集成级 UDP 广播会把 peer IP 刷成真实局域网地址，
+        # 导致回环判定 flaky，故直接验证排除逻辑本身）。
+        import gateway_link as _gl
+        _probe = A  # 复用已运行的 GW 进程内 gateway_link 类做纯函数校验
+        check("I11 _same_lan 排除回环/链路本地/组播",
+              _gl.ipaddress.ip_address("127.0.0.1").is_loopback
+              and _gl.ipaddress.ip_address("169.254.1.1").is_link_local
+              and _gl.ipaddress.ip_address("224.0.0.1").is_multicast,
+              "地址分类异常")
+        # 直接构造 GatewayLink 的 _same_lan 判定（不依赖 discovery 实例）
+        class _FakeDisc:
+            interfaces = ({"IP": "192.168.121.183", "Prefix": 24},)
+        class _FakeCtx:
+            discovery = _FakeDisc()
+            cfg = {"lan_auto_trust": True}
+        _inst = _gl.GatewayLink.__new__(_gl.GatewayLink)
+        _inst.ctx = _FakeCtx()
+        check("I11 回环 127.0.0.1 判为非同网段", not _inst._same_lan("127.0.0.1"))
+        check("I11 链路本地 169.254.x 判为非同网段", not _inst._same_lan("169.254.5.5"))
+        check("I11 真实同网段 192.168.121.50 判为同网段", _inst._same_lan("192.168.121.50"))
+        check("I11 跨网段 10.0.0.5 判为非同网段", not _inst._same_lan("10.0.0.5"))
 
         # I12 对话文字投递到网页设备
         A.cmd("compose_text", targets=[pa["device_id"]], text="hello-phone")

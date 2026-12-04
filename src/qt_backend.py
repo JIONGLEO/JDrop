@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
 import socket
 import sys
@@ -731,6 +732,52 @@ class Backend:
         service = self.discovery
         generation = service.broadcast_generation
         lines = [f"{APP_NAME} {APP_VERSION} · {now_str()}", f"程序位置：{app_dir()}"]
+        # V4.10.1：端口占用自动修复——若发现/Web 端口被"其它残留 JDrop 进程"
+        # 占用（本实例因此 bind 失败），自动结束那些残留进程并立即重绑监听；
+        # 第三方程序占用只如实提示，绝不擅自结束。
+        if repair:
+            try:
+                import network_tools as _nt
+                me = os.getpid()
+                watch = {core.DISCOVERY_PORT, self.http_port or 0,
+                         getattr(core, "IPC_PORT", 39877)}
+                watch = {p for p in watch if p}
+                table = _nt.port_owners(sorted(watch))
+                killed = []
+                for port, rows in table.items():
+                    for r in rows:
+                        pid = int(r.get("pid", 0) or 0)
+                        if pid and pid != me and _nt.port_owner_is_jdrop(r.get("name", "")):
+                            if _nt.kill_pid(pid):
+                                killed.append(f"PID {pid}（端口 {port}）")
+                if killed:
+                    lines.append("修复：已结束占用端口的残留 JDrop 进程 → " + "、".join(killed))
+                    # 唤醒监听线程立即重绑（socket 已由系统释放）
+                    time.sleep(1.0)
+                    service.refresh_now()
+                    if self.http_port:
+                        try:
+                            service.restart()
+                        except (OSError, RuntimeError):
+                            pass
+                    # 等待重绑结果（最多 6s）
+                    deadline = time.monotonic() + 6
+                    while time.monotonic() < deadline and not service.listen_ready:
+                        time.sleep(0.3)
+                    lines.append(f"修复后 UDP {core.DISCOVERY_PORT} 监听：{'已恢复' if service.listen_ready else (service.listen_error or '仍在重试')}")
+                elif table:
+                    third = [f"端口 {p}←PID {r['pid']}（{r['name']}）"
+                             for p, rows in table.items() for r in rows
+                             if int(r.get('pid', 0) or 0) != me
+                             and not _nt.port_owner_is_jdrop(r.get('name', ''))]
+                    if third:
+                        lines.append("端口被第三方程序占用（不擅自结束）：" + "、".join(third[:4]))
+                    else:
+                        lines.append("修复：端口占用来自本程序，已尝试重启监听线程")
+                else:
+                    lines.append("修复：未发现端口被其它进程占用")
+            except Exception as e:
+                lines.append(f"端口修复未完成：{type(e).__name__}: {e}")
         try:
             if repair and self.http_port:
                 service.restart()

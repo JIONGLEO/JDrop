@@ -130,19 +130,21 @@ def port_owners(ports, executable_hint=None):
     try:
         if sys.platform == "win32":
             port_list = ",".join(str(p) for p in uniq)
+            # PowerShell 5.1 的 ConvertTo-Json 不支持整数键哈希表
+            # （NonStringKeyInDictionary）——键必须用字符串端口号。
             script = """
 $ports = @(%s)
 $out = @{}
-foreach ($p in $ports) { $out[$p] = @() }
+foreach ($p in $ports) { $out["$p"] = @() }
 try {
   Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object {
     $_.LocalPort -in $ports -and $_.State -eq 'Listen' } | ForEach-Object {
     $proc = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
-    $out[$_.LocalPort] += @{ pid = $_.OwningProcess; name = if ($proc) { $proc.ProcessName } else { '?' } } }
+    $out[[string]$_.LocalPort] += @{ pid = $_.OwningProcess; name = if ($proc) { $proc.ProcessName } else { '?' } } }
   Get-NetUDPEndpoint -ErrorAction SilentlyContinue | Where-Object {
     $_.LocalPort -in $ports } | ForEach-Object {
     $proc = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
-    $out[$_.LocalPort] += @{ pid = $_.OwningProcess; name = if ($proc) { $proc.ProcessName } else { '?' } } }
+    $out[[string]$_.LocalPort] += @{ pid = $_.OwningProcess; name = if ($proc) { $proc.ProcessName } else { '?' } } }
 } catch {}
 ConvertTo-Json -Compress -InputObject $out
 """ % port_list
@@ -207,3 +209,27 @@ Get-Process | Where-Object { $_.ProcessName -match '^(JDrop|JDropLauncher)$' } |
     except (ValueError, OSError) as e:
         log.debug("jdrop_processes failed: %s", e)
     return out
+
+
+def kill_pid(pid: int) -> bool:
+    """V4.10.1：结束指定 PID 进程（仅供端口修复调用，调用方须已确认
+    该进程是残留 JDrop，且绝不结束当前进程）。返回是否成功。"""
+    try:
+        if sys.platform == "win32":
+            r = subprocess.run(
+                ["taskkill", "/PID", str(int(pid)), "/F"],
+                capture_output=True, timeout=10,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return r.returncode == 0
+        import os as _os
+        _os.kill(int(pid), 15)
+        return True
+    except (ValueError, OSError, subprocess.SubprocessError) as e:
+        log.debug("kill_pid(%s) failed: %s", pid, e)
+        return False
+
+
+def port_owner_is_jdrop(name: str) -> bool:
+    """进程名是否为 JDrop 家族（残留实例可安全结束）。"""
+    n = (name or "").lower()
+    return n.startswith("jdrop") or n.startswith("jdroplauncher")

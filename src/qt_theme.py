@@ -278,20 +278,19 @@ QSpinBox::down-button, QDoubleSpinBox::down-button {{ width: 0; border: none; }}
 QComboBox {{
     background: {p['INPUT']}; color: {p['TEXT']};
     border: 1px solid {p['BORDER_STRONG']}; border-radius: 9px;
-    padding: 6px 40px 6px 12px; min-height: 20px;
-    spacing: 0px;
+    padding: 6px 10px 6px 12px; min-height: 20px;
     selection-background-color: {p['PRIMARY_SOFT']}; selection-color: {p['PRIMARY']};
 }}
 QComboBox:hover {{ border: 1px solid {p['PRIMARY']}; background: {p['CARD']}; }}
 QComboBox:focus, QComboBox:on {{ border: 1.5px solid {p['PRIMARY']}; }}
 QComboBox::drop-down {{
-    subcontrol-origin: margin; subcontrol-position: center right;
-    width: 26px; border: none; border-left: 1px solid {p['BORDER']};
+    subcontrol-origin: padding; subcontrol-position: center right;
+    width: 30px; border: none; border-left: 1px solid {p['BORDER']};
     background: transparent;
 }}
 QComboBox:hover::drop-down {{ border-left: 1px solid {p['PRIMARY']}; }}
 QComboBox::down-arrow {{
-    image: url("{_chev}"); width: 12px; height: 12px; margin-right: 8px;
+    image: url("{_chev}"); width: 12px; height: 12px; margin-right: 9px;
 }}
 QComboBox:hover::down-arrow, QComboBox:on::down-arrow {{
     image: url("{_chev_h}");
