@@ -274,23 +274,27 @@ QSpinBox, QDoubleSpinBox {{ background: {p['INPUT']}; border: 1px solid {p['BORD
 QSpinBox:focus, QDoubleSpinBox:focus {{ border-color: {p['PRIMARY']}; }}
 QSpinBox::up-button, QDoubleSpinBox::up-button,
 QSpinBox::down-button, QDoubleSpinBox::down-button {{ width: 0; border: none; }}
-/* ===== 下拉框（V4.10-beta3 全局重做：统一精致风格） ===== */
+/* ===== 下拉框（V4.10.2 彻底修复文字被箭头遮挡） ===== */
+/* 关键：padding-right 必须 >= drop-down width，否则下拉箭头区会侵入文字区。
+   v4.10.1 误设 padding-right:10 < drop-down:30，箭头往左多占 20px → 压字。
+   现 padding-right:38 > drop-down:32，文字止于 width-38，分隔线在 width-32，
+   留 6px 间隙，箭头(12px+margin)居中于 32px 区内，任何长度文字都不压线。 */
 QComboBox {{
     background: {p['INPUT']}; color: {p['TEXT']};
     border: 1px solid {p['BORDER_STRONG']}; border-radius: 9px;
-    padding: 6px 10px 6px 12px; min-height: 20px;
+    padding: 6px 38px 6px 12px; min-height: 20px;
     selection-background-color: {p['PRIMARY_SOFT']}; selection-color: {p['PRIMARY']};
 }}
 QComboBox:hover {{ border: 1px solid {p['PRIMARY']}; background: {p['CARD']}; }}
 QComboBox:focus, QComboBox:on {{ border: 1.5px solid {p['PRIMARY']}; }}
 QComboBox::drop-down {{
     subcontrol-origin: padding; subcontrol-position: center right;
-    width: 30px; border: none; border-left: 1px solid {p['BORDER']};
+    width: 32px; border: none; border-left: 1px solid {p['BORDER']};
     background: transparent;
 }}
 QComboBox:hover::drop-down {{ border-left: 1px solid {p['PRIMARY']}; }}
 QComboBox::down-arrow {{
-    image: url("{_chev}"); width: 12px; height: 12px; margin-right: 9px;
+    image: url("{_chev}"); width: 12px; height: 12px;
 }}
 QComboBox:hover::down-arrow, QComboBox:on::down-arrow {{
     image: url("{_chev_h}");
