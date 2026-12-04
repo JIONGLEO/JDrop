@@ -54,6 +54,9 @@ class Ctl(http.server.BaseHTTPRequestHandler):
                 out["data"] = be.mobile.new_pair_code()
             elif cmd == "confirm_trust":
                 out["data"] = {"confirmed": be.federation.confirm_trust(req["gw_id"])}
+            elif cmd == "set_cfg":
+                be.cfg[req["key"]] = req["value"]
+                out["data"] = {"ok": True, "value": be.cfg.get(req["key"])}
             elif cmd == "trust":
                 out["data"] = {k: bool(v.get("confirmed")) for k, v in be.federation.trust.items()}
             elif cmd == "directory":

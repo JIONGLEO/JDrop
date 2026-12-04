@@ -545,14 +545,33 @@ def integration():
         code2 = A.cmd("pair_peek")["data"]["code"]
         check("I10 凭证复用不作废展示中的二维码", code1 == code2)
 
-        # I11 网关信任须双方确认
+        # I11 网关信任：关闭自动互信时须双方确认（安全不变量）
+        # V4.10：lan_auto_trust 默认开，同网段自动互信。用全新节点，从建链
+        # 之初即关闭自动互信，验证手动确认路径仍强制——未确认不得自动受信。
+        D = GW(itmp, "I11off1")
+        E = GW(itmp, "I11off2")
+        D.cmd("set_cfg", key="lan_auto_trust", value=False)
+        E.cmd("set_cfg", key="lan_auto_trust", value=False)
+        D.cmd("add_peer", ip="127.0.0.1", port=E.port)
+        E.cmd("add_peer", ip="127.0.0.1", port=D.port)
         time.sleep(6)   # 等 _loop offer
-        trust_a = A.cmd("trust")["data"]
-        check("I11 对端未确认时本机不自动受信", not trust_a.get(B.did), str(trust_a))
-        B.cmd("confirm_trust", gw_id=A.did)
+        trust_d = D.cmd("trust")["data"]
+        check("I11 关闭自动互信+对端未确认时本机不自动受信", not trust_d.get(E.did), str(trust_d))
+        E.cmd("confirm_trust", gw_id=D.did)
         time.sleep(6)
-        trust_a = A.cmd("trust")["data"]
-        check("I11 对端确认后本机落库信任", bool(trust_a.get(B.did)), str(trust_a))
+        trust_d = D.cmd("trust")["data"]
+        check("I11 对端确认后本机落库信任", bool(trust_d.get(E.did)), str(trust_d))
+        D.stop(); E.stop()
+        # V4.10 新增：开启自动互信时，回环地址仍不自动互信（锁定回环排除）
+        A.cmd("set_cfg", key="lan_auto_trust", value=True)
+        C = GW(itmp, "autoC")
+        C.cmd("set_cfg", key="lan_auto_trust", value=True)
+        C.cmd("add_peer", ip="127.0.0.1", port=A.port)
+        A.cmd("add_peer", ip="127.0.0.1", port=C.port)
+        time.sleep(7)
+        check("I11 回环地址不因自动互信而受信",
+              not A.cmd("trust")["data"].get(C.did), str(A.cmd("trust")["data"]))
+        C.stop()
 
         # I12 对话文字投递到网页设备
         A.cmd("compose_text", targets=[pa["device_id"]], text="hello-phone")

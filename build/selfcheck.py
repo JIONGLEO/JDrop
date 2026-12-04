@@ -13,7 +13,7 @@ from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
 DIST = BASE / "dist"
-VERSION = sys.argv[1] if len(sys.argv) > 1 else "4.10.0.4"
+VERSION = sys.argv[1] if len(sys.argv) > 1 else "4.10.0.0"
 FAIL = []
 
 
@@ -55,11 +55,19 @@ def vt(s: str) -> tuple:
     return tuple(nums)
 
 
+def vt_tuple(t: tuple) -> tuple:
+    nums = list(t)
+    while len(nums) > 1 and nums[-1] == 0:
+        nums.pop()
+    return tuple(nums)
+
+
 want = vt(VERSION)
 for name in ("JDrop.exe", "JDropLauncher.exe"):
     v = pe_version(DIST / name)
     # V4.9.8：tag 版号（三段）与 PE 四元组等价比较（尾部 .0 归一）
-    ok = v == want or v == want + (0,)
+    # V4.10：PE 与期望都做尾部零归一，避免 4.10.0.0→(4,10) 与 (4,10,0,0) 不等
+    ok = vt_tuple(v) == want
     print(("PASS" if ok else "FAIL"), name, "PE", v, "expect", want)
     if not ok:
         FAIL.append(name)

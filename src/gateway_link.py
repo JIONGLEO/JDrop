@@ -68,13 +68,23 @@ class GatewayLink:
 
     def _same_lan(self, ip: str) -> bool:
         """V4.10-beta4：判断对端 IP 是否与本机某网卡处于同一子网。
-        仅同网段才自动互信；跨网关/远程仍走手动确认（保留 V4.9.5 安全加固）。"""
+        仅同网段才自动互信；跨网关/远程仍走手动确认（保留 V4.9.5 安全加固）。
+
+        V4.10 正式版修复：显式排除回环 / 链路本地 / 组播地址——回环网卡常被
+        枚举进 interfaces，若不排除会把 127.0.0.1 误判为"同网段"而自动互信，
+        既违背"局域网其他设备"的本意，也破坏 I11 信任安全不变量。"""
         try:
             addr = ipaddress.ip_address(ip)
         except ValueError:
             return False
+        if addr.is_loopback or addr.is_link_local or addr.is_multicast \
+                or addr.is_unspecified:
+            return False
         for card in getattr(self.ctx.discovery, "interfaces", ()) or ():
             try:
+                local = ipaddress.ip_address(card["IP"])
+                if local.is_loopback or local.is_link_local:
+                    continue
                 net = ipaddress.ip_network(
                     f"{card['IP']}/{card.get('Prefix') or 24}", strict=False)
                 if addr in net:

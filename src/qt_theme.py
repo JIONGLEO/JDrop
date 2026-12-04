@@ -278,14 +278,15 @@ QSpinBox::down-button, QDoubleSpinBox::down-button {{ width: 0; border: none; }}
 QComboBox {{
     background: {p['INPUT']}; color: {p['TEXT']};
     border: 1px solid {p['BORDER_STRONG']}; border-radius: 9px;
-    padding: 6px 34px 6px 12px; min-height: 20px;
+    padding: 6px 40px 6px 12px; min-height: 20px;
+    spacing: 0px;
     selection-background-color: {p['PRIMARY_SOFT']}; selection-color: {p['PRIMARY']};
 }}
 QComboBox:hover {{ border: 1px solid {p['PRIMARY']}; background: {p['CARD']}; }}
 QComboBox:focus, QComboBox:on {{ border: 1.5px solid {p['PRIMARY']}; }}
 QComboBox::drop-down {{
-    subcontrol-origin: padding; subcontrol-position: top right;
-    width: 28px; border: none; border-left: 1px solid {p['BORDER']};
+    subcontrol-origin: margin; subcontrol-position: center right;
+    width: 26px; border: none; border-left: 1px solid {p['BORDER']};
     background: transparent;
 }}
 QComboBox:hover::drop-down {{ border-left: 1px solid {p['PRIMARY']}; }}
