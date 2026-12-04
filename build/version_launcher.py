@@ -1,16 +1,16 @@
 ﻿# -*- mode: python ; coding: utf-8 -*-
 VSVersionInfo(
-    ffi=FixedFileInfo(filevers=(4, 10, 0, 3), prodvers=(4, 10, 0, 3), mask=0x3F,
+    ffi=FixedFileInfo(filevers=(4, 10, 0, 4), prodvers=(4, 10, 0, 4), mask=0x3F,
                       flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
     kids=[
         StringFileInfo([StringTable(u'080404B0', [
             StringStruct(u'CompanyName', u'小囧同学'),
             StringStruct(u'FileDescription', u'JDrop 启动器 / 更新器'),
-            StringStruct(u'FileVersion', u'4.10.0.3'),
+            StringStruct(u'FileVersion', u'4.10.0.4'),
             StringStruct(u'LegalCopyright', u'Copyright © 2026 小囧同学'),
             StringStruct(u'OriginalFilename', u'JDropLauncher.exe'),
             StringStruct(u'ProductName', u'JDropLauncher'),
-            StringStruct(u'ProductVersion', u'4.10.0.3'),
+            StringStruct(u'ProductVersion', u'4.10.0.4'),
         ])]),
         VarFileInfo([VarStruct(u'Translation', [0x0804, 0x04B0])]),
     ],

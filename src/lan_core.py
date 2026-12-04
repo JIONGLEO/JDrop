@@ -71,13 +71,13 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.10.0-beta3"
+APP_VERSION = "V4.10.0-beta4"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
 NOTIFY_TTL_MS = 4500
 
-CHUNK_SIZE = 2 * 1024 * 1024          # 2 MiB 分块
+CHUNK_SIZE = 4 * 1024 * 1024          # V4.10-beta4：2→4 MiB 分块，减少 syscall 提升局域网吞吐
 MAX_CONCURRENT_TARGETS = 4            # 接收人维度并发
 GRANT_TTL = 300                       # 单次授权有效期 5 分钟（规范 2.3 默认）
 REQUEST_TTL = 300                     # 申请有效期 5 分钟
@@ -203,6 +203,14 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.10.0-beta4", "2026-12-04", [
+        "手机网页设备页优化：展开/收起改为精致的分区标题条（含数量徽标），在线/历史分组逻辑与空态提示重做。",
+        "局域网设备默认互信：同一局域网内 JDrop 电脑自动加入可信接收目标，无需手动授权确认；保留接收策略与撤销入口。",
+        "传输稳定性与速度提升：分块 2MiB→4MiB 减少 syscall、下载推流 1MB、接收元数据 2s 节流与后台哈希校验，长传与多目标更稳更快。",
+        "macOS 版优化：覆盖安装自动替换旧 .app 并自动进入「应用程序」目录、启动即用新版；深度瘦身移除未用 Qt 模块/翻译/旧代码，包体显著减小。",
+        "全局 UI 自检精修：下拉、单选/复选、卡片、按钮状态与间距统一复核，深色/浅色一致性提升。",
+        "本轮为 4.10 正式版发布前最后一次 beta；两端后续短期内不再频繁更新。",
+    ]),
     ("V4.10.0-beta3", "2026-12-03", [
         "记录页筛选修复：筛选下拉与日期框随消息页签正常显示、点击生效；下拉控件主题化重做（圆角/边框/箭头随明暗主题）。",
         "消息右键菜单增强：新增删除本条、批量删除（多选）、全部清除，保留复制；危险操作二次确认。",
@@ -747,6 +755,8 @@ def load_config() -> dict:
         "nickname": _str(raw.get("nickname"), ""),
         "auto_start": _bool(raw.get("auto_start"), True),
         "include_virtual_interfaces": _bool(raw.get("include_virtual_interfaces"), False),
+        # V4.10-beta4：同网段设备默认互信，无需手动授权
+        "lan_auto_trust": _bool(raw.get("lan_auto_trust"), True),
         "avatar_id": avatar_id,
         "eye_color_id": eye_color_id,
         "profile_revision": int(raw.get("profile_revision", 0) or 0),

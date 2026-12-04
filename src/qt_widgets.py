@@ -234,6 +234,20 @@ def badge_label(text: str = "", kind: str = "badge") -> QLabel:
     return lbl
 
 
+class ClickableFrame(QFrame):
+    """V4.10-beta4：整行可点击的 QFrame（发 clicked 信号），用于分区标题条。"""
+    clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(e)
+
+
 def status_pill(text: str) -> QLabel:
     from qt_theme import status_pill as _sp
     lbl = QLabel(text)

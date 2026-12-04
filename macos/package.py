@@ -1,10 +1,14 @@
-﻿"""JDrop V4.9.9.1 macOS .app 组装（可在任意平台执行）。
+﻿"""JDrop V4.10.0-beta4 macOS .app 组装（可在任意平台执行）。
 
 V4.8.4 起改为「原生运行时 + 脚本启动器」方案：
 - Python 3.13 原生运行时来自 python-build-standalone（install_only，可重定位）；
 - PySide6-Essentials / shiboken6 / pillow / segno 使用官方 universal2 / mac 轮子；
 - 启动器为 POSIX shell 脚本（CFBundleExecutable），无需跨平台编译 C；
 - 产物为 .app 的 ZIP，macOS 14+，arm64 与 x86_64 分别组装。
+V4.10-beta4：① 容量瘦身——打包仅含 Qt 运行时可达模块，剔除 Tk 旧栈
+（lan_drop/flat_widgets/ui_components/ui_icons/ui_theme/mac_platform）与
+死代码（qt_pages_message/qt_chat_model）及 Windows 专用 installer/launcher；
+② 覆盖安装——首次运行自动把 .app 移入 /Applications 并替换旧版、就地重启。
 署名：小囧同学
 """
 import ast
@@ -22,16 +26,46 @@ from PIL import Image
 
 BASE = Path(__file__).resolve().parents[1]
 DEPS = BASE / "build/mac/deps"
-VERSION = "4.9.9.1"
+VERSION = "4.10.0.4"
 TITLE = "JDrop · 局域网传输助手"
 SHORT_TITLE = "JDrop"
 EXEC_NAME = "JDrop"
 NAME = f"JDrop_V{VERSION}"
 
+# V4.10-beta4 瘦身：Qt 运行时（qt_app 可达闭包）不需要的模块，打包时排除。
+# 源码仍保留（旧测试依赖），仅不进 .app，零运行时风险。
+EXCLUDE_SRC = {
+    "lan_drop", "flat_widgets", "ui_components", "ui_icons", "ui_theme",
+    "mac_platform", "qt_pages_message", "qt_chat_model", "installer", "launcher",
+}
+
 LAUNCHER = """#!/bin/bash
 # JDrop 启动器：定位 Resources 内原生运行时并拉起主程序
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RES="$HERE/../Resources"
+
+# V4.10-beta4：安装自动进入「应用程序」——若本 .app 不在 /Applications 且可写，
+# 自动复制到 /Applications（覆盖同名旧版）并从那里重启，用户无需手动拖拽。
+APP_PATH="$(cd "$HERE/../.." && pwd)"
+APP_NAME="$(basename "$APP_PATH")"
+case "$APP_PATH" in
+  /Applications/*) : ;;                       # 已在应用程序目录，正常启动
+  *)
+    DEST="/Applications/$APP_NAME"
+    if [ -w /Applications ] && [ -d "$APP_PATH" ]; then
+      if [ -d "$DEST" ]; then rm -rf "$DEST.tmp" 2>/dev/null; fi
+      if cp -R "$APP_PATH" "$DEST.tmp" 2>/dev/null; then
+        if [ -d "$DEST" ]; then mv "$DEST" "$DEST.old" 2>/dev/null; fi
+        mv "$DEST.tmp" "$DEST" 2>/dev/null && rm -rf "$DEST.old" 2>/dev/null
+        # 就地从新版重启（open 会用 LaunchServices 解析到 /Applications 副本）
+        open "$DEST" 2>/dev/null && exit 0
+      else
+        rm -rf "$DEST.tmp" 2>/dev/null
+      fi
+    fi
+    ;;
+esac
+
 export PYTHONHOME="$RES/runtime"
 export PYTHONPATH="$RES/runtime/lib/python3.13/site-packages:$RES/src"
 export QT_MAC_WANTS_LAYER=1
@@ -77,6 +111,9 @@ def package(arch):
             im.convert("RGBA").save(icon, format="ICNS")
         put("Resources/JDrop.icns", icon.getvalue())
         for file in sorted((BASE / "src").glob("*.py")):
+            # V4.10-beta4 瘦身：仅打包 Qt 运行时可达模块，排除 Tk 旧栈与死代码
+            if file.stem in EXCLUDE_SRC:
+                continue
             content = file.read_bytes()
             ast.parse(content)
             put("Resources/src/" + file.name, content)

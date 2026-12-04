@@ -68,6 +68,7 @@ class DevicesPage(QWidget):
         self.win = win
         self.be = win.be
         self._theme = "light"
+        self._hist_expanded = False   # V4.10-beta4：历史离线默认折叠
         outer = QVBoxLayout(self)
         outer.setContentsMargins(28, 20, 28, 16)
         outer.setSpacing(12)
@@ -139,24 +140,21 @@ class DevicesPage(QWidget):
 
         c2, cl2 = card("手机网页设备", "扫码接入的手机浏览器；历史离线设备默认折叠，可查看详情或撤销授权")
         lay.addWidget(c2)
-        # V4.10-beta3：手机网页设备重做卡片式（红绿灯点 + 信息 + 操作按钮直出），
-        # 替代 QListWidget 文本行 + 点击弹菜单（beta2 样式与整体设计脱节）
-        self.web_fold_btn = button("展开历史离线设备", "ghost", fixed_width=190)
-        self.web_fold_btn.setCheckable(True)
-        self.web_fold_btn.toggled.connect(self._toggle_web_fold)
-        cl2.addWidget(self.web_fold_btn, 0, Qt.AlignLeft)
-        self.web_scroll = QScrollArea()
-        self.web_scroll.setWidgetResizable(True)
-        self.web_scroll.setFrameShape(QFrame.NoFrame)
+        # V4.10-beta4：分区标题条重做——在线/历史各带箭头与数量徽标，
+        # 整行可点展开收起，替代 beta3 光秃秃的 ghost 按钮
+        self.web_online_hdr = self._make_section_header("在线设备", 0, expandable=False)
+        cl2.addWidget(self.web_online_hdr)
         self.web_host = QWidget()
         self.web_lay = QVBoxLayout(self.web_host)
-        self.web_lay.setContentsMargins(0, 4, 0, 4)
+        self.web_lay.setContentsMargins(0, 2, 0, 4)
         self.web_lay.setSpacing(8)
-        self.web_scroll.setWidget(self.web_host)
-        cl2.addWidget(self.web_scroll)
+        cl2.addWidget(self.web_host)
+        self.web_hist_hdr = self._make_section_header("历史离线设备", 0, expandable=True)
+        self.web_hist_hdr.clicked.connect(self._toggle_web_fold)
+        cl2.addWidget(self.web_hist_hdr)
         self.web_hist_host = QWidget()
         self.web_hist_lay = QVBoxLayout(self.web_hist_host)
-        self.web_hist_lay.setContentsMargins(0, 4, 0, 4)
+        self.web_hist_lay.setContentsMargins(0, 2, 0, 0)
         self.web_hist_lay.setSpacing(8)
         self.web_hist_host.hide()
         cl2.addWidget(self.web_hist_host)
@@ -274,6 +272,11 @@ class DevicesPage(QWidget):
         self._theme = theme
         self.member_view._theme_name = theme
         self.member_view.viewport().update()
+        # V4.10-beta4：分区标题条随主题重涂
+        for hdr in (getattr(self, "web_online_hdr", None),
+                    getattr(self, "web_hist_hdr", None)):
+            if hdr is not None:
+                self._style_section_header(hdr)
         self.refresh_web_devices()
 
     def showEvent(self, e):
@@ -338,10 +341,58 @@ class DevicesPage(QWidget):
             self.web_hist_lay.addWidget(lb)
         for s in hist:
             self.web_hist_lay.addWidget(self._web_card(s, p, online_state=False))
-        self.web_fold_btn.setText(f"展开历史离线设备（{len(hist)}）"
-                                  if not self.web_fold_btn.isChecked()
-                                  else f"收起历史离线设备（{len(hist)}）")
-        self.web_hist_host.setVisible(self.web_fold_btn.isChecked())
+        # V4.10-beta4：分区标题条数量与箭头随状态更新
+        self._set_section_count(self.web_online_hdr, len(online))
+        self._set_section_count(self.web_hist_hdr, len(hist))
+        self.web_hist_host.setVisible(self._hist_expanded)
+        self._set_section_chevron(self.web_hist_hdr, self._hist_expanded)
+
+    def _make_section_header(self, title: str, count: int, expandable: bool):
+        """V4.10-beta4：可点击分区标题条（箭头 + 标题 + 数量徽标）。"""
+        from qt_widgets import ClickableFrame
+        hdr = ClickableFrame()
+        hdr.setObjectName("sechdr")
+        hl = QHBoxLayout(hdr)
+        hl.setContentsMargins(4, 6, 4, 6)
+        hl.setSpacing(8)
+        chevron = QLabel("▾" if expandable else "")
+        chevron.setObjectName("sec_chevron")
+        chevron.setFixedWidth(14)
+        chevron.setAlignment(Qt.AlignCenter)
+        title_lbl = QLabel(title)
+        title_lbl.setObjectName("sec_title")
+        badge = QLabel(str(count))
+        badge.setObjectName("sec_badge")
+        badge.setAlignment(Qt.AlignCenter)
+        hl.addWidget(chevron)
+        hl.addWidget(title_lbl)
+        hl.addWidget(badge)
+        hl.addStretch(1)
+        hdr._chevron = chevron
+        hdr._title = title_lbl
+        hdr._badge = badge
+        hdr._expandable = expandable
+        if not expandable:
+            hdr.setCursor(Qt.ArrowCursor)
+        self._style_section_header(hdr)
+        return hdr
+
+    def _style_section_header(self, hdr):
+        p = palette(self._theme)
+        hdr.setStyleSheet(
+            f"QFrame#sechdr {{ background: transparent; }}"
+            f"QLabel#sec_title {{ color: {p['TEXT']}; font-size: 13px; font-weight: 600; }}"
+            f"QLabel#sec_chevron {{ color: {p['TEXT_2']}; font-size: 13px; }}"
+            f"QLabel#sec_badge {{ color: {p['PRIMARY']}; background: {p['PRIMARY_SOFT']};"
+            f"font-size: 11px; font-weight: 600; border-radius: 9px; padding: 1px 8px; }}")
+
+    def _set_section_count(self, hdr, n: int):
+        hdr._badge.setText(str(n))
+        hdr._badge.setVisible(True)
+
+    def _set_section_chevron(self, hdr, expanded: bool):
+        # 展开=▾（向下），收起=▸（向右）
+        hdr._chevron.setText("▾" if expanded else "▸")
 
     def _web_card(self, s: dict, p: dict, online_state: bool) -> QFrame:
         """V4.10-beta3：网页设备卡片——红绿灯 + 名称/平台/IP + 操作按钮直出。"""
@@ -383,11 +434,11 @@ class DevicesPage(QWidget):
         hl.addWidget(b4)
         return c
 
-    def _toggle_web_fold(self, on: bool):
-        self.web_hist_host.setVisible(on)
-        n = self.be.mobile.snapshot()
-        cnt = sum(1 for x in n if not x["online"])
-        self.web_fold_btn.setText("收起历史离线设备" if on else f"展开历史离线设备（{cnt}）")
+    def _toggle_web_fold(self):
+        """V4.10-beta4：整行标题条点击切换历史离线展开/收起。"""
+        self._hist_expanded = not self._hist_expanded
+        self.web_hist_host.setVisible(self._hist_expanded)
+        self._set_section_chevron(self.web_hist_hdr, self._hist_expanded)
 
     def _web_detail_text(self, s: dict) -> str:
         """V4.10：设备详情文本（只读展示，不含授权令牌/凭证）。"""

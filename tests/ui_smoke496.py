@@ -90,8 +90,8 @@ step("设备页-搜索过滤", lambda: (win.devices_page.dev_search.setText("不
                                  win.devices_page.refresh_all(),
                                  win.devices_page.dev_search.clear()))
 step("设备页-本机卡片刷新", lambda: win.devices_page.refresh_self_card())
-step("设备页-历史折叠", lambda: (win.devices_page.web_fold_btn.setChecked(True),
-                                 win.devices_page.web_fold_btn.setChecked(False)))
+step("设备页-历史折叠", lambda: (win.devices_page._toggle_web_fold(),
+                                 win.devices_page._toggle_web_fold()))
 step("设备页-网络诊断入口", lambda: None)  # diagnose 需真实线程，仅入口渲染已覆盖
 step("设备页-在线手机渲染", lambda: (
     setattr(be.mobile, "snapshot",

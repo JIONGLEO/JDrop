@@ -17,6 +17,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -292,12 +293,7 @@ class UpdateChecker:
         if self.state != "ready" or not Path(self.downloaded_path).is_file():
             return False, "更新包尚未下载完成"
         if sys.platform == "darwin":
-            try:
-                subprocess.Popen(["open", "-R", self.downloaded_path])
-                return True, ("更新包已下载并校验完成，已在访达中定位。"
-                              "请解压后将新 JDrop.app 拖入「应用程序」替换旧版")
-            except Exception as e:
-                return False, f"打开访达失败：{e}（ZIP 位置：{self.downloaded_path}）"
+            return self._mac_apply_and_restart()
         launcher = d / "JDropLauncher.exe"
         target = d / "JDrop.exe"
         # 写 pending.json：更新器据此复核 SHA256；若更新中途失败，
@@ -322,6 +318,73 @@ class UpdateChecker:
         except Exception as e:
             return False, f"启动更新器失败：{e}"
         return True, "正在更新，程序即将重启"
+
+    def _mac_apply_and_restart(self) -> tuple:
+        """V4.10-beta4：macOS 覆盖安装——解压新版 .app 并就地替换
+        /Applications 中的旧版，然后从新版重启。任一步失败回退为
+        Finder 显示 ZIP 手动替换。需真机验证。"""
+        zip_path = Path(self.downloaded_path)
+        # 定位当前运行的 .app 包路径
+        app_path = None
+        try:
+            parts = Path(__file__).resolve().parts
+            for i, seg in enumerate(parts):
+                if seg.endswith(".app"):
+                    app_path = Path(*parts[:i + 1])
+                    break
+        except Exception:
+            app_path = None
+        try:
+            import tempfile
+            import zipfile as _zf
+            tmp = Path(tempfile.mkdtemp(prefix="jdrop_upd_"))
+            with _zf.ZipFile(zip_path) as z:
+                z.extractall(tmp)
+            new_app = next(tmp.glob("*.app"), None)
+            if new_app is None:
+                raise FileNotFoundError("更新包内未找到 .app")
+            # 保留旧版可执行权限位（shell 启动器）
+            exe = new_app / "Contents" / "MacOS"
+            if exe.is_dir():
+                for f in exe.iterdir():
+                    try:
+                        f.chmod(0o755)
+                    except OSError:
+                        pass
+            if app_path is not None and app_path.is_dir() and os.access(str(app_path.parent), os.W_OK):
+                old = app_path.with_suffix(".app.old")
+                try:
+                    if old.exists():
+                        shutil.rmtree(old, ignore_errors=True)
+                    os.rename(app_path, old)
+                    shutil.copytree(new_app, app_path, symlinks=True)
+                    shutil.rmtree(old, ignore_errors=True)
+                    final = app_path
+                except OSError:
+                    # 回滚：旧版若已改名则恢复
+                    if old.exists() and not app_path.exists():
+                        os.rename(old, app_path)
+                    raise
+            else:
+                # 无权限就地替换（如从 DMG/下载运行）：放到 /Applications
+                dest = Path("/Applications") / new_app.name
+                if os.access("/Applications", os.W_OK):
+                    final = dest
+                    if dest.exists():
+                        shutil.rmtree(dest, ignore_errors=True)
+                    shutil.copytree(new_app, dest, symlinks=True)
+                else:
+                    raise PermissionError("/Applications 不可写")
+            shutil.rmtree(tmp, ignore_errors=True)
+            subprocess.Popen(["open", str(final)])
+            return True, "更新完成，正在重启新版 JDrop。"
+        except Exception as e:
+            try:
+                subprocess.Popen(["open", "-R", str(zip_path)])
+            except Exception:
+                pass
+            return True, (f"自动覆盖未成功（{type(e).__name__}），已在访达中定位更新包。"
+                          "请解压后将新 JDrop.app 拖入「应用程序」替换旧版。")
 
     def open_release_page(self):
         url = self.latest.get("html_url") or RELEASES_PAGE

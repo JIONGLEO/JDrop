@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import math
 import secrets
@@ -61,6 +62,36 @@ class GatewayLink:
     def _persist(self):
         core.save_json_atomic(TRUST_PATH, self.trust)
 
+    def _lan_auto_trust(self) -> bool:
+        """V4.10-beta4：默认开启同网段设备自动互信（无需手动授权）。"""
+        return bool(self.ctx.cfg.get("lan_auto_trust", True))
+
+    def _same_lan(self, ip: str) -> bool:
+        """V4.10-beta4：判断对端 IP 是否与本机某网卡处于同一子网。
+        仅同网段才自动互信；跨网关/远程仍走手动确认（保留 V4.9.5 安全加固）。"""
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        for card in getattr(self.ctx.discovery, "interfaces", ()) or ():
+            try:
+                net = ipaddress.ip_network(
+                    f"{card['IP']}/{card.get('Prefix') or 24}", strict=False)
+                if addr in net:
+                    return True
+            except (ValueError, KeyError, TypeError):
+                continue
+        return False
+
+    def _auto_trust(self, gw_id: str, name: str, fp: str, secret: str) -> None:
+        """V4.10-beta4：同网段自动落库信任（发起/应答两侧对称执行）。"""
+        with self.lock:
+            self.trust[gw_id] = {"name": name, "fp": fp, "secret": secret,
+                                 "confirmed": True, "auto": True,
+                                 "confirmed_at": time.time()}
+            self._persist()
+
+
     def _pick_secret(self, gw_id: str, received_secret: str) -> str:
         """V4.9.5：双方互发 offer 时各自持有两个候选 secret，
         按设备 ID 字典序确定性选取同一个（小 ID 方的提议优先），
@@ -89,7 +120,7 @@ class GatewayLink:
                 return True
         return False
 
-    def _offer(self, peer: dict):
+    def _offer(self, peer: dict, auto: bool = False):
         with self.lock:
             secret = self._proposed.setdefault(peer["id"], secrets.token_urlsafe(32))
         payload = {"gw_id": self.ctx.cfg["device_id"], "name": self.ctx.host_name,
@@ -246,12 +277,14 @@ class GatewayLink:
                     if self.trusted(peer["id"]):
                         self._sync(peer)
                     else:
-                        if peer["id"] not in self._trust_asked:
+                        # V4.10-beta4：同网段设备默认互信，不弹手动授权提示
+                        auto = self._lan_auto_trust() and self._same_lan(peer.get("ip", ""))
+                        if not auto and peer["id"] not in self._trust_asked:
                             self._trust_asked.add(peer["id"])
                             self.ctx.event_queue.put({
                                 "type": "gw_trust_request", "gw_id": peer["id"],
                                 "name": peer.get("name", ""), "fp": peer.get("fp", "")})
-                        self._offer(peer)   # 待对方确认期间持续重试，确认后落库
+                        self._offer(peer, auto=auto)   # 待对方确认期间持续重试，确认后落库
             except Exception as e:
                 core.log_crash("gw_loop", e)
 
@@ -376,6 +409,18 @@ class GatewayLink:
                     # V4.9.5：携带已采纳 secret，发起方直接采用，两侧必然一致
                     j(200, {"ok": True, "data": {"state": "trusted",
                                                  "secret": t["secret"]}})
+                    return
+                # V4.10-beta4：同网段自动互信——指纹已验证，直接采纳对端提议
+                # secret 落库信任，无需本机用户手动确认（跨网段仍走 pending）
+                peer_ip = handler.client_address[0]
+                if self._lan_auto_trust() and self._same_lan(peer_ip):
+                    sec = str(body.get("secret", "")) or secrets.token_urlsafe(32)
+                    self.trust[gw_id] = {"name": str(body.get("name", "")),
+                                         "fp": str(body.get("fp", "")),
+                                         "secret": sec, "confirmed": True,
+                                         "auto": True, "confirmed_at": time.time()}
+                    self._persist()
+                    j(200, {"ok": True, "data": {"state": "trusted", "secret": sec}})
                     return
                 self.pending_offer[gw_id] = {"secret": str(body.get("secret", "")),
                                              "fp": str(body.get("fp", "")),
