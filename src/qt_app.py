@@ -706,6 +706,31 @@ def main() -> int:
                     win.switch(k)
                     app.processEvents()
                     win.grab().save(str(outdir / f"selftest_{fname}.png"))
+                # V4.11.0-beta1：真实 EXE 里抓取“扫码地址”下拉，用带长网卡名的
+                # 数据验证 elide-to-fit 是否消除了溢出触发的蓝色 ▼（用户要求产物级实测）
+                try:
+                    hp = win.home_page
+                    hp._fill_addresses([
+                        ("172.31.224.1", "vEthernet (WSL)"),
+                        ("192.168.121.183", "Wi-Fi"),
+                        ("10.0.0.5", "以太网 2 (Realtek Gaming 2.5GbE Controller)"),
+                    ])
+                    app.processEvents(); app.processEvents()
+                    hp.addr_combo.grab().save(str(outdir / "selftest_addr_combo.png"))
+                    diag["addr_combo_count"] = hp.addr_combo.count()
+                except Exception as e:
+                    diag["addr_combo_err"] = repr(e)[:300]
+                # 设备页 web 区客观计数（定位“两个暂无框”）
+                try:
+                    dp = win.devices_page
+                    win.switch("devices")
+                    app.processEvents(); app.processEvents()
+                    diag["web_sessions"] = len(win.be.mobile.snapshot())
+                    diag["web_online_items"] = dp.web_lay.count()
+                    diag["web_hist_items"] = dp.web_hist_lay.count()
+                    diag["web_hist_hdr_vis"] = dp.web_hist_hdr.isVisible()
+                except Exception as e:
+                    diag["dev_diag_err"] = repr(e)[:200]
                 dlg = ChangelogDialog(win.theme_name, win)
                 dlg.resize(680, 620)
                 dlg.show()
@@ -745,6 +770,11 @@ def main() -> int:
                     diag["disk_err"] = repr(e)[:200]
             except Exception as e:
                 diag["pil_fatal"] = repr(e)[:200]
+            try:
+                (out_path.parent / "selftest_diag.json").write_text(
+                    json.dumps(diag, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
             try:
                 out_path.write_text(
                     "OK" if (diag["qt_logo_ok"] and diag["pages_ok"])

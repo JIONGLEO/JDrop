@@ -71,7 +71,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.10.2"
+APP_VERSION = "V4.11.0.1"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
@@ -203,6 +203,11 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.11.0-beta1", "2026-12-07", [
+        "下拉框蓝色箭头遮挡文字——找到并修复真正根因：当条目显示文本长于下拉框可见宽度时，Qt 会在文本溢出处额外绘制一个原生实心箭头(▼)，与右侧样式箭头(⌄)并存并压字（此前几版只调 padding 未触及此溢出机制，故反复未愈）。现对「扫码地址」下拉压缩显示文本（半角分隔 + 截断网卡别名，完整信息进 tooltip）并设最小宽度，杜绝溢出。",
+        "手机网页设备页排版与 UI 优化：空状态改为居中虚线占位卡片（明确层级，不再是裸左对齐文本），分区标题条增加底部分隔线强化层级。",
+        "删除旧 PIL 风格头像牛/羊/老鹰/鲨鱼（无官方资产），头像库仅保留 20 款官方新设计；历史选择自动映射到相近官方形象（牛→熊猫、羊→考拉、鹰→猫头鹰、鲨鱼→企鹅）。",
+    ]),
     ("V4.10.2", "2026-12-04", [
         "下拉框文字被蓝色箭头遮挡——彻底修复。根因：v4.10.1 的 padding-right(10px) 小于下拉区宽度(30px)，箭头区向左多占约 20px 压在文字上。现 padding-right(38px) 大于下拉区(32px) 并留 6px 间隙。用 Qt 自身 subControlRect 几何校验：主题/方向/地址三个下拉文字区右边界与箭头左边界均有约 39px 间隙，任何长度文字都不压线。",
         "双平台发布（Windows 安装版 + macOS 双架构）。",

@@ -1,4 +1,4 @@
-# 构建产物
+﻿# 构建产物
 build/work/
 build/work_launcher/
 build/work_setup/
@@ -37,3 +37,8 @@ tests/reg_*.log
 tests/*run*.log
 build_v49*.log
 
+
+# V4.11: 诊断生成的测试截图/临时目录不入库
+tests/*.png
+tests/_*.png
+tests/tmp_*/

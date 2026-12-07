@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """qt_pages_message —— V4.8.0 通信页。
 
 布局（微信 PC 式）：
@@ -33,7 +33,7 @@ import qt_icons
 import qt_theme
 from qt_theme import palette
 from qt_widgets import (Avatar, button, icon_button, set_tool_icon, SearchBox, badge_label,
-                        Toast, EmptyState, hline, SettingRow, clear_layout, elide, fmt_time)
+                        Toast, EmptyState, hline, SettingRow, clear_layout, elide, fmt_time, Combo)
 from qt_models import conversation_view, ConversationModel
 from qt_chat_model import chat_view, ChatModel
 from qt_backend import (load_requests, save_requests, create_grant, http_post_json, save_config,
@@ -288,12 +288,12 @@ class GlobalRecordView(QFrame):
         bl.setContentsMargins(20, 8, 16, 8)
         bl.setSpacing(8)
         bl.addWidget(QLabel("设备"))
-        self.dev_combo = QComboBox()
+        self.dev_combo = Combo()
         self.dev_combo.setMinimumWidth(150)
         self.dev_combo.currentIndexChanged.connect(lambda _: self.refresh_rows())
         bl.addWidget(self.dev_combo)
         bl.addWidget(QLabel("方向"))
-        self.dir_combo = QComboBox()
+        self.dir_combo = Combo()
         self.dir_combo.addItems(["全部", "收到的", "发出的"])
         self.dir_combo.currentIndexChanged.connect(lambda _: self.refresh_rows())
         bl.addWidget(self.dir_combo)

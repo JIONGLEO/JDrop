@@ -179,7 +179,17 @@ def _arrow_png(color: str) -> str:
     return fp
 
 
+_CURRENT_PALETTE: dict = {}
+
+
+def current_palette() -> dict:
+    """返回最近一次 build_qss 使用的调色板，供自绘控件(Combo 等)取主题色。"""
+    return _CURRENT_PALETTE or palette("light")
+
+
 def build_qss(p: dict) -> str:
+    global _CURRENT_PALETTE
+    _CURRENT_PALETTE = p
     f = FONT_UI
     _chev = _arrow_png(p["TEXT_2"]).replace("\\", "/")
     _chev_h = _arrow_png(p["PRIMARY"]).replace("\\", "/")
@@ -289,16 +299,12 @@ QComboBox:hover {{ border: 1px solid {p['PRIMARY']}; background: {p['CARD']}; }}
 QComboBox:focus, QComboBox:on {{ border: 1.5px solid {p['PRIMARY']}; }}
 QComboBox::drop-down {{
     subcontrol-origin: padding; subcontrol-position: center right;
-    width: 32px; border: none; border-left: 1px solid {p['BORDER']};
-    background: transparent;
+    width: 34px; border: none; border-left: 1px solid {p['BORDER']};
+    background: {p['INPUT']} url("{_chev}") no-repeat center center;
 }}
-QComboBox:hover::drop-down {{ border-left: 1px solid {p['PRIMARY']}; }}
-QComboBox::down-arrow {{
-    image: url("{_chev}"); width: 12px; height: 12px;
-}}
-QComboBox:hover::down-arrow, QComboBox:on::down-arrow {{
-    image: url("{_chev_h}");
-}}
+QComboBox:hover::drop-down {{ border-left: 1px solid {p['PRIMARY']}; background: {p['CARD']} url("{_chev_h}") no-repeat center center; }}
+QComboBox:focus::drop-down, QComboBox:on::drop-down {{ background: {p['CARD']} url("{_chev_h}") no-repeat center center; }}
+QComboBox::down-arrow {{ image: none; width: 0; height: 0; }}
 QComboBox:disabled {{ color: {p['TEXT_DISABLED']}; border-color: {p['BORDER']}; }}
 QComboBox QAbstractItemView {{
     background: {p['CARD']}; color: {p['TEXT']};

@@ -17,17 +17,29 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
                                QScrollArea, QStackedWidget, QProgressBar, QComboBox,
-                               QFileDialog, QInputDialog, QSizePolicy, QMenu, QLineEdit)
+                               QFileDialog, QInputDialog, QSizePolicy, QMenu, QLineEdit,
+                               QStyledItemDelegate)
 
 import lan_core as core
 import network_tools
 from qt_theme import palette
-from qt_widgets import (button, icon_button, status_pill, status_led, hline, avatar_pixmap)
+from qt_widgets import (button, icon_button, status_pill, status_led, hline, avatar_pixmap, Combo)
 from qt_mobile_dialog import qr_pixmap
 from qt_backend import human_size, save_config
 from lan_core import (create_grant, http_post_json, load_requests, save_requests)
 
 ACTIVE_STATES = ("排队", "等待同意", "等待接收", "发送中", "传输中", "已暂停", "校验中", "待发送")
+
+
+class _AddrPopupDelegate(QStyledItemDelegate):
+    """下拉列表里显示完整 'IP  网卡名'，而控件收起态只显示 IP。
+    完整文本存于 Qt.UserRole+5；控件 itemText 为纯 IP，杜绝长别名/分隔符
+    在窄控件里产生的 ClearType 彩色伪影与原生溢出箭头(▼)。"""
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        full = index.data(Qt.UserRole + 5)
+        if full:
+            option.text = full
 
 
 class _DeviceRow(QFrame):
@@ -360,7 +372,9 @@ class HomePage(QWidget):
         al = QLabel("扫码地址（多网卡可选）")
         al.setObjectName("muted")
         lay.addWidget(al)
-        self.addr_combo = QComboBox()
+        self.addr_combo = Combo()
+        self.addr_combo.setMinimumWidth(230)
+        self.addr_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.addr_combo.currentIndexChanged.connect(self._addr_changed)
         lay.addWidget(self.addr_combo)
         self.manage_btn = button("管理已接入设备", "ghost", icon="phone", fixed_width=150)
@@ -962,21 +976,43 @@ class HomePage(QWidget):
     def _fill_addresses(self, ips: list):
         self._addr_loading = False
         cur = self._bind_ip()
-        self.addr_combo.blockSignals(True)
-        self.addr_combo.clear()
+        combo = self.addr_combo
+        combo.blockSignals(True)
+        combo.clear()
+        # V4.11.0-beta1：控件收起态只显示纯 IP（短，永不溢出、无分隔符），
+        # 完整“IP  网卡名”交给下拉列表 delegate(UserRole+5) 与 tooltip 显示。
+        # 从根上消除长别名/分隔符在窄控件里产生的蓝色 ClearType 伪影与原生溢出箭头(▼)。
+        try:
+            combo.view().setItemDelegate(_AddrPopupDelegate(combo.view()))
+        except Exception:
+            pass
         seen = set()
+        self._addr_full = []
         for ip, alias in ips:
             if ip in seen:
                 continue
             seen.add(ip)
-            self.addr_combo.addItem(f"{ip}　{alias}", ip)
+            full = f"{ip}  {(alias or '').strip()}".strip()
+            self._addr_full.append(full)
+            combo.addItem(ip, ip)                         # 按钮文本 = 纯 IP
+            i = combo.count() - 1
+            combo.setItemData(i, full, Qt.UserRole + 5)   # popup 全名
+            combo.setItemData(i, full, Qt.ToolTipRole)     # 悬停全名
         if cur and cur not in seen:
-            self.addr_combo.addItem(cur, cur)
-        idx = self.addr_combo.findData(cur)
-        self.addr_combo.setCurrentIndex(max(0, idx))
-        self.addr_combo.blockSignals(False)
+            self._addr_full.append(cur)
+            combo.addItem(cur, cur)
+        idx = combo.findData(cur)
+        combo.setCurrentIndex(max(0, idx))
+        combo.blockSignals(False)
         self._qr_url = ""
         self._refresh_qr()
+
+    def _elide_addr_items(self):
+        # 收起态现为纯 IP，必然容纳，无需裁剪；保留空实现兼容旧调用点。
+        return
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
 
     def _addr_changed(self, _idx: int):
         ip = self.addr_combo.currentData()

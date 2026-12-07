@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
 import qt_theme
 from qt_theme import palette
 from qt_widgets import (button, icon_button, set_tool_icon, Segmented, EmptyState, hline,
-                        status_pill, SearchBox)
+                        status_pill, SearchBox, Combo)
 from qt_models import (task_view, TaskModel, build_received_rows, build_sent_rows)
 from qt_backend import (human_size, load_json, save_json_atomic, RECV_RECORDS_PATH,
                         SENT_RECORDS_PATH)
@@ -203,7 +203,7 @@ class TransferPage(QWidget):
         # V4.10-beta3：筛选控件重做——主题化下拉（圆角/边框/箭头随明暗主题），
         # 修复 beta2 子控件被单独 hide 导致"筛选"标签点击无效的 bug。
         # 筛选条独立成行（与分段条同行），顶栏不再拥挤截断。
-        self.msg_dir_combo = QComboBox()
+        self.msg_dir_combo = Combo()
         self.msg_dir_combo.addItems(["全部方向", "收到的", "发出的"])
         self.msg_dir_combo.setMinimumWidth(120)
         self.msg_dir_combo.currentIndexChanged.connect(lambda _: self.refresh())

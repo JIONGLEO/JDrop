@@ -328,24 +328,43 @@ class DevicesPage(QWidget):
                 w = it.widget()
                 if w:
                     w.deleteLater()
-        if not online:
-            lb = QLabel("暂无在线手机。手机扫首页二维码即可接入。" if not kw
-                        else "（无匹配结果）")
-            lb.setObjectName("muted")
-            self.web_lay.addWidget(lb)
-        for s in online:
-            self.web_lay.addWidget(self._web_card(s, p, online_state=True))
-        if not hist:
-            lb = QLabel("暂无历史离线设备。" if not kw else "（无匹配结果）")
-            lb.setObjectName("muted")
-            self.web_hist_lay.addWidget(lb)
+        if not online and not hist:
+            # 两者皆空：只显示一个合并空态，避免并列两个"暂无"占位符
+            self.web_lay.addWidget(self._empty_hint(
+                "暂无手机设备\n用手机浏览器扫首页二维码即可接入" if not kw else "无匹配结果", p))
+        else:
+            if not online:
+                self.web_lay.addWidget(self._empty_hint(
+                    "暂无在线手机\n手机扫首页二维码即可接入" if not kw else "无匹配结果", p))
+            for s in online:
+                self.web_lay.addWidget(self._web_card(s, p, online_state=True))
+            if not hist:
+                self.web_hist_lay.addWidget(self._empty_hint(
+                    "暂无历史离线设备" if not kw else "无匹配结果", p))
         for s in hist:
             self.web_hist_lay.addWidget(self._web_card(s, p, online_state=False))
         # V4.10-beta4：分区标题条数量与箭头随状态更新
         self._set_section_count(self.web_online_hdr, len(online))
         self._set_section_count(self.web_hist_hdr, len(hist))
-        self.web_hist_host.setVisible(self._hist_expanded)
+        # V4.11.0-beta1：无历史设备时隐藏“历史离线设备”标题，避免与空态提示叠加成“两个框”
+        self.web_hist_hdr.setVisible(len(hist) > 0)
+        self.web_hist_host.setVisible(self._hist_expanded and len(hist) > 0)
         self._set_section_chevron(self.web_hist_hdr, self._hist_expanded)
+
+    def _empty_hint(self, text: str, p: dict) -> QFrame:
+        """V4.11.0-beta1：空状态占位卡片——居中虚线框，明确层级而非裸文本。"""
+        f = QFrame()
+        f.setStyleSheet(
+            f"QFrame {{ background: transparent;"
+            f"border: 1px dashed {p['BORDER_STRONG']}; border-radius: 12px; }}")
+        vl = QVBoxLayout(f)
+        vl.setContentsMargins(16, 18, 16, 18)
+        lb = QLabel(text)
+        lb.setAlignment(Qt.AlignCenter)
+        lb.setWordWrap(True)
+        lb.setStyleSheet(f"color: {p['TEXT_2']}; font-size: 12px; background: transparent; border: none;")
+        vl.addWidget(lb)
+        return f
 
     def _make_section_header(self, title: str, count: int, expandable: bool):
         """V4.10-beta4：可点击分区标题条（箭头 + 标题 + 数量徽标）。"""
@@ -380,11 +399,15 @@ class DevicesPage(QWidget):
     def _style_section_header(self, hdr):
         p = palette(self._theme)
         hdr.setStyleSheet(
-            f"QFrame#sechdr {{ background: transparent; }}"
-            f"QLabel#sec_title {{ color: {p['TEXT']}; font-size: 13px; font-weight: 600; }}"
-            f"QLabel#sec_chevron {{ color: {p['TEXT_2']}; font-size: 13px; }}"
+            f"QFrame#sechdr {{ background: transparent;"
+            f"border-bottom: 1px solid {p['BORDER']}; }}"
+            f"QLabel#sec_title {{ color: {p['TEXT']}; font-size: 13px; font-weight: 600;"
+            f"background: transparent; border: none; }}"
+            f"QLabel#sec_chevron {{ color: {p['TEXT_2']}; font-size: 13px;"
+            f"background: transparent; border: none; }}"
             f"QLabel#sec_badge {{ color: {p['PRIMARY']}; background: {p['PRIMARY_SOFT']};"
-            f"font-size: 11px; font-weight: 600; border-radius: 9px; padding: 1px 8px; }}")
+            f"font-size: 11px; font-weight: 600; border-radius: 9px; padding: 1px 8px;"
+            f"border: none; }}")
 
     def _set_section_count(self, hdr, n: int):
         hdr._badge.setText(str(n))

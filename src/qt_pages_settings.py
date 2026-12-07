@@ -23,7 +23,7 @@ import qt_theme
 from qt_theme import palette
 from qt_widgets import (Avatar, button, icon_button, set_tool_icon, Switch, EmptyState, hline,
                         SettingRow, clear_layout, elide, avatar_pixmap, app_logo_pixmap,
-                        scroll_area)
+                        scroll_area, Combo)
 from qt_models import member_view, MemberModel
 from qt_backend import (save_config, clamp_display_name, POLICY_OPEN, POLICY_ASK,
                         POLICY_CONDITIONAL, POLICY_LABELS, POLICY_MODES, load_json, save_json_atomic,
@@ -471,7 +471,7 @@ class SettingsPage(QWidget):
         c, cl = card("外观")
         l.addWidget(c)
         r = SettingRow("主题", "")
-        self.theme_combo = QComboBox()
+        self.theme_combo = Combo()
         self.theme_combo.setFixedHeight(32)
         for val, lab in [("light", "浅色"), ("dark", "深色"), ("system", "跟随系统")]:
             self.theme_combo.addItem(lab, val)

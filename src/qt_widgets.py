@@ -16,12 +16,76 @@ from PySide6.QtGui import (QPainter, QPixmap, QColor, QPen, QBrush, QPainterPath
                            QFontMetrics, QIcon, QCursor, QImage)
 from PySide6.QtWidgets import (QWidget, QLabel, QPushButton, QToolButton, QLineEdit, QFrame,
                                QVBoxLayout, QHBoxLayout, QSizePolicy, QGraphicsOpacityEffect,
-                               QLayout, QScrollArea, QStyleOption, QStyle)
+                               QLayout, QScrollArea, QStyleOption, QStyle, QComboBox)
 
 import qt_icons
 import avatar_library
 import app_icon
 from qt_theme import palette
+
+
+# ---------------------------------------------------------------------------
+# 自绘下拉框 Combo —— 完全自己绘制边框/文字/单个矢量 chevron，
+# 彻底不触发 Windows 原生 combo 箭头(SC_ComboBoxArrow)，从根上消除
+# 原生蓝色实心 ▼ 与样式箭头叠加、以及长文本的 ClearType 彩色伪影。
+# ---------------------------------------------------------------------------
+class Combo(QComboBox):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._radius = 9
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(34)
+
+    def _colors(self):
+        import qt_theme
+        return qt_theme.current_palette()
+
+    def paintEvent(self, event):
+        p = self._colors()
+        hover = self.underMouse()
+        focus = self.hasFocus() or self.view().isVisible()
+        pr = QPainter(self)
+        pr.setRenderHint(QPainter.Antialiasing, True)
+        pr.setRenderHint(QPainter.TextAntialiasing, True)
+        bg = QColor(p.get("CARD", "#FFFFFF")) if hover else QColor(p.get("INPUT", "#FFFFFF"))
+        border = QColor(p.get("PRIMARY", "#2159D9")) if (focus or hover) else QColor(p.get("BORDER_STRONG", "#D5DBE5"))
+        bw = 1.5 if focus else 1.0
+        r = QRectF(bw / 2, bw / 2, self.width() - bw, self.height() - bw)
+        pr.setPen(QPen(border, bw))
+        pr.setBrush(QBrush(bg))
+        pr.drawRoundedRect(r, self._radius, self._radius)
+        # 文字（左对齐，elide 到不侵入箭头区）
+        f = QFont(p.get("FONT_UI", "Microsoft YaHei UI") if isinstance(p.get("FONT_UI", ""), str) else "Microsoft YaHei UI")
+        f.setPixelSize(13)
+        pr.setFont(f)
+        fm = QFontMetrics(f)
+        left = 12
+        right_reserve = 36
+        avail = max(20, self.width() - left - right_reserve)
+        txt = fm.elidedText(self.currentText(), Qt.ElideRight, avail)
+        pr.setPen(QColor(p.get("TEXT", "#1F2937")))
+        pr.drawText(QRect(left, 0, avail, self.height()), Qt.AlignVCenter | Qt.AlignLeft, txt)
+        # 单个矢量 chevron（⌄），悬停/展开用主色，否则次级灰
+        col = QColor(p.get("PRIMARY", "#2159D9")) if (hover or focus) else QColor(p.get("TEXT_2", "#6B7280"))
+        pen = QPen(col, 1.6)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        pr.setPen(pen)
+        pr.setBrush(Qt.NoBrush)
+        cx = self.width() - 20
+        cy = self.height() // 2
+        path = QPainterPath()
+        path.moveTo(cx - 5, cy - 2)
+        path.lineTo(cx, cy + 3)
+        path.lineTo(cx + 5, cy - 2)
+        pr.drawPath(path)
+        pr.end()
+
+    def sizeHint(self):
+        s = super().sizeHint()
+        s.setHeight(max(34, s.height()))
+        return s
+
 
 
 # ---------------------------------------------------------------------------

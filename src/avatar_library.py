@@ -41,15 +41,12 @@ _AVATARS = {
     "cat":    {"name": "猫",   "ear": "point",   "nat": {"face": "#F4C58C", "ear": "#E8B271", "inner": "#F7A9B8", "belly": "#FFF3E6"}, "extra": "whisker"},
     "dog":    {"name": "狗",   "ear": "flop",    "nat": {"face": "#E8A96B", "ear": "#C98A4E", "inner": "#F7B8C4", "belly": "#FFF3E6"}, "extra": "tongue"},
     "pig":    {"name": "猪",   "ear": "point",   "nat": {"face": "#F7B8C4", "ear": "#F2A0B2", "inner": "#F296AC", "belly": "#FDE7EC"}, "extra": "snout"},
-    "cow":    {"name": "牛",   "ear": "cowear",  "nat": {"face": "#F4F6FA", "ear": "#D9DEE8", "inner": "#F7B8C4", "belly": "#F4C58C"}, "extra": "cowpatch"},
-    "sheep":  {"name": "羊",   "ear": "wool",    "nat": {"face": "#E9ECF2", "ear": "#CDD3DE", "inner": "#F7B8C4", "belly": "#D9B98C"}, "extra": "sheepface"},
     "panda":  {"name": "熊猫", "ear": "round",   "nat": {"face": "#F4F6FA", "ear": "#2B3442", "inner": "#F7B8C4", "belly": "#FFFFFF"}, "extra": "patch"},
     "lion":   {"name": "狮子", "ear": "mane",    "nat": {"face": "#EBB35C", "ear": "#D98E32", "inner": "#FFF3E6", "belly": "#FFF3E6"}, "extra": "muzzle"},
     "bee":    {"name": "蜜蜂", "ear": "antenna", "nat": {"face": "#F5C94B", "ear": "#3B4A63", "inner": "#EAF1FB", "belly": "#FFF8E1"}, "extra": "beestripe"},
     "frog":   {"name": "青蛙", "ear": "topeye",  "nat": {"face": "#6FCF7A", "ear": "#5BB968", "inner": "#E8F7EA", "belly": "#E8F7EA"}, "extra": "wide"},
-    "eagle":  {"name": "老鹰", "ear": "eagleear", "nat": {"face": "#6B4B35", "ear": "#4F3826", "inner": "#F5C94B", "belly": "#F4F6FA"}, "extra": "eagle"},
     "rabbit": {"name": "兔子", "ear": "long",    "nat": {"face": "#F4F6FA", "ear": "#E4E8F0", "inner": "#F7B8C4", "belly": "#FFFFFF"}, "extra": "buck"},
-    "shark":  {"name": "鲨鱼", "ear": "fin",     "nat": {"face": "#7C93B5", "ear": "#5F7798", "inner": "#E6EEF7", "belly": "#F4F6FA"}, "extra": "shark"},
+    # V4.11.0-beta1：删除旧 PIL 风格头像 牛/羊/老鹰/鲨鱼（无官方资产），仅保留官方新设计。
     # V4.9.9.1：官方资产新增/恢复的形象（resources/avatars_v2 提供 PNG/SVG）
     "bear":    {"name": "熊",   "ear": "round",   "nat": {"face": "#A9714B", "ear": "#8E5B3A", "inner": "#E8C9A0", "belly": "#E8C9A0"}, "extra": ""},
     "tiger":   {"name": "老虎", "ear": "point",   "nat": {"face": "#F0A94F", "ear": "#D98E32", "inner": "#FFF3E6", "belly": "#FFF3E6"}, "extra": ""},
@@ -133,6 +130,8 @@ def asset_png_path(avatar_id: str):
 # 旧版（V4.7.x 15 形象已移除）ID → 现行 ID 映射；未知 ID 归 cat。
 # V4.9.9.1：fox/bear/tiger/penguin/chick/koala/hamster 已恢复官方资产，移出映射。
 _LEGACY_AVATAR_MAP = {
+    # V4.11.0-beta1：旧 PIL 风格头像移除后，历史选择映射到相近的官方新形象
+    "cow": "panda", "sheep": "koala", "eagle": "owl", "shark": "penguin",
 }
 # 旧版 6 配色中已移除的 ID → 保留换肤
 _LEGACY_SKIN_MAP = {"cream": "natural", "taro": "sakura", "lemon": "natural"}
