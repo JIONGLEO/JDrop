@@ -373,7 +373,9 @@ class HomePage(QWidget):
         al.setObjectName("muted")
         lay.addWidget(al)
         self.addr_combo = Combo()
-        self.addr_combo.setMinimumWidth(230)
+        # V4.11.0：卡片固定宽 238、左右 margin 各 16 → 内宽仅 206；下拉最小宽度
+        # 不得超过内宽，否则撑破卡片右边界。设小值(120)由布局拉伸填满卡片宽度。
+        self.addr_combo.setMinimumWidth(120)
         self.addr_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.addr_combo.currentIndexChanged.connect(self._addr_changed)
         lay.addWidget(self.addr_combo)
