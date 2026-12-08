@@ -794,7 +794,17 @@ def main() -> int:
             if state == Qt.ApplicationActive and not win.isVisible():
                 win.show_front()
         app.applicationStateChanged.connect(_on_activated)
-    win.show()
+    # V4.11.1：开机自启动同步（仅打包版落 OS，幂等）；--autostart 时最小化到托盘
+    try:
+        if getattr(sys, "frozen", False):
+            import autostart
+            autostart.set_enabled(bool(be.cfg.get("auto_start", True)))
+    except Exception:
+        pass
+    if "--autostart" in sys.argv and win.tray is not None:
+        win.tray.show()
+    else:
+        win.show()
     if be.http_error:
         win.toast(f"HTTP 服务启动失败：{be.http_error}")
     # V4.8.3：启动 4 秒后静默检查 GitHub 更新（可在设置关闭；失败不打扰）

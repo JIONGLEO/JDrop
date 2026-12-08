@@ -99,11 +99,38 @@ def install_dir() -> Path | None:
 
 
 def asset_name_for_platform(version: str) -> str:
-    """V4.9.9：按平台返回对应安装资产名（mac zip 按 CPU 架构）。"""
+    """V4.9.9：按平台返回对应安装资产名（mac zip 按 CPU 架构）。
+    注意：正式版仅分发 Setup.exe + macOS zip（不含便携 JDrop.exe），
+    实际下载请优先用 pick_asset() 按 Release 真实资产名匹配。"""
     if sys.platform == "darwin":
         arch = "arm64" if platform.machine() == "arm64" else "x86_64"
         return f"JDrop_V{version.lstrip('vV')}_macOS_{arch}.zip"
     return "JDrop.exe"
+
+
+def pick_asset(assets: dict) -> str:
+    """V4.11.1：按平台从 Release 真实资产名里挑选下载资产，不依赖 tag 拼名。
+    - Windows：优先 *_Setup.exe（安装器，正式版唯一分发物）；无则回退便携 JDrop.exe。
+    - macOS：按 CPU 架构匹配 *_macOS_arm64.zip / *_macOS_x86_64.zip；再回退任意 mac zip。
+    返回资产名（在 assets 中一定存在），找不到返回 ""。"""
+    names = [str(n) for n in assets.keys()]
+    if sys.platform == "darwin":
+        arch = "arm64" if platform.machine() == "arm64" else "x86_64"
+        for n in names:
+            if n.lower().endswith(".zip") and f"macos_{arch}" in n.lower():
+                return n
+        for n in names:
+            if n.lower().endswith(".zip") and "macos" in n.lower():
+                return n
+        return ""
+    # Windows / 其他：优先安装器
+    for n in names:
+        low = n.lower()
+        if low.endswith(".exe") and "setup" in low:
+            return n
+    if "JDrop.exe" in names:
+        return "JDrop.exe"
+    return ""
 
 
 def updates_dir() -> Path:
@@ -218,14 +245,16 @@ class UpdateChecker:
         info = self.latest
         ver = info.get("version", "new")
         assets = info.get("assets", {})
-        # V4.9.9：按平台选择资产（mac 为双架构 zip，Windows 为 JDrop.exe）
-        asset = asset_name_for_platform(ver)
+        # V4.11.1：按平台从真实资产名挑选（Windows 用 Setup.exe，mac 用架构 zip），
+        # 不再依赖 tag 拼名，也不会因正式版没有便携 exe 而失败。
+        asset = pick_asset(assets)
         url = assets.get(asset, "")
         sums_url = assets.get("SHA256SUMS.txt", "")
         if not url:
             self.state = "available"
+            hint = "macOS 安装包" if sys.platform == "darwin" else "安装器"
             self.ctx.event_queue.put({"type": "update_error",
-                                      "error": f"该版本未提供 {asset} 资产"})
+                                      "error": f"该版本未提供可用的{hint}资产"})
             return
         dest = updates_dir() / asset
         part = dest.with_suffix(dest.suffix + ".part")
@@ -294,6 +323,20 @@ class UpdateChecker:
             return False, "更新包尚未下载完成"
         if sys.platform == "darwin":
             return self._mac_apply_and_restart()
+        # V4.11.1：正式版分发的是 Setup.exe——静默运行安装器即完成覆盖升级
+        # （安装器 PrepareToInstall 会结束旧进程、装完自动启动新版），
+        # 不再走"替换便携 JDrop.exe"的 launcher --apply 路径。
+        if Path(self.downloaded_path).name.lower().endswith(".exe") and \
+                "setup" in Path(self.downloaded_path).name.lower():
+            try:
+                subprocess.Popen(
+                    [self.downloaded_path, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
+                    close_fds=True,
+                    creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
+                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+                return True, "正在安装更新，程序即将重启"
+            except Exception as e:
+                return False, f"启动安装器失败：{e}"
         launcher = d / "JDropLauncher.exe"
         target = d / "JDrop.exe"
         # 写 pending.json：更新器据此复核 SHA256；若更新中途失败，

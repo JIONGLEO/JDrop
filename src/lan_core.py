@@ -71,7 +71,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.11.0"
+APP_VERSION = "V4.11.1"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
@@ -203,6 +203,11 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.11.1", "2026-12-08", [
+        "自动更新修复（Windows）：正式版只分发 Setup.exe（不含便携 JDrop.exe），旧更新器却仍按 JDrop.exe 下载导致“未提供资产”失败；现按平台从 Release 真实资产名匹配，Windows 下载并静默运行 Setup.exe 完成覆盖升级（安装器自动结束旧进程并重启新版）。",
+        "自动更新修复（macOS）：资产名不再用 tag 拼接（v4.11 与实际 V4.11.1.0 不一致导致检测失败），改为按 CPU 架构匹配 arm64/x86_64 的 macOS zip。",
+        "新增“开机自动启动”设置项（外观与常驻页），默认开启；Windows 写 HKCU Run、macOS 写用户级 LaunchAgent，启动时按配置幂等同步；勾选 --autostart 启动时最小化到托盘。",
+    ]),
     ("V4.11.0", "2026-12-07", [
         "下拉框蓝色▼压字彻底修复（正式版）：定位真根因——Windows 原生 QComboBox 箭头(SC_ComboBoxArrow)与样式箭头叠加成双箭头，短文本也存在，历版调 padding/溢出均无效。改为全取自绘 Combo 控件（自画圆角边框+文字省略+单个矢量 chevron，不再触发原生箭头），地址/主题/方向等所有下拉统一换用；地址下拉收起态只显示纯 IP，完整“IP 网卡名”交给下拉列表与悬停提示。",
         "下拉框越界修复：扫码地址卡片固定宽 238、内宽仅 206，原下拉最小宽 230 撑破卡片右边界；改为不超过内宽并由布局拉伸填满。",

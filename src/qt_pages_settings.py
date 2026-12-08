@@ -486,7 +486,29 @@ class SettingsPage(QWidget):
         lab.setObjectName("pill_ok")
         r.add(lab)
         cl.addWidget(r)
+        # V4.11.1：开机自动启动（默认开启）
+        r = SettingRow("开机自动启动", "登录系统后自动在后台运行 JDrop，最小化到托盘")
+        self.autostart_sw = Switch(bool(self.be.cfg.get("auto_start", True)))
+        self.autostart_sw.toggled.connect(self._set_autostart)
+        r.add(self.autostart_sw)
+        cl.addWidget(r)
         l.addStretch(1)
+
+    def _set_autostart(self, enabled: bool):
+        """切换开机自启动：先落 OS，再存配置；失败回滚开关。"""
+        import autostart
+        prev = bool(self.be.cfg.get("auto_start", True))
+        try:
+            autostart.set_enabled(enabled)
+        except OSError as e:
+            self.autostart_sw.blockSignals(True)
+            self.autostart_sw.setChecked(prev)
+            self.autostart_sw.blockSignals(False)
+            self.win.toast(f"开机自启动设置失败：{e}")
+            return
+        self.be.cfg["auto_start"] = enabled
+        save_config(self.be.cfg)
+        self.win.toast("已开启开机自动启动" if enabled else "已关闭开机自动启动")
 
     def _apply_theme(self):
         mode = self.theme_combo.currentData()

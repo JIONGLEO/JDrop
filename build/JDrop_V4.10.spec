@@ -62,6 +62,7 @@ a = Analysis(
         "device_registry", "transfer_router", "gateway_link", "qt_pages_home",
         "PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtSvg",
         "brand_png_b64",   # V4.9.9：官方 PNG 内嵌兜底（logo.py 三级降级第 2 级）
+        "autostart",       # V4.11.1：开机自启动（函数内延迟导入，显式收录确保打包）
     ],
     hookspath=[],
     hooksconfig={},
