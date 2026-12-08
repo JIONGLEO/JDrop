@@ -44,12 +44,21 @@ for m in re.finditer(r"^(?:import|from)\s+(\w+)", txt, re.M):
     assert m.group(1) not in BANNED + ("PySide6",), f"lan_core imports GUI: {m.group(1)}"
 print("[3] lan_core: pure backend, no GUI imports  OK")
 
+# V4.13.3：死代码文件必须不存在。
+# 此前只扫 qt_*.py，lan_drop/ui_components/flat_widgets/ui_icons 四个 Tk 文件
+# 与零引用的 qt_pages_message 一直躲在扫描范围外，"源码零 Tk"的宣称因此从未被验证。
+GONE = ("lan_drop.py", "ui_components.py", "flat_widgets.py", "ui_icons.py",
+        "qt_pages_message.py", "qt_chat_model.py")
+still = [f for f in GONE if os.path.exists(os.path.join(SRC, f))]
+assert not still, f"死代码文件仍存在: {still}"
+print(f"[4] dead code: {len(GONE)} files removed  OK")
+
 # Model/View
 from qt_models import ConversationModel, TaskModel, MemberModel
-from qt_chat_model import ChatModel
-for cls in (ConversationModel, TaskModel, MemberModel, ChatModel):
-    assert issubclass(cls, qt_models_QAbstract := __import__("PySide6.QtCore", fromlist=["QAbstractListModel"]).QAbstractListModel)
-print("[4] lists: Conversation/Task/Member/Chat all QAbstractListModel  OK")
+QALM = __import__("PySide6.QtCore", fromlist=["QAbstractListModel"]).QAbstractListModel
+for cls in (ConversationModel, TaskModel, MemberModel):
+    assert issubclass(cls, QALM), f"{cls.__name__} 不是 QAbstractListModel"
+print("[5] lists: Conversation/Task/Member all QAbstractListModel  OK")
 
 # Backend 纯 Python 无 Qt（排除注释与文档字符串）
 import inspect, ast
@@ -62,9 +71,9 @@ for node in ast.walk(tree):
     if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in ("Qt", "QtCore", "QtGui", "QtWidgets"):
         qt_refs.append(f"{node.value.id}.{node.attr}")
 assert not qt_refs, f"Backend references Qt: {qt_refs}"
-print("[5] Backend: pure Python (no Qt symbols)  OK")
+print("[6] Backend: pure Python (no Qt symbols)  OK")
 
 # EventBridge 用 Signal
 assert hasattr(qt_backend.EventBridge, "refresh") and hasattr(qt_backend.EventBridge, "call")
-print("[6] EventBridge: Signal-based  OK")
+print("[7] EventBridge: Signal-based  OK")
 print("ARCH_OK")

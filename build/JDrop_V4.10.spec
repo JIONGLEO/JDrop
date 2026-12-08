@@ -54,7 +54,7 @@ a = Analysis(
     datas=datas,
     hiddenimports=[
         "lan_core", "qt_backend", "qt_theme", "qt_icons", "qt_widgets", "qt_models",
-        "qt_chat_model", "qt_pages_message", "qt_pages_transfer", "qt_pages_settings",
+        "qt_pages_transfer", "qt_pages_settings",
         "qt_dialogs", "emoji_data", "avatar_library", "app_icon", "system_notify",
         "file_categories", "time_service", "single_instance", "system_info",
         "network_tools", "firewall_tools", "user_data",
