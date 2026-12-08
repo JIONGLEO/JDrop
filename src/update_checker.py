@@ -116,11 +116,11 @@ def pick_asset(assets: dict) -> str:
     names = [str(n) for n in assets.keys()]
     if sys.platform == "darwin":
         arch = "arm64" if platform.machine() == "arm64" else "x86_64"
+        # V4.12：仅精确匹配本架构 zip，不做跨架构兜底——自 V4.12 起不再分发
+        # Intel(x86_64) 包，Intel Mac 检查更新时返回空并提示不再支持，
+        # 避免误下 arm64 包导致装上无法运行的版本。
         for n in names:
             if n.lower().endswith(".zip") and f"macos_{arch}" in n.lower():
-                return n
-        for n in names:
-            if n.lower().endswith(".zip") and "macos" in n.lower():
                 return n
         return ""
     # Windows / 其他：优先安装器
@@ -252,9 +252,13 @@ class UpdateChecker:
         sums_url = assets.get("SHA256SUMS.txt", "")
         if not url:
             self.state = "available"
-            hint = "macOS 安装包" if sys.platform == "darwin" else "安装器"
-            self.ctx.event_queue.put({"type": "update_error",
-                                      "error": f"该版本未提供可用的{hint}资产"})
+            if sys.platform == "darwin" and platform.machine() != "arm64":
+                msg = "自 V4.12 起不再提供 Intel(x86_64) 版本，请改用 Apple Silicon 版"
+            elif sys.platform == "darwin":
+                msg = "该版本未提供可用的 macOS 安装包资产"
+            else:
+                msg = "该版本未提供可用的安装器资产"
+            self.ctx.event_queue.put({"type": "update_error", "error": msg})
             return
         dest = updates_dir() / asset
         part = dest.with_suffix(dest.suffix + ".part")

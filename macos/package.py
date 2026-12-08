@@ -17,6 +17,7 @@ import io
 import os
 import plistlib
 import stat
+import struct
 import sys
 import tarfile
 import zipfile
@@ -26,11 +27,38 @@ from PIL import Image
 
 BASE = Path(__file__).resolve().parents[1]
 DEPS = BASE / "build/mac/deps"
-VERSION = "4.11.1.0"
+VERSION = "4.12.0.0"
 TITLE = "JDrop · 局域网传输助手"
 SHORT_TITLE = "JDrop"
 EXEC_NAME = "JDrop"
 NAME = f"JDrop_V{VERSION}"
+
+# Mach-O CPU 类型
+_CPU_ARM64 = 0x0100000C
+
+
+def _thin_macho_arm64(data: bytes) -> bytes:
+    """V4.12：把 universal2 的 Mach-O fat 二进制瘦身为仅 arm64 切片（纯 Python，
+    无需 macOS lipo）。非 fat 或无 arm64 切片则原样返回。可显著减小 .so/.dylib 体积。"""
+    if len(data) < 8:
+        return data
+    magic = struct.unpack_from(">I", data, 0)[0]
+    if magic not in (0xCAFEBABE, 0xCAFEBABF):
+        return data                      # 已是 thin 或非 Mach-O
+    nfat = struct.unpack_from(">I", data, 4)[0]
+    is64 = (magic == 0xCAFEBABF)
+    off = 8
+    for _ in range(nfat):
+        if is64:
+            cputype, cpusub, a_off, a_size, _align = struct.unpack_from(">IIQQQ", data, off)
+            off += 32
+        else:
+            cputype, cpusub, a_off, a_size, _align = struct.unpack_from(">IIIII", data, off)
+            off += 20
+        if cputype == _CPU_ARM64 and 0 < a_off <= len(data) and a_off + a_size <= len(data):
+            return data[a_off:a_off + a_size]
+    return data
+
 
 # V4.10-beta4 瘦身：Qt 运行时（qt_app 可达闭包）不需要的模块，打包时排除。
 # 源码仍保留（旧测试依赖），仅不进 .app，零运行时风险。
@@ -38,6 +66,33 @@ EXCLUDE_SRC = {
     "lan_drop", "flat_widgets", "ui_components", "ui_icons", "ui_theme",
     "mac_platform", "qt_pages_message", "qt_chat_model", "installer", "launcher",
 }
+
+# V4.12 体积深度压缩：应用 Qt 运行时仅需以下模块（源码只 import QtCore/QtGui/QtWidgets/QtSvg），
+# 其余框架/plugins/工具/qml/QtNetwork 全剔除。
+KEEP_FRAMEWORKS = {"QtCore", "QtGui", "QtWidgets", "QtSvg"}
+KEEP_ABI3 = {"QtCore", "QtGui", "QtWidgets", "QtSvg"}
+KEEP_PLUGINS = {
+    "platforms/libqcocoa.dylib", "platforms/libqminimal.dylib",
+    "styles/libqmacstyle.dylib",
+    "imageformats/libqjpeg.dylib", "imageformats/libqgif.dylib",
+    "imageformats/libqico.dylib", "imageformats/libqsvg.dylib",
+    "iconengines/libqsvgicon.dylib",
+}
+DROP_TOOLS = {"qmlls", "qmlformat", "qmllint", "lupdate", "lrelease", "uic", "moc",
+              "rcc", "qmake", "macdeployqt", "androiddeployqt", "qmltyperegistrar"}
+
+
+def _is_macho_binary(name: str) -> bool:
+    """判断是否为需要瘦身的 Mach-O：.so/.dylib，或 framework 主二进制
+    （…/QtGui.framework/Versions/A/QtGui，无扩展名、非 Resources/Helpers）。"""
+    if name.endswith((".so", ".dylib")):
+        return True
+    if ".framework/Versions/A/" in name and "/Resources/" not in name and "/Helpers/" not in name:
+        base = name.rsplit("/", 1)[-1]
+        if "." not in base:
+            return True
+    return False
+
 
 LAUNCHER = """#!/bin/bash
 # JDrop 启动器：定位 Resources 内原生运行时并拉起主程序
@@ -83,7 +138,7 @@ def package(arch):
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_suffix(".partial")
     seen = set()
-    with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as output:
+    with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as output:
         def put(name, data, mode=stat.S_IFREG | 0o644):
             assert not PurePosixPath(name).is_absolute() and ".." not in PurePosixPath(name).parts
             if name in seen:
@@ -92,7 +147,7 @@ def package(arch):
             entry = zipfile.ZipInfo(root + name, (2026, 12, 1, 0, 0, 0))
             entry.create_system = 3
             entry.external_attr = mode << 16
-            output.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+            output.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
 
         plist = dict(
             CFBundleIdentifier="com.xiaojiong.jdrop", CFBundleName=SHORT_TITLE,
@@ -161,39 +216,47 @@ def package(arch):
                         if category not in ("platlib", "purelib"):
                             continue
                         name = rel
-                    # V4.9.9 瘦身：Qt 模块白名单（应用仅用 Widgets/Gui/Core/Svg，
-                    # 保留 Network 作为潜在间接依赖）+ 插件/翻译/绑定最小集；
-                    # 剔除 Quick/Qml/Pdf/Multimedia 等未用大模块与 .pyi/示例/测试
-                    if name.startswith("PySide6/Qt6/lib/"):
-                        keep = ("libQt6Core.", "libQt6Gui.", "libQt6Widgets.",
-                                "libQt6Svg.", "libQt6Network.", "libQt6DBus.",
-                                "libQt6Bundled", "libQt6UiTools" )
-                        if not name.split("/")[-1].startswith(keep):
+                    # V4.12 体积深度压缩：修正过滤器路径（真实轮子是 PySide6/Qt/…，
+                    # 旧代码误写 PySide6/Qt6/… 导致框架/plugins/翻译从未被排除）。
+                    # 应用仅用 QtCore/QtGui/QtWidgets/QtSvg/QtNetwork，其余全剔。
+                    if name.startswith("PySide6/Qt/lib/"):
+                        fw = name[len("PySide6/Qt/lib/"):].split("/")[0]
+                        fwname = fw[:-len(".framework")] if fw.endswith(".framework") else fw
+                        if fwname not in KEEP_FRAMEWORKS and not fw.startswith("libpyside"):
                             continue
-                    if name.startswith("PySide6/Qt6/plugins/"):
-                        plat_keep = ("platforms/libqcocoa", "platforms/libqminimal",
-                                     "styles/libqmacstyle", "imageformats/libqjpeg",
-                                     "imageformats/libqgif", "imageformats/libqico",
-                                     "imageformats/libqsvg", "iconengines/libqsvgicon")
-                        if not any(name.endswith(k.split("/", 1)[1]) and
-                                   name.startswith("PySide6/Qt6/plugins/" + k.split("/", 1)[0])
-                                   for k in plat_keep):
+                    elif name.startswith("PySide6/Qt/qml/"):
+                        continue
+                    elif name.startswith("PySide6/Qt/plugins/"):
+                        rel = name[len("PySide6/Qt/plugins/"):]
+                        if rel not in KEEP_PLUGINS:
                             continue
-                    if name.startswith("PySide6/Qt6/translations/") and \
-                            "qtbase_zh_CN" not in name:
+                    elif name.startswith("PySide6/Qt/translations/"):
+                        if "qtbase_zh_CN" not in name:
+                            continue
+                    elif name.startswith(("PySide6/Qt/metatypes/", "PySide6/Qt/include/",
+                                          "PySide6/Qt/libexec/", "PySide6/Qt/bin/",
+                                          "PySide6/Qt/mkspecs/", "PySide6/Qt/modules/",
+                                          "PySide6/include/")):
+                        continue
+                    elif name.startswith("PySide6/") and name.endswith(".abi3.so"):
+                        bind = name[len("PySide6/"):].split(".")[0]
+                        if bind not in KEEP_ABI3:
+                            continue
+                    elif name.startswith("PySide6/") and ".app/" in name:
+                        continue
+                    elif name.startswith("PySide6/") and name.split("/")[-1] in DROP_TOOLS:
                         continue
                     if name.startswith("PySide6/") and name.endswith(".pyi"):
-                        continue
-                    bind = name.split("/")[-1]
-                    if name.startswith("PySide6/") and name.endswith(".so") and \
-                            "shiboken6" not in name and \
-                            bind.split(".")[0] not in ("QtCore", "QtGui", "QtWidgets",
-                                                       "QtSvg", "QtNetwork"):
                         continue
                     if "/test/" in name or "/tests/" in name or \
                             name.endswith(".dist-info/RECORD"):
                         continue
-                    put("Resources/runtime/lib/python3.13/site-packages/" + name, archive.read(item),
+                    payload = archive.read(item)
+                    # V4.12：arm64 包把 universal2 二进制瘦身为仅 arm64 切片，大幅减小体积。
+                    # Qt 框架主二进制无 .dylib 扩展名（…/Versions/A/QtCore），一并瘦身。
+                    if arch == "arm64" and _is_macho_binary(name):
+                        payload = _thin_macho_arm64(payload)
+                    put("Resources/runtime/lib/python3.13/site-packages/" + name, payload,
                         0o100755 if name.endswith((".so", ".dylib")) else 0o100644)
     with zipfile.ZipFile(temp) as check:
         assert check.testzip() is None

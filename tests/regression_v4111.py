@@ -43,6 +43,14 @@ check("U4111-4 mac x86_64 选 x86_64.zip",
       u.pick_asset(ASSETS) == "JDrop_V4.11.0.0_macOS_x86_64.zip", u.pick_asset(ASSETS))
 _pf.machine = _orig_machine
 check("U4111-5 空资产返回空串", u.pick_asset({}) == "")
+# V4.12：仅 arm64 包时，Intel(x86_64) 请求返回空（不再跨架构兜底误下 arm64）
+arm_only = {"JDrop_V4.12.0.0_macOS_arm64.zip": "a", "SHA256SUMS.txt": "s"}
+_pf.machine = lambda: "x86_64"
+check("U4111-5b V4.12 Intel 无 x86 包返回空", u.pick_asset(arm_only) == "", u.pick_asset(arm_only))
+_pf.machine = lambda: "arm64"
+check("U4111-5c V4.12 arm64 命中 arm64 包",
+      u.pick_asset(arm_only) == "JDrop_V4.12.0.0_macOS_arm64.zip", u.pick_asset(arm_only))
+_pf.machine = _orig_machine
 sys.platform = _real_platform
 
 # ---- Windows Setup 静默安装应用分支 ----

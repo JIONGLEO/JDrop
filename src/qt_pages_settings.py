@@ -240,6 +240,11 @@ class SettingsPage(QWidget):
             "profile_revision": cfg["profile_revision"]})
         self.win.toast("资料已保存")
         self.win.msg_page.refresh_list()
+        # V4.12：修复个人中心改头像后首页不同步——立即重绘首页身份条（自头像）
+        try:
+            self.win.home_page._render_top_me(self.win.theme_name)
+        except Exception:
+            pass
 
     # ==================================================================
     # 接收与传输

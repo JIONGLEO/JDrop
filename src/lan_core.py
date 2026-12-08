@@ -71,7 +71,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.11.1"
+APP_VERSION = "V4.12.0"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
@@ -203,6 +203,11 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.12.0", "2026-12-08", [
+        "修复个人中心改头像后首页不同步：保存资料后立即重绘首页身份条的本人头像。",
+        "自 V4.12 起不再提供 macOS Intel(x86_64) 版本，仅分发 Apple Silicon(arm64)；更新检测按架构严格匹配，Intel Mac 检查更新时明确提示不再支持，不再误下 arm64 包。",
+        "macOS 体积深度压缩：把 universal2 二进制（Qt/shiboken/pillow 的 .so/.dylib）用纯 Python 解析 Mach-O fat 头瘦身为仅 arm64 切片，并提高 zip 压缩级别，包体显著减小。",
+    ]),
     ("V4.11.1", "2026-12-08", [
         "自动更新修复（Windows）：正式版只分发 Setup.exe（不含便携 JDrop.exe），旧更新器却仍按 JDrop.exe 下载导致“未提供资产”失败；现按平台从 Release 真实资产名匹配，Windows 下载并静默运行 Setup.exe 完成覆盖升级（安装器自动结束旧进程并重启新版）。",
         "自动更新修复（macOS）：资产名不再用 tag 拼接（v4.11 与实际 V4.11.1.0 不一致导致检测失败），改为按 CPU 架构匹配 arm64/x86_64 的 macOS zip。",
