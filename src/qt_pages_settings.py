@@ -209,6 +209,42 @@ class SettingsPage(QWidget):
     def _pick_avatar(self, aid):
         self._pick_aid = aid
         self._update_picker()
+        # V4.13：点头像即刻应用并同步首页（不再依赖单独点“保存资料”）
+        self._persist_self_profile(toast=False)
+
+    def _persist_self_profile(self, toast: bool = True):
+        """把当前选择的头像/配色写入配置、广播、并立即刷新首页身份条与消息列表。"""
+        cfg = self.be.cfg
+        cfg["avatar_id"] = self._pick_aid
+        cfg["eye_color_id"] = self._pick_pal
+        cfg["avatar_bg"] = self._pick_bg
+        cfg["profile_revision"] = int(cfg.get("profile_revision", 0) or 0) + 1
+        save_config(cfg)
+        try:
+            self.be.discovery.set_profile({
+                "avatar_id": cfg["avatar_id"], "eye_color_id": cfg["eye_color_id"],
+                "avatar_bg": cfg["avatar_bg"],
+                "profile_revision": cfg["profile_revision"]})
+        except Exception:
+            pass
+        # 首页身份条（本人头像）立即重绘——修复设置头像后首页不同步
+        try:
+            self.win.home_page._render_top_me(self.win.theme_name)
+        except Exception:
+            pass
+        try:
+            self.win.msg_page.refresh_list()
+        except Exception:
+            pass
+        if toast:
+            self.win.toast("资料已保存")
+
+    def save_profile(self):
+        cfg = self.be.cfg
+        nick = self.nick.text().strip()
+        cfg["nickname"] = clamp_display_name(nick) if nick else ""
+        self.be.host_name = cfg["nickname"] or socket.gethostname()
+        self._persist_self_profile(toast=True)
 
     def _update_picker(self):
         if not hasattr(self, "avatar_preview"):
@@ -223,28 +259,6 @@ class SettingsPage(QWidget):
             b.setIcon(QIcon(pm))
             b.setIconSize(QSize(44, 44))
             b.setChecked(aid == self._pick_aid)
-
-    def save_profile(self):
-        cfg = self.be.cfg
-        nick = self.nick.text().strip()
-        cfg["nickname"] = clamp_display_name(nick) if nick else ""
-        cfg["avatar_id"] = self._pick_aid
-        cfg["eye_color_id"] = self._pick_pal
-        cfg["avatar_bg"] = self._pick_bg   # V4.9.9.1：头像背景色
-        cfg["profile_revision"] = int(cfg.get("profile_revision", 0) or 0) + 1
-        save_config(cfg)
-        self.be.host_name = cfg["nickname"] or socket.gethostname()
-        self.be.discovery.set_profile({
-            "avatar_id": cfg["avatar_id"], "eye_color_id": cfg["eye_color_id"],
-            "avatar_bg": cfg["avatar_bg"],
-            "profile_revision": cfg["profile_revision"]})
-        self.win.toast("资料已保存")
-        self.win.msg_page.refresh_list()
-        # V4.12：修复个人中心改头像后首页不同步——立即重绘首页身份条（自头像）
-        try:
-            self.win.home_page._render_top_me(self.win.theme_name)
-        except Exception:
-            pass
 
     # ==================================================================
     # 接收与传输

@@ -27,7 +27,7 @@ from PIL import Image
 
 BASE = Path(__file__).resolve().parents[1]
 DEPS = BASE / "build/mac/deps"
-VERSION = "4.12.0.0"
+VERSION = "4.13.0.0"
 TITLE = "JDrop · 局域网传输助手"
 SHORT_TITLE = "JDrop"
 EXEC_NAME = "JDrop"
@@ -58,6 +58,93 @@ def _thin_macho_arm64(data: bytes) -> bytes:
         if cputype == _CPU_ARM64 and 0 < a_off <= len(data) and a_off + a_size <= len(data):
             return data[a_off:a_off + a_size]
     return data
+
+
+def _macho_qt_refs(data: bytes) -> set:
+    """解析 Mach-O（先 thin 成 arm64）的 LC_LOAD_DYLIB/WEAK/REEXPORT，
+    返回其引用的 Qt 框架名集合（如 QtGui→QtDBus）。"""
+    data = _thin_macho_arm64(data)
+    if len(data) < 32 or struct.unpack_from("<I", data, 0)[0] != 0xFEEDFACF:
+        return set()
+    ncmds = struct.unpack_from("<I", data, 16)[0]
+    off = 32
+    out = set()
+    DY = {0xC, 0x8000000C, 0x1F}
+    for _ in range(ncmds):
+        if off + 8 > len(data):
+            break
+        cmd, cmdsize = struct.unpack_from("<II", data, off)
+        if cmdsize == 0:
+            break
+        if cmd in DY:
+            try:
+                no = struct.unpack_from("<I", data, off + 8)[0]
+                e = data.index(b"\x00", off + no)
+                s = data[off + no:e].decode("utf-8", "ignore")
+                base = s.split("/")[-1].split(".framework")[0]
+                if base.startswith("Qt") and len(base) > 2:
+                    out.add(base)
+            except (ValueError, struct.error):
+                pass
+        off += cmdsize
+    return out
+
+
+# 应用直接 import 的 Qt 模块（源码扫描确认）；依赖闭包会自动补齐其链接的框架。
+_SEED_FRAMEWORKS = {"QtCore", "QtGui", "QtWidgets", "QtSvg"}
+_SEED_PLUGINS = ("platforms/libqcocoa.dylib", "platforms/libqminimal.dylib",
+                 "styles/libqmacstyle.dylib", "iconengines/libqsvgicon.dylib",
+                 "imageformats/libqjpeg.dylib", "imageformats/libqgif.dylib",
+                 "imageformats/libqico.dylib", "imageformats/libqsvg.dylib")
+
+
+def _compute_keep_frameworks(wheel_paths) -> set:
+    """V4.13：从种子框架 + 保留插件出发，沿 Mach-O 依赖做闭包，返回需保留的
+    Qt 框架名集合。自动补齐 QtGui→QtDBus 这类隐式依赖，避免因手删必需框架
+    导致 .app 无法启动（V4.12 正是删了 QtDBus 使 mac 打不开）。"""
+    fw_bin = {}
+    plugin_bins = []
+    open_zfs = []
+    try:
+        for wp in wheel_paths:
+            try:
+                zf = zipfile.ZipFile(wp)
+            except (OSError, zipfile.BadZipFile):
+                continue
+            open_zfs.append(zf)
+            for n in zf.namelist():
+                if "/Qt/lib/" in n and ".framework/Versions/A/" in n:
+                    seg = n.split("/Qt/lib/")[1].split("/")[0]
+                    if seg.endswith(".framework"):
+                        fwname = seg[:-len(".framework")]
+                        if n.rsplit("/", 1)[-1] == fwname:
+                            fw_bin[fwname] = (zf, n)
+                elif n.startswith("PySide6/Qt/plugins/"):
+                    rel = n[len("PySide6/Qt/plugins/"):]
+                    if rel in _SEED_PLUGINS:
+                        plugin_bins.append((zf, n))
+        keep = set()
+        stack = [f for f in _SEED_FRAMEWORKS if f in fw_bin]
+        for zf, n in plugin_bins:
+            for r in _macho_qt_refs(zf.read(n)):
+                if r in fw_bin:
+                    stack.append(r)
+        while stack:
+            f = stack.pop()
+            if f in keep or f not in fw_bin:
+                continue
+            keep.add(f)
+            zf, path = fw_bin[f]
+            for r in _macho_qt_refs(zf.read(path)):
+                if r in fw_bin and r not in keep:
+                    stack.append(r)
+    finally:
+        for zf in open_zfs:
+            try:
+                zf.close()
+            except OSError:
+                pass
+    return keep
 
 
 # V4.10-beta4 瘦身：Qt 运行时（qt_app 可达闭包）不需要的模块，打包时排除。
@@ -198,6 +285,8 @@ def package(arch):
                     put("Resources/runtime/" + name, archive.extractfile(member).read(), stat.S_IFREG | (member.mode & 0o755))
         wheels = sorted((DEPS / "wheels").glob("*.whl"))
         assert len(wheels) >= 4, wheels
+        # V4.13：按 Mach-O 依赖闭包自动算出需保留的 Qt 框架（补齐 QtGui→QtDBus 等隐式依赖）
+        keep_fw = _compute_keep_frameworks(wheels)
         for wheel in wheels:
             # 按架构筛选：universal2 / any 通用；arm64 与 x86_64 专用轮子只进对应包
             wn = wheel.name.lower()
@@ -222,7 +311,7 @@ def package(arch):
                     if name.startswith("PySide6/Qt/lib/"):
                         fw = name[len("PySide6/Qt/lib/"):].split("/")[0]
                         fwname = fw[:-len(".framework")] if fw.endswith(".framework") else fw
-                        if fwname not in KEEP_FRAMEWORKS and not fw.startswith("libpyside"):
+                        if fwname not in keep_fw and not fw.startswith("libpyside"):
                             continue
                     elif name.startswith("PySide6/Qt/qml/"):
                         continue

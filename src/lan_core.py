@@ -71,7 +71,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.12.0"
+APP_VERSION = "V4.13.0"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
@@ -203,6 +203,10 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.13.0", "2026-12-08", [
+        "紧急修复 macOS 无法启动：V4.12 体积裁剪误删了 QtGui 依赖的 QtDBus 框架，导致平台插件加载失败打不开。改为按 Mach-O 依赖闭包自动计算需保留的框架（从 QtCore/QtGui/QtWidgets/QtSvg + 插件出发，沿引用补齐 QtDBus 等隐式依赖），既修好启动又继续剔除真正无用的 QtQuick/QtQml/QtOpenGL 等，包体仍约 42MB。",
+        "修复个人中心设置头像后首页仍不同步：改为点击头像即刻持久化并广播、立即重绘首页身份条本人头像，不再依赖单独点击“保存资料”。",
+    ]),
     ("V4.12.0", "2026-12-08", [
         "修复个人中心改头像后首页不同步：保存资料后立即重绘首页身份条的本人头像。",
         "自 V4.12 起不再提供 macOS Intel(x86_64) 版本，仅分发 Apple Silicon(arm64)；更新检测按架构严格匹配，Intel Mac 检查更新时明确提示不再支持，不再误下 arm64 包。",

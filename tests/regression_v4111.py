@@ -97,5 +97,23 @@ try:
 except Exception as e:
     check("U4111-9 set_enabled(False) 不报错", False, repr(e))
 
+# ---- V4.13：mac 打包依赖闭包（QtGui→QtDBus 必须保留，QtQuick 必须剔除）----
+_wheels_dir = Path(__file__).resolve().parent.parent / "build" / "mac" / "deps" / "wheels"
+if _wheels_dir.is_dir() and list(_wheels_dir.glob("pyside6*.whl")):
+    try:
+        import importlib.util as _ilu
+        _spec = _ilu.spec_from_file_location(
+            "macpkg", str(Path(__file__).resolve().parent.parent / "macos" / "package.py"))
+        _m = _ilu.module_from_spec(_spec); _spec.loader.exec_module(_m)
+        _closure = _m._compute_keep_frameworks(sorted(_wheels_dir.glob("*.whl")))
+        check("U4113-1 闭包含 QtGui", "QtGui" in _closure, str(_closure))
+        check("U4113-2 闭包自动补入 QtDBus(QtGui依赖)", "QtDBus" in _closure, str(_closure))
+        check("U4113-3 闭包不含未用 QtQuick", "QtQuick" not in _closure, str(_closure))
+        check("U4113-4 闭包不含未用 QtOpenGL", "QtOpenGL" not in _closure, str(_closure))
+    except Exception as e:
+        check("U4113 mac闭包计算", False, repr(e))
+else:
+    print("SKIP U4113 mac闭包（无 wheels 依赖缓存）")
+
 print(f"==== V4.11.1 回归：{PASS} PASS / {FAIL} FAIL ====")
 sys.exit(1 if FAIL else 0)
