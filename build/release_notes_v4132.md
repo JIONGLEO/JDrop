@@ -49,8 +49,10 @@
 
 ## 发布形态
 - `JDrop_V4.13.2.0_Setup.exe`（Windows x64）
-- `JDrop_V4.13.2.0_macOS_arm64.zip`（Apple Silicon，macOS 14+）
 - `SHA256SUMS.txt`
+
+> macOS（Apple Silicon）包需在 macOS 构建机上出包，将在构建完成后补入本 Release。
+> 在此之前 macOS 端的「检查更新」会提示该版本暂无可用安装包，不会误下错误文件。
 
 ## 验证
 
@@ -67,6 +69,9 @@
 `python tests/smoke_v4132.py` → `SMOKE_V4132_OK`。
 Inno Setup 6.7.4 实际编译 `build/JDrop_V4.10.iss` 通过，产物名 `JDrop_V4.13.2.0_Setup.exe`。
 
-> 本版没有跑 Qt/EXE 层面的用例（当前构建环境未安装 PySide6），安装包需在发布机上用 `build_windows.bat` 重新出包后再做一次冷启动冒烟。
+> 出包环境：PySide6 6.12.0 + PyInstaller 6.22.3（Python 3.13）+ Inno Setup 6.7.4。
+> `build_windows.bat` 全流程通过，`build/selfcheck.py 4.13.2.0` 三项全绿：
+> `JDrop.exe` / `JDropLauncher.exe` 的 PE 版本均为 `(4, 13, 2, 0)`，
+> `JDrop.exe --selftest-ui` 冷启动返回 0（非 Qt 单测，仅验证打包产物可正常拉起）。
 
 署名：小囧同学
