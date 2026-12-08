@@ -27,7 +27,7 @@ from PIL import Image
 
 BASE = Path(__file__).resolve().parents[1]
 DEPS = BASE / "build/mac/deps"
-VERSION = "4.13.0.0"
+VERSION = "4.13.1.0"
 TITLE = "JDrop · 局域网传输助手"
 SHORT_TITLE = "JDrop"
 EXEC_NAME = "JDrop"
@@ -341,10 +341,10 @@ def package(arch):
                             name.endswith(".dist-info/RECORD"):
                         continue
                     payload = archive.read(item)
-                    # V4.12：arm64 包把 universal2 二进制瘦身为仅 arm64 切片，大幅减小体积。
-                    # Qt 框架主二进制无 .dylib 扩展名（…/Versions/A/QtCore），一并瘦身。
-                    if arch == "arm64" and _is_macho_binary(name):
-                        payload = _thin_macho_arm64(payload)
+                    # V4.13.1：不再对二进制做 Mach-O 瘦身。瘦身会改写二进制字节，
+                    # 破坏 PySide6/shiboken 自带的代码签名，导致 macOS 判定"已损坏/
+                    # 危害安全"且无法通过右键打开放行。保留原始（universal2）二进制，
+                    # 签名完整；体积仍靠"依赖闭包 + 模块剔除"从 134MB 降到约 55MB。
                     put("Resources/runtime/lib/python3.13/site-packages/" + name, payload,
                         0o100755 if name.endswith((".so", ".dylib")) else 0o100644)
     with zipfile.ZipFile(temp) as check:

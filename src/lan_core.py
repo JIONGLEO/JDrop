@@ -71,7 +71,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.13.0"
+APP_VERSION = "V4.13.1"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
@@ -203,6 +203,9 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.13.1", "2026-12-08", [
+        "紧急修复 macOS \已损坏/危害安全\无法打开：V4.12–4.13 的 Mach-O 瘦身改写了 PySide6/shiboken 二进制字节，破坏其自带代码签名，macOS Gatekeeper 判定损坏且无法放行。现停止对二进制做任何改写（保留原始 universal2），签名完好即可正常打开；体积仍靠依赖闭包+模块剔除从 134MB 降到约 58MB。首次打开请在系统设置→隐私与安全性→\仍要打开\放行（未签名应用的正常流程）。",
+    ]),
     ("V4.13.0", "2026-12-08", [
         "紧急修复 macOS 无法启动：V4.12 体积裁剪误删了 QtGui 依赖的 QtDBus 框架，导致平台插件加载失败打不开。改为按 Mach-O 依赖闭包自动计算需保留的框架（从 QtCore/QtGui/QtWidgets/QtSvg + 插件出发，沿引用补齐 QtDBus 等隐式依赖），既修好启动又继续剔除真正无用的 QtQuick/QtQml/QtOpenGL 等，包体仍约 42MB。",
         "修复个人中心设置头像后首页仍不同步：改为点击头像即刻持久化并广播、立即重绘首页身份条本人头像，不再依赖单独点击“保存资料”。",
