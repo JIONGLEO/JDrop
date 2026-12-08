@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """构建后自检（发版纪律，4.9.7.2 起强制）：
 1. dist 三个 exe 的 PE 版本资源必须全部等于本版号（防启动器版本事故重演）；
 2. 冷启动冒烟：以隔离数据目录运行 JDrop.exe --selftest-ui，验证打包后
@@ -13,7 +13,7 @@ from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
 DIST = BASE / "dist"
-VERSION = sys.argv[1] if len(sys.argv) > 1 else "4.13.2.0"
+VERSION = sys.argv[1] if len(sys.argv) > 1 else "4.13.3.0"
 FAIL = []
 
 

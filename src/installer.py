@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """JDrop Setup —— V4.8.3 安装器（纯标准库 + ctypes Win32 轻 GUI）。
 
 - 内嵌 JDrop.exe（主程序）与 JDropLauncher.exe（启动器/更新器），PyInstaller datas 打入。
@@ -22,7 +22,7 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-VERSION = "4.13.2.0"
+VERSION = "4.13.3.0"
 VERSION_LABEL = "V4.9"
 DEFAULT_DIR = r"E:\JDropanzhuang"
 PRODUCT = "JDrop"

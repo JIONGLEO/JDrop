@@ -41,6 +41,7 @@ if str(_SRC_DIR) not in sys.path:
 
 # 按依赖顺序导入：被依赖的在前，避免循环引用。
 from core.constants import *      # noqa: F401,F403,E402
+from core.changelog import *      # noqa: F401,F403,E402
 from core.jsonstore import *      # noqa: F401,F403,E402
 from core.config import *         # noqa: F401,F403,E402
 from core.util import *           # noqa: F401,F403,E402

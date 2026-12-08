@@ -1,4 +1,4 @@
-﻿"""JDrop V4.10.2 macOS .app 组装（可在任意平台执行）。
+"""JDrop V4.10.2 macOS .app 组装（可在任意平台执行）。
 
 V4.8.4 起改为「原生运行时 + 脚本启动器」方案：
 - Python 3.13 原生运行时来自 python-build-standalone（install_only，可重定位）；
@@ -27,7 +27,7 @@ from PIL import Image
 
 BASE = Path(__file__).resolve().parents[1]
 DEPS = BASE / "build/mac/deps"
-VERSION = "4.13.2.0"
+VERSION = "4.13.3.0"
 TITLE = "JDrop · 局域网传输助手"
 SHORT_TITLE = "JDrop"
 EXEC_NAME = "JDrop"

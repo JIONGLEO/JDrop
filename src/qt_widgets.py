@@ -21,7 +21,8 @@ from PySide6.QtWidgets import (QWidget, QLabel, QPushButton, QToolButton, QLineE
 import qt_icons
 import avatar_library
 import app_icon
-from qt_theme import palette
+from qt_theme import (palette, current_palette, SP_1, SP_2, SP_3, SP_4,
+                      SP_5, PAGE_PAD_H, R_MD, H_ROW, FONT_MD)
 
 
 # ---------------------------------------------------------------------------
@@ -705,3 +706,101 @@ def fmt_time(ts: float) -> str:
     if now - ts < 86400 * 7:
         return ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][t.tm_wday]
     return time.strftime("%m/%d", t)
+
+
+# ---------------------------------------------------------------------------
+# V4.13.3 统一组件：页面标题 / 卡片 / 分组标题 / 状态点
+# 以前每个页面自己造 qrcard / webcard / reqcard / sechdr / sessrow，
+# 29 个一次性 objectName 背后都是没进样式体系的私有内联样式。
+# ---------------------------------------------------------------------------
+class PageHeader(QWidget):
+    """统一的页面标题区（h1 + 副标题 + 右侧操作），高度由 HEADER_H 定。"""
+
+    def __init__(self, title: str, subtitle: str = "", actions=None, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(PAGE_PAD_H, 0, PAGE_PAD_H, 0)
+        lay.setSpacing(SP_2)
+        col = QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(0)
+        t = QLabel(title)
+        t.setObjectName("h1")
+        col.addWidget(t)
+        if subtitle:
+            st = QLabel(subtitle)
+            st.setObjectName("muted")
+            col.addWidget(st)
+        lay.addLayout(col, 1)
+        for a in (actions or []):
+            if a is not None:
+                lay.addWidget(a, 0, Qt.AlignRight)
+
+
+class SectionHeader(QWidget):
+    """卡片内的分组标题。替代 sechdr / sec_title / sec_badge 那套自绘。"""
+
+    def __init__(self, title: str, desc: str = "", action=None, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(SP_2)
+        col = QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(0)
+        t = QLabel(title)
+        t.setObjectName("h2")
+        col.addWidget(t)
+        if desc:
+            d = QLabel(desc)
+            d.setObjectName("muted")
+            d.setWordWrap(True)
+            col.addWidget(d)
+        lay.addLayout(col, 1)
+        if action is not None:
+            lay.addWidget(action, 0, Qt.AlignRight)
+
+
+class Card(QFrame):
+    """统一卡片容器。所有面板都用它，不再裸 QFrame + 一次性 objectName。"""
+
+    def __init__(self, title: str = "", subtitle: str = "", parent=None):
+        super().__init__(parent)
+        self.setObjectName("card")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(SP_4, SP_3, SP_4, SP_3)
+        lay.setSpacing(SP_2)
+        if title:
+            lay.addWidget(SectionHeader(title, subtitle))
+        self._body = QVBoxLayout()
+        self._body.setContentsMargins(0, 0, 0, 0)
+        self._body.setSpacing(SP_2)
+        lay.addLayout(self._body, 1)
+
+    def body(self) -> QVBoxLayout:
+        return self._body
+
+    def add(self, w, stretch: int = 0):
+        if w is not None:
+            self._body.addWidget(w, stretch)
+        return w
+
+    def add_layout(self, lay):
+        if lay is not None:
+            self._body.addLayout(lay)
+        return lay
+
+
+class StatusDot(QLabel):
+    """在线状态点。此前 devices 页用内联三元着色写死 #16A34A / #D64545。"""
+
+    def __init__(self, online: bool, text: str = "", parent=None):
+        super().__init__(parent)
+        self.set_online(online, text)
+
+    def set_online(self, online: bool, text: str = ""):
+        p = current_palette()
+        color = p["SUCCESS"] if online else p["DANGER"]
+        self.setStyleSheet(f"color: {color};")
+        self.setText("●" + ((" " + text) if text else ""))
+        self.setToolTip("在线" if online else "离线")

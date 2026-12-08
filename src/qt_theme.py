@@ -16,6 +16,42 @@ FONT_UI = "Microsoft YaHei UI"
 FONT_MONO = "Consolas"
 
 # ---------------------------------------------------------------------------
+# V4.13.3 尺寸体系
+# ---------------------------------------------------------------------------
+# 此前字号、间距、圆角全部以裸数字散落在 210 行 QSS 与 20+ 个页面里：
+# setSpacing 出现 8 种取值、setContentsMargins 22 处 15 种组合、
+# 页面根边距三套(24/18/20/14、28/20/28/16、0)，同一 App 三种节奏。
+# 这里定死一套刻度，页面层只许引用常量，不再写字面量。
+
+# 字号（px；Qt 按 devicePixelRatio 自动缩放）
+FONT_XS = 11      # 角标、辅助说明、导轨文字
+FONT_SM = 12      # 次要文本、副标题
+FONT_BASE = 13    # 正文、按钮、输入框
+FONT_MD = 15      # 卡片标题、分组标题
+FONT_LG = 18      # 页面主标题
+FONT_XL = 22      # 空态大标题
+
+# 间距（4 的倍数，唯一节奏）
+SP_1, SP_2, SP_3, SP_4 = 4, 8, 12, 16
+SP_5, SP_6, SP_7 = 20, 24, 32
+
+# 页面骨架（所有功能页统一）
+PAGE_PAD_H = 24   # 左右内边距
+PAGE_PAD_V = 20   # 上下内边距
+PAGE_GAP = 16     # 区块之间
+HEADER_H = 48     # 页面标题区高度
+
+# 圆角
+R_SM, R_MD, R_LG, R_FULL = 6, 10, 14, 999
+
+# 控件高度（避免按钮/输入框/下拉高低不齐）
+H_BTN, H_INPUT, H_ROW, H_ITEM = 32, 32, 44, 56
+
+# 语义别名：供给 QSS 与自绘控件共用，改一处全站生效
+SPACING_SCALE = (SP_1, SP_2, SP_3, SP_4, SP_5, SP_6, SP_7)
+
+
+# ---------------------------------------------------------------------------
 # 设计令牌
 # ---------------------------------------------------------------------------
 LIGHT = dict(
@@ -195,31 +231,57 @@ def build_qss(p: dict) -> str:
     _chev_h = _arrow_png(p["PRIMARY"]).replace("\\", "/")
     return f"""
 /* ===== 基础 ===== */
-QWidget {{ font-family: "{f}"; font-size: 13px; color: {p['TEXT']}; }}
+QWidget {{ font-family: "{f}"; font-size: {FONT_BASE}px; color: {p['TEXT']}; }}
 QMainWindow, QWidget#root {{ background: {p['BG']}; }}
 QLabel {{ background: transparent; }}
-QLabel#h1 {{ font-size: 18px; font-weight: 600; color: {p['TEXT']}; }}
-QLabel#h2 {{ font-size: 15px; font-weight: 600; color: {p['TEXT']}; }}
-QLabel#muted {{ color: {p['TEXT_2']}; font-size: 12px; }}
-QLabel#tiny {{ color: {p['TEXT_3']}; font-size: 11px; }}
+QLabel#h1 {{ font-size: {FONT_LG}px; font-weight: 600; color: {p['TEXT']}; }}
+QLabel#h2 {{ font-size: {FONT_MD}px; font-weight: 600; color: {p['TEXT']}; }}
+QLabel#muted {{ color: {p['TEXT_2']}; font-size: {FONT_SM}px; }}
+QLabel#tiny {{ color: {p['TEXT_3']}; font-size: {FONT_XS}px; }}
+QLabel#row_title {{ font-weight: 600; font-size: {FONT_BASE}px; color: {p['TEXT']}; }}
+QWidget#pagebg {{ background: {p['BG']}; }}
+/* V4.13.3：页面容器统一收归 QSS，不再各页内联写死 */
+QFrame#webcard {{ background: {p['CARD']}; border: 1px solid {p['BORDER']}; border-radius: {R_LG}px; }}
+QFrame#emptyhint {{ background: transparent; border: 1px dashed {p['BORDER_STRONG']}; border-radius: {R_LG}px; }}
+QLabel#emptyhint_text {{ color: {p['TEXT_2']}; font-size: {FONT_SM}px; background: transparent; border: none; }}
+QFrame#sechdr {{ background: transparent; border-bottom: 1px solid {p['BORDER']}; }}
+QLabel#sec_title {{ color: {p['TEXT']}; font-size: {FONT_BASE}px; font-weight: 600; background: transparent; border: none; }}
+QLabel#sec_chevron {{ color: {p['TEXT_2']}; font-size: {FONT_BASE}px; background: transparent; border: none; }}
+QLabel#sec_badge {{ color: {p['PRIMARY']}; background: {p['PRIMARY_SOFT']}; font-size: {FONT_XS}px; font-weight: 600; border-radius: 9px; padding: 1px 8px; border: none; }}
+QLabel#device_name {{ color: {p['TEXT']}; font-size: {FONT_BASE}px; font-weight: 600; }}
+QLabel#device_meta {{ color: {p['TEXT_2']}; font-size: {FONT_XS}px; }}
+QLabel#qr_surface {{ background: #FFFFFF; border-radius: {R_MD}px; }}
+QFrame#dropzone {{ background: {p['CARD']}; border: 1.5px dashed {p['BORDER']}; border-radius: {R_LG}px; }}
+QFrame#qrcard {{ background: {p['CARD']}; border: 1px solid {p['BORDER']}; border-radius: {R_LG}px; }}
+QFrame#mebar {{ background: {p['CARD']}; border: 1px solid {p['BORDER']}; border-radius: {R_MD}px; }}
+QFrame#devrow {{ background: {p['CARD']}; border: 1.5px solid {p['BORDER']}; border-radius: {R_MD}px; }}
+QFrame#devrow[selected="true"] {{ border-color: {p['PRIMARY']}; }}
+QFrame#reqcard {{ background: {p['CARD']}; border: 1px solid {p['PRIMARY']}; border-radius: {R_MD}px; }}
+QFrame#reqcard[accent="warn"] {{ border-color: {p['WARNING']}; }}
+QLabel#warning {{ color: {p['WARNING']}; }}
+QLabel#dev_mark {{ color: {p['TEXT_2']}; }}
+QFrame#devrow[selected="true"] QLabel#dev_mark {{ color: {p['PRIMARY']}; }}
+QLabel#device_name[offline="true"] {{ color: {p['TEXT_2']}; }}
+QLineEdit#msg_date {{ background: {p['INPUT']}; color: {p['TEXT']}; border: 1px solid {p['BORDER_STRONG']}; border-radius: 9px; padding: 6px 12px; min-height: 20px; }}
+QLineEdit#msg_date:hover {{ border-color: {p['PRIMARY']}; }}
+QLineEdit#msg_date:focus {{ border: 1.5px solid {p['PRIMARY']}; }}
 QLabel#primary {{ color: {p['PRIMARY']}; }}
 QLabel#danger {{ color: {p['DANGER']}; }}
 QLabel#success {{ color: {p['SUCCESS']}; }}
-QLabel#warning {{ color: {p['WARNING']}; }}
 QToolTip {{ background: {p['CARD']}; color: {p['TEXT']}; border: 1px solid {p['BORDER']};
     padding: 6px 10px; border-radius: 6px; }}
 
 /* ===== 左侧导航导轨 ===== */
 QFrame#navrail {{ background: {p['SIDEBAR']}; border-right: 1px solid {p['DIVIDER']}; }}
-QToolButton#nav {{ background: transparent; border: none; border-radius: 10px;
-    color: {p['TEXT_2']}; padding: 8px 2px 6px 2px; font-size: 11px; }}
+QToolButton#nav {{ background: transparent; border: none; border-radius: {R_MD}px;
+    color: {p['TEXT_2']}; padding: 8px 2px 6px 2px; font-size: {FONT_XS}px; }}
 QToolButton#nav:hover {{ background: {p['HOVER']}; color: {p['TEXT']}; }}
 QToolButton#nav:checked {{ background: {p['CARD']}; color: {p['PRIMARY']}; }}
 QToolButton#nav_badge {{ background: {p['BADGE']}; color: white; border: none; border-radius: 8px;
     font-size: 10px; font-weight: 600; padding: 0 5px; min-width: 16px; }}
 
 /* ===== 卡片 / 面板 ===== */
-QFrame#card {{ background: {p['CARD']}; border: 1px solid {p['BORDER']}; border-radius: 10px; }}
+QFrame#card {{ background: {p['CARD']}; border: 1px solid {p['BORDER']}; border-radius: {R_MD}px; }}
 QFrame#sidebar {{ background: {p['SIDEBAR']}; border: none; }}
 QFrame#chatbg {{ background: {p['CHAT_BG']}; border: none; }}
 QFrame#titlebar {{ background: {p['CARD']}; border-bottom: 1px solid {p['DIVIDER']}; }}
@@ -227,7 +289,7 @@ QFrame#composer {{ background: {p['CARD']}; border-top: 1px solid {p['DIVIDER']}
 QFrame#divider {{ background: {p['DIVIDER']}; border: none; max-height: 1px; min-height: 1px; }}
 
 /* ===== 按钮 ===== */
-QPushButton {{ background: {p['CARD']}; border: 1px solid {p['BORDER_STRONG']}; border-radius: 6px;
+QPushButton {{ background: {p['CARD']}; border: 1px solid {p['BORDER_STRONG']}; border-radius: {R_SM}px;
     padding: 6px 14px; color: {p['TEXT']}; }}
 QPushButton:hover {{ background: {p['HOVER']}; }}
 QPushButton:pressed {{ background: {p['PRESS']}; }}

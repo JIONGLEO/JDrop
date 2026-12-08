@@ -2,7 +2,7 @@
 ; 单一分发产物：双击 → 选目录 → 安装 → 自动启动；覆盖安装保留用户数据。
 #define MyAppName "JDrop"
 #define MyAppSubtitle "局域网传输助手"
-#define MyAppVersion "4.13.2.0"
+#define MyAppVersion "4.13.3.0"
 #define MyAppPublisher "小囧同学"
 #define MyAppURL "https://github.com/JIONGLEO/JDrop"
 #define MyAppExeName "JDrop.exe"
@@ -21,10 +21,14 @@ AppUpdatesURL={#MyAppURL}/releases
 ; 仅当 E 盘存在且为固定磁盘时，由 InitializeWizard 作为推荐路径填入。
 DefaultDirName={autopf}\JDrop
 DefaultGroupName={#MyAppName}
+; V4.13.3：首装显示"选择安装目录"，覆盖安装自动沿用上次目录不再重复询问
+UsePreviousAppDir=yes
+UsePreviousTasks=yes
+DisableDirPage=auto
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 OutputDir=..\dist
-OutputBaseFilename=JDrop_V4.13.2.0_Setup
+OutputBaseFilename=JDrop_V4.13.3.0_Setup
 SetupIconFile=..\resources\app_icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName} · {#MyAppSubtitle}
@@ -34,11 +38,11 @@ WizardStyle=modern
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-VersionInfoVersion=4.13.2.0
+VersionInfoVersion=4.13.3.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} · {#MyAppSubtitle} 安装程序
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=4.13.2.0
+VersionInfoProductVersion=4.13.3.0
 ; V4.10-beta3：移除 AppMutex 拦截弹窗（静默安装遇旧实例会弹"请手动关闭"
 ; 并默认取消退出，违背"一键杀旧版直接更新"需求）。旧实例处理全部由
 ; PrepareToInstall 自动完成：IPC 优雅退出 → 按安装目录路径强杀 → 继续覆盖。
@@ -52,6 +56,8 @@ Name: "chs"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务："
+; V4.13.3：卸载页可选彻底清理个人数据，默认不勾选防误删
+Name: "purgedata"; Description: "同时删除全部个人数据（会话记录、传输台账、配置）"; GroupDescription: "卸载选项："; Flags: unchecked
 
 [Files]
 Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
@@ -64,9 +70,10 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyLauncher}"; WorkingDir: "{app
 Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
 
 [Run]
-; V4.10-beta3：更新/安装完成必须直接运行新版启动器（含静默安装），
-; 不再 skipifsilent——用户无需手动启动
-Filename: "{app}\{#MyLauncher}"; WorkingDir: "{app}"; Description: "立即运行 {#MyAppName}"; Flags: nowait
+; V4.13.3：加 postinstall 让完成页出现可勾选的"立即运行"（正常安装程序形态）。
+; 刻意保留静默安装时的自动拉起 —— V4.10-beta3 起这就是覆盖更新的既定行为，
+; 加 skipifsilent 会让自动更新后用户看不到新版，属于回退。
+Filename: "{app}\{#MyLauncher}"; WorkingDir: "{app}"; Description: "立即运行 {#MyAppName}"; Flags: postinstall nowait
 
 [UninstallRun]
 ; V4.13.2：开机自启写在 HKCU\Software\Microsoft\Windows\CurrentVersion\Run 的 "JDrop" 值。
@@ -74,8 +81,10 @@ Filename: "{app}\{#MyLauncher}"; WorkingDir: "{app}"; Description: "立即运行
 Filename: "{cmd}"; Parameters: "/c reg delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v JDrop /f"; Flags: runhidden; RunOnceId: "DelAutostart"
 
 [UninstallDelete]
-; 仅清理安装目录内程序文件；用户数据在 user_data（与安装目录无关），不受影响
+; 仅清理安装目录内程序文件；用户数据默认保留（在 %LOCALAPPDATA%，与安装目录无关）
 Type: filesandordirs; Name: "{app}"
+; V4.13.3：仅当用户在卸载向导勾选"同时删除个人数据"时才清
+Type: filesandordirs; Name: "{localappdata}\XiaoJiong\LANDrop"; Tasks: purgedata
 
 [Code]
 procedure InitializeWizard();
@@ -128,7 +137,7 @@ begin
   // 旧版只释放 exe，全新安装被误判为便携版导致无法覆盖更新）
   if CurStep = ssPostInstall then
   begin
-    Manifest := '{"installer":"JDrop_V4.13.2.0_Setup","version":"4.13.2.0"}';
+    Manifest := '{"installer":"JDrop_V4.13.3.0_Setup","version":"4.13.3.0"}';
     SaveStringToFile(ExpandConstant('{app}\install.json'), Manifest, False);
     // V4.9.5：清除旧版遗留的待应用更新清单——否则启动器补完时会把
     // 刚装好的新版覆盖回旧版更新包（降级）

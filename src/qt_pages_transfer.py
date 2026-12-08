@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
                                QStyledItemDelegate, QComboBox, QLineEdit, QAbstractItemView)
 
 import qt_theme
-from qt_theme import palette
+from qt_theme import palette, PAGE_PAD_H, PAGE_PAD_V, SP_3
 from qt_widgets import (button, icon_button, set_tool_icon, Segmented, EmptyState, hline,
                         status_pill, SearchBox, Combo)
 from qt_models import (task_view, TaskModel, build_received_rows, build_sent_rows)
@@ -174,8 +174,8 @@ class TransferPage(QWidget):
         self.be = win.be
         self._theme = "light"
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(28, 20, 28, 16)
-        lay.setSpacing(12)
+        lay.setContentsMargins(PAGE_PAD_H, PAGE_PAD_V, PAGE_PAD_H, PAGE_PAD_V)
+        lay.setSpacing(SP_3)
         # 顶栏
         head = QHBoxLayout()
         head.setSpacing(12)
@@ -301,12 +301,7 @@ class TransferPage(QWidget):
                                                               self.devicePixelRatioF())))
         # V4.10-beta3：下拉/日期框统一走全局主题精致样式（不再局部覆盖）；
         # 仅给日期输入框补一个与下拉协调的圆角
-        self.msg_date_edit.setStyleSheet(
-            f"QLineEdit {{ background: {p['INPUT']}; color: {p['TEXT']}; "
-            f"border: 1px solid {p['BORDER_STRONG']}; border-radius: 9px; "
-            f"padding: 6px 12px; min-height: 20px; }}"
-            f"QLineEdit:hover {{ border-color: {p['PRIMARY']}; }}"
-            f"QLineEdit:focus {{ border: 1.5px solid {p['PRIMARY']}; }}")
+        self.msg_date_edit.setObjectName("msg_date")  # 样式在 build_qss
         self.view.viewport().update()
         self.refresh()
 

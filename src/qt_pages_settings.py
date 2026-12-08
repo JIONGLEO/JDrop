@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
 
 import qt_icons
 import qt_theme
-from qt_theme import palette
+from qt_theme import palette, SP_1, SP_3, SP_4
 from qt_widgets import (Avatar, button, icon_button, set_tool_icon, Switch, EmptyState, hline,
                         SettingRow, clear_layout, elide, avatar_pixmap, app_logo_pixmap,
                         scroll_area, Combo)
@@ -46,7 +46,7 @@ def card(title: str = "", desc: str = "", parent=None):
     cl.setSpacing(4)
     if title:
         t = QLabel(title)
-        t.setStyleSheet("font-weight: 600; font-size: 14px;")
+        t.setObjectName("h2")
         cl.addWidget(t)
     if desc:
         d = QLabel(desc)
@@ -66,14 +66,14 @@ class SettingsPage(QWidget):
         self._pick_bg = avatar_library.normalize_bg(win.be.cfg.get("avatar_bg"))
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
+        lay.setSpacing(0)   # 导轨页：外层零边距，内边距由 rail/content 各自负责
         # 左侧分组
         rail = QFrame()
         rail.setObjectName("sidebar")
         rail.setFixedWidth(220)
         rl = QVBoxLayout(rail)
-        rl.setContentsMargins(12, 14, 12, 12)
-        rl.setSpacing(4)
+        rl.setContentsMargins(SP_3, SP_4, SP_3, SP_3)
+        rl.setSpacing(SP_1)
         t = QLabel("设置")
         t.setObjectName("h2")
         rl.addWidget(t)

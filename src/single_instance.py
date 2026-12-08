@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """
 single_instance.py — JDrop V4.7.2 跨版本互斥与旧实例清理逻辑
 
@@ -44,7 +44,7 @@ PRODUCT_NAME = "JDrop"
 PRODUCT_NAMES = ("JDrop", "JDrop局域网传输", "视频局域网传输助手")
 LEGACY_PRODUCT_NAME = "视频局域网传输助手"
 AUTHOR = "小囧同学"
-CURRENT_VERSION = "4.13.2.0"
+CURRENT_VERSION = "4.13.3.0"
 
 # V4.7.1（V47-03）：短产品名 "JDrop" 不得再用子串匹配兜底，否则任何路径含
 # "JDrop" 的第三方进程（JDropHelper.exe、D:\JDrop_fork\build\x.exe）都会被误杀。

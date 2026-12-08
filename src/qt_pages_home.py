@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
 
 import lan_core as core
 import network_tools
-from qt_theme import palette
+from qt_theme import palette, PAGE_PAD_H, PAGE_PAD_V, SP_2, SP_3, SP_4
 from qt_widgets import (button, icon_button, status_pill, status_led, hline, avatar_pixmap, Combo)
 from qt_mobile_dialog import qr_pixmap
 from qt_backend import human_size, save_config
@@ -54,9 +54,10 @@ class _DeviceRow(QFrame):
         self.setCursor(Qt.PointingHandCursor)
         self.setContextMenuPolicy(Qt.CustomContextMenu)  # V4.9.2 右键菜单
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(12, 8, 12, 8)
-        lay.setSpacing(10)
+        lay.setContentsMargins(SP_3, SP_2, SP_3, SP_2)
+        lay.setSpacing(SP_3)
         self.mark = QLabel("○")
+        self.mark.setObjectName("dev_mark")
         self.mark.setFixedWidth(16)
         lay.addWidget(self.mark)
         icon = "pc" if dev["kind"] == "native" else "phone"
@@ -68,7 +69,7 @@ class _DeviceRow(QFrame):
         info = QVBoxLayout()
         info.setSpacing(1)
         self.nm = QLabel(dev["name"])
-        self.nm.setStyleSheet("font-size: 13px; font-weight: 600;")
+        self.nm.setObjectName("device_name")
         # V4.10：设备卡片信息增强——平台 / 版本 / IP（缺失字段显示"未知"，不猜测）
         if dev["kind"] == "native":
             plat = dev.get("platform") or "电脑"
@@ -109,16 +110,14 @@ class _DeviceRow(QFrame):
         self._apply_style(theme, self.dev.get("_selected", False))
 
     def _apply_style(self, theme: str, selected: bool):
-        p = palette(theme)
-        border = p["PRIMARY"] if selected else p["BORDER"]
-        bg = p["CARD"]
-        self.setStyleSheet(
-            f"QFrame#devrow {{ background: {bg}; border: 1.5px solid {border}; "
-            f"border-radius: 10px; }}")
+        # V4.13.3：选中/离线状态改用 Qt 动态属性，样式全部由 build_qss 定义
+        self.setProperty("selected", "true" if selected else "false")
+        self.mark.setProperty("selected", "true" if selected else "false")
+        self.nm.setProperty("offline", "false" if self.dev["online"] else "true")
         self.mark.setText("●" if selected else "○")
-        self.mark.setStyleSheet(f"color: {p['PRIMARY'] if selected else p['TEXT_2']};")
-        self.nm.setStyleSheet(
-            f"font-size: 13px; font-weight: 600; color: {p['TEXT'] if self.dev['online'] else p['TEXT_2']};")
+        for w in (self, self.mark, self.nm):
+            w.style().unpolish(w)
+            w.style().polish(w)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -144,8 +143,8 @@ class HomePage(QWidget):
         self._addr_loading = False
 
         root = QHBoxLayout(self)
-        root.setContentsMargins(24, 18, 20, 14)
-        root.setSpacing(18)
+        root.setContentsMargins(PAGE_PAD_H, PAGE_PAD_V, PAGE_PAD_H, PAGE_PAD_V)
+        root.setSpacing(SP_4)
         root.addWidget(self._build_left(), 1)
         root.addWidget(self._build_right())
 
@@ -178,7 +177,7 @@ class HomePage(QWidget):
         me_info = QVBoxLayout()
         me_info.setSpacing(1)
         self.me_top_name = QLabel(self.be.host_name)
-        self.me_top_name.setStyleSheet("font-size: 14px; font-weight: 600;")
+        self.me_top_name.setObjectName("device_name")
         me_info.addWidget(self.me_top_name)
         self.me_top_net = QLabel("")
         self.me_top_net.setObjectName("muted")
@@ -208,7 +207,7 @@ class HomePage(QWidget):
         dl.setSpacing(6)
         self.drop_title = QLabel("拖入文件到这里，或点击选择")
         self.drop_title.setAlignment(Qt.AlignCenter)
-        self.drop_title.setStyleSheet("font-size: 14px; font-weight: 600;")
+        self.drop_title.setObjectName("h2")
         dl.addWidget(self.drop_title)
         row = QHBoxLayout()
         row.addStretch(1)
@@ -317,7 +316,7 @@ class HomePage(QWidget):
         self.qr_label = QLabel()
         self.qr_label.setAlignment(Qt.AlignCenter)
         self.qr_label.setFixedSize(200, 200)
-        self.qr_label.setStyleSheet("background: #FFFFFF; border-radius: 8px;")
+        self.qr_label.setObjectName("qr_surface")   # 扫码需纯白底，故意不随主题（qt_theme 白名单）
         ql.addWidget(self.qr_label, 0, Qt.AlignHCenter)
         self.url_label = QLabel()
         self.url_label.setObjectName("muted")
@@ -329,9 +328,8 @@ class HomePage(QWidget):
         ql.addWidget(self.ttl_label)
         # V4.9.6：UDP 发现端口被占的可见警告（不占 err 页——手机配对仍可用）
         self.lan_warn = QLabel()
-        self.lan_warn.setObjectName("muted")
+        self.lan_warn.setObjectName("warning")
         self.lan_warn.setWordWrap(True)
-        self.lan_warn.setStyleSheet("color: #B7791F;")
         self.lan_warn.hide()
         ql.addWidget(self.lan_warn)
         r1 = QHBoxLayout()
@@ -392,12 +390,7 @@ class HomePage(QWidget):
     # ------------------------------------------------------------------
     def set_theme(self, theme: str):
         self._theme = theme
-        p = palette(theme)
-        self.setStyleSheet(
-            f"QFrame#dropzone {{ background: {p['CARD']}; border: 1.5px dashed {p['BORDER']}; "
-            f"border-radius: 12px; }} "
-            f"QFrame#qrcard {{ background: {p['CARD']}; border: 1px solid {p['BORDER']}; "
-            f"border-radius: 12px; }}")
+        # V4.13.3：容器样式已收进 qt_theme.build_qss，主题切换由应用层 stylesheet 重刷
         for row in self._rows.values():
             row.set_theme(theme)
         self._style_mebar(theme)
@@ -406,11 +399,8 @@ class HomePage(QWidget):
         self.refresh_requests()
 
     def _style_mebar(self, theme: str):
-        """V4.9.8：首页顶部身份条样式随主题。"""
-        p = palette(theme)
-        self.me_bar.setStyleSheet(
-            f"QFrame#mebar {{ background: {p['CARD']}; border: 1px solid {p['BORDER']}; "
-            f"border-radius: 10px; }}")
+        # V4.13.3：mebar 样式已在全局 QSS，不再内联着色
+        return
 
     def _render_top_me(self, theme: str):
         """V4.9.8：身份条数据（头像/设备名/网络/设备 ID）。"""
@@ -677,8 +667,9 @@ class HomePage(QWidget):
         for rc in recalls:
             card = QFrame()
             card.setObjectName("reqcard")
-            card.setStyleSheet(f"QFrame#reqcard {{ background: {p['CARD']}; "
-                               f"border: 1px solid {p['WARNING']}; border-radius: 10px; }}")
+            card.setProperty("accent", "warn")
+            card.style().unpolish(card); card.style().polish(card)
+
             rl = QHBoxLayout(card)
             rl.setContentsMargins(12, 8, 12, 8)
             lb = QLabel(f"撤回请求：{rc.get('sender_name', '对方')} 想撤回已发送的 "
@@ -695,8 +686,7 @@ class HomePage(QWidget):
         for req in reqs[:3]:
             card = QFrame()
             card.setObjectName("reqcard")
-            card.setStyleSheet(f"QFrame#reqcard {{ background: {p['CARD']}; "
-                               f"border: 1px solid {p['PRIMARY']}; border-radius: 10px; }}")
+            card.setProperty("accent", "primary")
             rl = QHBoxLayout(card)
             rl.setContentsMargins(12, 8, 12, 8)
             files = req.get("files", [])
@@ -717,8 +707,9 @@ class HomePage(QWidget):
             name = (t or {}).get("name") or gw_id[:8]
             card = QFrame()
             card.setObjectName("reqcard")
-            card.setStyleSheet(f"QFrame#reqcard {{ background: {p['CARD']}; "
-                               f"border: 1px solid {p['WARNING']}; border-radius: 10px; }}")
+            card.setProperty("accent", "warn")
+            card.style().unpolish(card); card.style().polish(card)
+
             rl = QHBoxLayout(card)
             rl.setContentsMargins(12, 8, 12, 8)
             lb = QLabel(f"信任请求：电脑「{name}」想与本机建立网关信任（用于跨网关设备互传）")

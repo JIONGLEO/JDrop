@@ -17,49 +17,22 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
 
 from PySide6.QtGui import QColor
 from qt_theme import palette
-from qt_widgets import button, Switch
+from qt_widgets import button, Switch, SettingRow, StatusDot
+from qt_scaffold import PageScaffold
 from qt_models import member_view
 from qt_backend import save_config
 
 
 def card(title: str = "", desc: str = "", parent=None):
-    c = QFrame(parent)
-    c.setObjectName("card")
-    cl = QVBoxLayout(c)
-    cl.setContentsMargins(20, 16, 20, 16)
-    cl.setSpacing(4)
-    if title:
-        t = QLabel(title)
-        t.setStyleSheet("font-weight: 600; font-size: 14px;")
-        cl.addWidget(t)
-    if desc:
-        d = QLabel(desc)
-        d.setObjectName("muted")
-        d.setWordWrap(True)
-        cl.addWidget(d)
-    return c, cl
+    """V4.13.3：统一走组件库 Card。
 
-
-class SettingRow(QFrame):
-    def __init__(self, label: str, desc: str = "", parent=None):
-        super().__init__(parent)
-        l = QHBoxLayout(self)
-        l.setContentsMargins(0, 0, 0, 0)
-        l.setSpacing(12)
-        left = QVBoxLayout()
-        left.setSpacing(2)
-        t = QLabel(label)
-        t.setStyleSheet("font-size: 13px;")
-        left.addWidget(t)
-        if desc:
-            d = QLabel(desc)
-            d.setObjectName("muted")
-            d.setWordWrap(True)
-            left.addWidget(d)
-        l.addLayout(left, 1)
-
-    def add(self, w):
-        self.layout().addWidget(w)
+    保留 (widget, layout) 的返回值，页面内所有调用点无需改动。
+    以前这里有内联 font-weight/font-size，且和 qt_widgets.SettingRow
+    并存的另一套实现，导致设备页与设置页行高、字号都不一样。
+    """
+    from qt_widgets import Card
+    c = Card(title, desc, parent)
+    return c, c.body()
 
 
 class DevicesPage(QWidget):
@@ -69,36 +42,21 @@ class DevicesPage(QWidget):
         self.be = win.be
         self._theme = "light"
         self._hist_expanded = False   # V4.10-beta4：历史离线默认折叠
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(28, 20, 28, 16)
-        outer.setSpacing(12)
-        head = QHBoxLayout()
-        t = QLabel("设备")
-        t.setObjectName("h1")
-        head.addWidget(t)
-        self.count_lbl = QLabel("")
-        self.count_lbl.setObjectName("muted")
-        head.addWidget(self.count_lbl)
-        head.addStretch(1)
-        # V4.10：设备搜索（同时过滤局域网电脑与网页设备）
+        # V4.13.3：统一骨架。标题区高度、24/20 边距、16 间距全部由
+        # PAGE_PAD_* / PAGE_GAP 定；不再各页手写裸数字。
         from qt_widgets import SearchBox
         self.dev_search = SearchBox("搜索设备（名称 / IP）")
         self.dev_search.textChanged.connect(lambda _: self.refresh_all())
         self.dev_search.setFixedWidth(220)
-        head.addWidget(self.dev_search)
-        outer.addLayout(head)
+        self.count_lbl = QLabel("")
+        self.count_lbl.setObjectName("muted")
 
-        # 整页滚动
-        sa = QScrollArea()
-        sa.setWidgetResizable(True)
-        sa.setFrameShape(QFrame.NoFrame)
-        host = QWidget()
-        host.setObjectName("pagebg")
-        lay = QVBoxLayout(host)
-        lay.setContentsMargins(0, 0, 8, 0)
-        lay.setSpacing(12)
-        sa.setWidget(host)
-        outer.addWidget(sa, 1)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        sc = PageScaffold("设备", "同一局域网内运行 JDrop 的电脑，自动发现",
+                          actions=[self.count_lbl, self.dev_search])
+        root.addWidget(sc)
+        lay = sc.body()
 
         # V4.10：本机信息卡片（头像/昵称/系统/版本/ID/网络/端口/服务状态 + 复制）
         c0, cl0 = card("本机信息", "")
@@ -354,15 +312,13 @@ class DevicesPage(QWidget):
     def _empty_hint(self, text: str, p: dict) -> QFrame:
         """V4.11.0-beta1：空状态占位卡片——居中虚线框，明确层级而非裸文本。"""
         f = QFrame()
-        f.setStyleSheet(
-            f"QFrame {{ background: transparent;"
-            f"border: 1px dashed {p['BORDER_STRONG']}; border-radius: 12px; }}")
+        f.setObjectName("emptyhint")
         vl = QVBoxLayout(f)
         vl.setContentsMargins(16, 18, 16, 18)
         lb = QLabel(text)
+        lb.setObjectName("emptyhint_text")
         lb.setAlignment(Qt.AlignCenter)
         lb.setWordWrap(True)
-        lb.setStyleSheet(f"color: {p['TEXT_2']}; font-size: 12px; background: transparent; border: none;")
         vl.addWidget(lb)
         return f
 
@@ -397,17 +353,9 @@ class DevicesPage(QWidget):
         return hdr
 
     def _style_section_header(self, hdr):
-        p = palette(self._theme)
-        hdr.setStyleSheet(
-            f"QFrame#sechdr {{ background: transparent;"
-            f"border-bottom: 1px solid {p['BORDER']}; }}"
-            f"QLabel#sec_title {{ color: {p['TEXT']}; font-size: 13px; font-weight: 600;"
-            f"background: transparent; border: none; }}"
-            f"QLabel#sec_chevron {{ color: {p['TEXT_2']}; font-size: 13px;"
-            f"background: transparent; border: none; }}"
-            f"QLabel#sec_badge {{ color: {p['PRIMARY']}; background: {p['PRIMARY_SOFT']};"
-            f"font-size: 11px; font-weight: 600; border-radius: 9px; padding: 1px 8px;"
-            f"border: none; }}")
+        # V4.13.3：分区标题样式已收进 qt_theme.build_qss（按主题生成），
+        # 主题切换时应用级 stylesheet 会整体重刷，这里无需再做内联着色。
+        return
 
     def _set_section_count(self, hdr, n: int):
         hdr._badge.setText(str(n))
@@ -421,24 +369,18 @@ class DevicesPage(QWidget):
         """V4.10-beta3：网页设备卡片——红绿灯 + 名称/平台/IP + 操作按钮直出。"""
         c = QFrame()
         c.setObjectName("webcard")
-        c.setStyleSheet(
-            f"QFrame#webcard {{ background: {p['CARD']}; "
-            f"border: 1px solid {p['BORDER']}; border-radius: 12px; }}")
         hl = QHBoxLayout(c)
         hl.setContentsMargins(14, 10, 14, 10)
         hl.setSpacing(12)
-        dot = QLabel("●")
-        dot.setStyleSheet(f"color: {'#16A34A' if online_state else '#D64545'};"
-                          "font-size: 14px;")
-        hl.addWidget(dot)
+        hl.addWidget(StatusDot(online_state))
         info = QVBoxLayout()
         info.setSpacing(1)
         nm = QLabel(s["name"])
-        nm.setStyleSheet(f"color: {p['TEXT']}; font-size: 13px; font-weight: 600;")
+        nm.setObjectName("device_name")
         meta_txt = f"{s.get('platform') or '未知平台'} · {s.get('ip') or 'IP 未知'} · " \
                    f"{'在线' if online_state else '离线'}"
         meta = QLabel(meta_txt)
-        meta.setStyleSheet(f"color: {p['TEXT_2']}; font-size: 11px;")
+        meta.setObjectName("device_meta")
         info.addWidget(nm)
         info.addWidget(meta)
         hl.addLayout(info, 1)
