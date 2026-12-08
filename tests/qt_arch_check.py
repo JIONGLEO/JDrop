@@ -24,25 +24,44 @@ assert not leaked, f"GUI leak: {leaked}"
 print("[1] runtime: zero Tk modules loaded  OK")
 
 # 源码静态扫描
+# V4.13.3：lan_core 已拆为 core/ + net/，扫描范围必须跟着扩大，否则新包又成盲区。
+def _scan_targets():
+    out = []
+    for fn in sorted(os.listdir(SRC)):
+        if fn.startswith("qt_") or fn == "lan_core.py":
+            out.append(os.path.join(SRC, fn))
+    for pkg in ("core", "net"):
+        d = os.path.join(SRC, pkg)
+        if os.path.isdir(d):
+            for fn in sorted(os.listdir(d)):
+                if fn.endswith(".py"):
+                    out.append(os.path.join(d, fn))
+    return out
+
+
 pat = re.compile(r"\b(tkinter|TkinterDnD|tkdnd|\bttk\b|pystray|Canvas\(|\.after\(|messagebox|filedialog)\b")
 bad = []
-for fn in sorted(os.listdir(SRC)):
-    if not (fn.startswith("qt_") or fn == "lan_core.py"):
-        continue
-    txt = io.open(os.path.join(SRC, fn), encoding="utf-8").read()
+scanned = _scan_targets()
+for path in scanned:
+    fn = os.path.relpath(path, SRC)
+    txt = io.open(path, encoding="utf-8").read()
     for i, line in enumerate(txt.splitlines(), 1):
         if line.strip().startswith("#") or line.strip().startswith('"'):
             continue
         if pat.search(line) and "changelog" not in line.lower() and "pystray 后台线程" not in line:
             bad.append(f"{fn}:{i}: {line.strip()[:90]}")
 assert not bad, "Tk refs:\n" + "\n".join(bad)
-print("[2] static: zero Tk references in qt_*/lan_core  OK")
+print(f"[2] static: zero Tk references in {len(scanned)} files (qt_*/lan_core/core/net)  OK")
 
-# lan_core 不得 import GUI
-txt = io.open(os.path.join(SRC, "lan_core.py"), encoding="utf-8").read()
-for m in re.finditer(r"^(?:import|from)\s+(\w+)", txt, re.M):
-    assert m.group(1) not in BANNED + ("PySide6",), f"lan_core imports GUI: {m.group(1)}"
-print("[3] lan_core: pure backend, no GUI imports  OK")
+# 后端（lan_core 门面 + core/ + net/）不得 import GUI
+backend = [os.path.join(SRC, "lan_core.py")] + [p for p in scanned if os.sep + "core" + os.sep in p
+                                                or os.sep + "net" + os.sep in p]
+for path in backend:
+    txt = io.open(path, encoding="utf-8").read()
+    for m in re.finditer(r"^(?:import|from)\s+(\w+)", txt, re.M):
+        assert m.group(1) not in BANNED + ("PySide6",), \
+            f"{os.path.relpath(path, SRC)} imports GUI: {m.group(1)}"
+print(f"[3] backend: pure, no GUI imports ({len(backend)} files)  OK")
 
 # V4.13.3：死代码文件必须不存在。
 # 此前只扫 qt_*.py，lan_drop/ui_components/flat_widgets/ui_icons 四个 Tk 文件
