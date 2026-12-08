@@ -177,17 +177,17 @@
 
 ## 界面预览
 
-| 手机扫码接入 | 网页设备会话 |
+| 传输首页（扫码接入） | 设备管理 |
 | --- | --- |
-| ![二维码](tests/v483w_01_mobile_qr.png) | ![网页会话](tests/v483w_03_web_chat.png) |
+| ![传输首页](docs/preview/01_home.png) | ![设备管理](docs/preview/03_devices.png) |
 
-| 对端版本与平台 | 应用内更新 |
+| 消息记录 | 应用内更新 |
 | --- | --- |
-| ![平台](tests/v483w_04_peer_platform.png) | ![更新](tests/v483w_07_update_dialog.png) |
+| ![消息记录](docs/preview/02_messages.png) | ![应用内更新](docs/preview/04_update.png) |
 
-| 消息会话 | 文件传输 |
+| 设置 · 个人资料 | 更新日志 |
 | --- | --- |
-| ![消息](tests/v480w_01_message.png) | ![传输](tests/v480w_04_transfer.png) |
+| ![个人资料](docs/preview/05_settings_profile.png) | ![更新日志](docs/preview/06_changelog.png) |
 
 ## 下载与安装
 
