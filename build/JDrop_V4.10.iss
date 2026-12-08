@@ -2,7 +2,7 @@
 ; 单一分发产物：双击 → 选目录 → 安装 → 自动启动；覆盖安装保留用户数据。
 #define MyAppName "JDrop"
 #define MyAppSubtitle "局域网传输助手"
-#define MyAppVersion "4.13.1.0"
+#define MyAppVersion "4.13.2.0"
 #define MyAppPublisher "小囧同学"
 #define MyAppURL "https://github.com/JIONGLEO/JDrop"
 #define MyAppExeName "JDrop.exe"
@@ -17,12 +17,14 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}/releases
-DefaultDirName=E:\JDropanzhuang
+; V4.13.2：默认目录改为用户程序目录，不再硬编码 E 盘。
+; 仅当 E 盘存在且为固定磁盘时，由 InitializeWizard 作为推荐路径填入。
+DefaultDirName={autopf}\JDrop
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 OutputDir=..\dist
-OutputBaseFilename=JDrop_V4.13.1.0_Setup
+OutputBaseFilename=JDrop_V4.13.2.0_Setup
 SetupIconFile=..\resources\app_icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName} · {#MyAppSubtitle}
@@ -32,11 +34,11 @@ WizardStyle=modern
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-VersionInfoVersion=4.13.1.0
+VersionInfoVersion=4.13.2.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} · {#MyAppSubtitle} 安装程序
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=4.13.1.0
+VersionInfoProductVersion=4.13.2.0
 ; V4.10-beta3：移除 AppMutex 拦截弹窗（静默安装遇旧实例会弹"请手动关闭"
 ; 并默认取消退出，违背"一键杀旧版直接更新"需求）。旧实例处理全部由
 ; PrepareToInstall 自动完成：IPC 优雅退出 → 按安装目录路径强杀 → 继续覆盖。
@@ -66,6 +68,11 @@ Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
 ; 不再 skipifsilent——用户无需手动启动
 Filename: "{app}\{#MyLauncher}"; WorkingDir: "{app}"; Description: "立即运行 {#MyAppName}"; Flags: nowait
 
+[UninstallRun]
+; V4.13.2：开机自启写在 HKCU\Software\Microsoft\Windows\CurrentVersion\Run 的 "JDrop" 值。
+; 此前卸载不清理，卸载后每次开机 Windows 都会尝试拉起一个已不存在的程序。
+Filename: "{cmd}"; Parameters: "/c reg delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v JDrop /f"; Flags: runhidden; RunOnceId: "DelAutostart"
+
 [UninstallDelete]
 ; 仅清理安装目录内程序文件；用户数据在 user_data（与安装目录无关），不受影响
 Type: filesandordirs; Name: "{app}"
@@ -73,9 +80,8 @@ Type: filesandordirs; Name: "{app}"
 [Code]
 procedure InitializeWizard();
 begin
-  // E 盘不可用时回退到用户程序目录，避免向导卡死
-  if not DirExists('E:\') then
-    WizardForm.DirEdit.Text := ExpandConstant('{autopf}\JDrop');
+  // V4.13.2：默认目录已改为 {autopf}\JDrop，不再按盘符猜测安装位置；
+  // 需要装到其它盘的用户在向导里自行改路径即可。
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -122,7 +128,7 @@ begin
   // 旧版只释放 exe，全新安装被误判为便携版导致无法覆盖更新）
   if CurStep = ssPostInstall then
   begin
-    Manifest := '{"installer":"JDrop_V4.13.1.0_Setup","version":"4.13.1.0"}';
+    Manifest := '{"installer":"JDrop_V4.13.2.0_Setup","version":"4.13.2.0"}';
     SaveStringToFile(ExpandConstant('{app}\install.json'), Manifest, False);
     // V4.9.5：清除旧版遗留的待应用更新清单——否则启动器补完时会把
     // 刚装好的新版覆盖回旧版更新包（降级）

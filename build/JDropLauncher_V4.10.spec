@@ -17,7 +17,7 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, a.binaries, a.datas, [],
     name="JDropLauncher",
-    debug=False, strip=False, upx=True, runtime_tmpdir=None,
+    debug=False, strip=False, upx=False, runtime_tmpdir=None,
     console=False, target_arch="x64",
     version=os.path.join(ROOT, "build", "version_launcher.py"),
     icon=[os.path.join(RES, "app_icon.ico")],

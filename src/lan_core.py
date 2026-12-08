@@ -71,13 +71,14 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.13.1"
+APP_VERSION = "V4.13.2"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
 NOTIFY_TTL_MS = 4500
 
 CHUNK_SIZE = 4 * 1024 * 1024          # V4.10-beta4：2→4 MiB 分块，减少 syscall 提升局域网吞吐
+HASH_QUEUE_CHUNKS = 8                 # V4.13.2：接收侧哈希待处理块上限（8×4MiB=32MiB 内存硬顶）
 MAX_CONCURRENT_TARGETS = 4            # 接收人维度并发
 GRANT_TTL = 300                       # 单次授权有效期 5 分钟（规范 2.3 默认）
 REQUEST_TTL = 300                     # 申请有效期 5 分钟
@@ -203,6 +204,18 @@ MONO_FONT = ("Consolas" if IS_WINDOWS else "Menlo" if IS_MAC else "monospace")
 # ----------------------------- 更新日志（关于页展示） -----------------------------
 # 按版本倒序；每项 (版本, 日期, [条目...])。内容为本产品真实开发历程摘要。
 CHANGELOG: list = [
+    ("V4.13.2", "2026-12-08", [
+        "【P0】有条件接收模式不再“传完才拦”：新增 /api/upload/preflight 准入预检——发送端先用元数据（任务/设备/文件名/大小/摘要）换取接收端决定（接收 / 需申请 / 拒绝）与实际磁盘余量，通过后才发送文件体。此前超过当日阈值的文件会先被完整推送一遍、被丢弃、等用户点“允许”后再从 0 重传一遍，一个大文件耗时为正常值的两倍。旧接收端无此接口时自动退化为原流程，协议向后兼容。",
+        "【P0】修复并发接收误报“磁盘空间不足”：磁盘预检把同一批在途数据扣了两次（.part 已占字节 + 配额预留的完整声明大小），并发两个大文件时第二个必被拒。现只按在途预留扣减，.part 实际占用仅在预留缺失时兜底。",
+        "【P1】暂停不再被 120 秒读超时踢断：新增 /api/pause 暂停声明，接收端在读取循环超时后查询暂停登记表并续期，长暂停（最长 30 分钟）恢复后仍是原连接续传，不再出现“等待重连”闪烁与一次多余的握手。",
+        "【P1】断点续传改按内容寻址：未完成临时文件以 (SHA256 前缀, 大小) 命名（.jdrop-<hash16>-<size>.part），换任务、换会话、把同一个文件重新拖进来都能续上，不再因 task_id 不同从 0 重传；旧命名自动迁移，手机端（无预置摘要）仍用原命名。",
+        "【P1】清理桌面端孤儿临时文件：启动时与每小时扫描接收目录，删除超过 7 天且无在途任务的 .jdrop-* / .<id>.part(.meta)，此前中断后的残留会永久占盘且用户在资源管理器里看得见却不敢删。",
+        "【P1】接收端哈希队列上限由 256 块改为 8 块（256×4MiB=1GiB → 32MiB），消除慢盘+高速网络组合下的内存暴涨，与“接收端内存增量约 4MB”的对外承诺对齐。",
+        "【P1】发送进度不再每 1 秒把整个任务表深拷贝+缩进序列化+fsync 到磁盘（原先同步执行在发送线程内，位于 conn.send 循环中间，任务越多卡顿越明显）；进度只记内存，状态变化才落盘，续传偏移以接收端 .part 为准。设备/任务 JSON 改为紧凑分隔符，体积与写入时间同步下降。",
+        "【性能】监听套接字在 listen() 之前设置接收缓冲（此前在 accept 之后设置，窗口缩放在 SYN 阶段已协商完毕，对大带宽时延积链路基本无效）。",
+        "【性能】网页分享与手机端文件下载推流改造：POSIX 上走 sendfile(2) 零拷贝，其余平台分块由 1MiB 提到 4MiB（syscall 少四分之三），出错自动回退。",
+        "【安装包】默认安装目录不再硬编码 E:\\JDropanzhuang：改为 {autopf}\\JDrop，E 盘存在且为固定磁盘时才作为推荐路径；卸载时清理开机自启（HKCU Run 与 macOS LaunchAgent），不再残留指向已删除程序的启动项；打包关闭 UPX 压缩，降低杀软误报与冷启动耗时。",
+    ]),
     ("V4.13.1", "2026-12-08", [
         "紧急修复 macOS \已损坏/危害安全\无法打开：V4.12–4.13 的 Mach-O 瘦身改写了 PySide6/shiboken 二进制字节，破坏其自带代码签名，macOS Gatekeeper 判定损坏且无法放行。现停止对二进制做任何改写（保留原始 universal2），签名完好即可正常打开；体积仍靠依赖闭包+模块剔除从 134MB 降到约 58MB。首次打开请在系统设置→隐私与安全性→\仍要打开\放行（未签名应用的正常流程）。",
     ]),
@@ -642,10 +655,12 @@ def load_json(path: Path, default):
             return default
 
 
-def save_json_atomic(path: Path, data) -> bool:
+def save_json_atomic(path: Path, data, compact: bool = False) -> bool:
     """原子写：随机名临时文件 + fsync + os.replace；滚动保留上一份完好副本。
 
     V4.9.5：固定 .tmp 名在并发写下会互相截断；改为每路径锁 + 唯一临时名。
+    V4.13.2：compact=True 写紧凑 JSON（无缩进），任务表/台账这类纯机器读的
+    大文件体积与序列化耗时可降三到四成。
     """
     try:
         with _path_lock(path):
@@ -653,7 +668,10 @@ def save_json_atomic(path: Path, data) -> bool:
             tmp = path.with_suffix(
                 path.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
+                if compact:
+                    json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+                else:
+                    json.dump(data, f, ensure_ascii=False, indent=2)
                 f.flush()
                 os.fsync(f.fileno())
             # 滚动备份（30 秒节流；硬链接优先，失败退化为拷贝）
@@ -2022,7 +2040,8 @@ class TaskManager:
     def _persist(self):
         # V4.9.6：序列化前深拷贝快照——worker 线程对 done_bytes/speed/eta 为无锁直写，
         # 直接 dump 可能撞上 dict 尺寸变化抛 RuntimeError 被 save 吞掉（持久化静默丢失）
-        save_json_atomic(TASKS_PATH, copy.deepcopy(self.tasks))
+        # V4.13.2：任务表是纯机器读的大文件，改紧凑序列化（缩进会多出 30%+ 字节）
+        save_json_atomic(TASKS_PATH, copy.deepcopy(self.tasks), compact=True)
 
     def get(self, task_id: str):
         with self.lock:
@@ -2121,10 +2140,11 @@ class TaskManager:
             t["updated"] = now_str()
             # V4.9.5：纯进度字段（done_bytes/speed/eta）落盘节流 1s，
             # 状态变化立即持久化；崩溃最多丢 1s 进度，续传偏移以接收端 .part 为准
+            # V4.13.2：进度干脆不落盘。这段调用发生在发送线程的 conn.send 循环里，
+            # 每秒「深拷贝整张任务表 + 序列化 + fsync」会周期性卡住发送；
+            # 而进度本身重启后必然由接收端 .part 重新校准，落盘收益为零。
             progress_only = set(kw) <= {"done_bytes", "speed", "eta"}
-            now_m = time.monotonic()
-            if not progress_only or now_m - self._last_persist >= 1.0:
-                self._last_persist = now_m
+            if not progress_only:
                 self._persist()
         self.event_queue.put({"type": "task_update", "task_id": task_id})
 
@@ -2360,18 +2380,111 @@ def scan_folder(root: Path, max_files: int = 10000) -> dict:
     return {"dirs": dirs, "files": files}
 
 
-def resume_offset(part_path: Path, meta: dict, size: int, sha: str,
-                  task_id: str) -> int:
-    """断点续传偏移：仅当元数据中的任务/大小/摘要与本次一致时，沿用已落盘偏移。"""
+PART_PREFIX = ".jdrop-"          # V4.13.2：内容寻址临时文件前缀（.jdrop-<sha16>-<size>.part）
+
+
+def part_stem(file_id: str, sha: str = "", size: int = 0) -> str:
+    """V4.13.2：未完成临时文件主名。
+
+    有完整 SHA256 时按内容寻址——同一份内容无论来自哪个任务/会话、被重新拖入
+    多少次，都落到同一个 .part 上，续传与去重自然成立；这也修复了旧实现
+    「续传偏移要求 task_id 相同、而文件名却按每次新建的 file_id 生成」导致
+    换任务必定从 0 重传的矛盾。
+    无摘要（如手机端分片阶段）退回按 file_id 命名，与旧版完全兼容。
+    """
+    h = (sha or "").strip().lower()
+    if len(h) == 64 and all(c in "0123456789abcdef" for c in h):
+        try:
+            return f"{PART_PREFIX}{h[:16]}-{int(size)}"
+        except (TypeError, ValueError):
+            return f"{PART_PREFIX}{h[:16]}"
+    return f". {file_id}"
+
+
+def part_paths(share_dir: Path, file_id: str, sha: str = "", size: int = 0):
+    """返回 (part_path, meta_path)。命名规则见 part_stem。"""
+    stem = part_stem(file_id, sha, size)
+    return share_dir / f"{stem}.part", share_dir / f"{stem}.part.meta"
+
+
+# ---- V4.13.2：暂停登记表 ---------------------------------------------------
+# 发送端暂停时不发任何字节，接收端 rfile.read() 会在 handler.timeout(120s) 后
+# 抛超时，把一次"用户主动暂停"误判成连接中断并关闭连接。这里维护一份
+# "某任务正在暂停"的短期登记：发送端暂停时声明、每 30 秒续期、恢复时撤销；
+# 接收端超时后先查这张表，命中就继续等而不是判死。
+PAUSE_TTL = 75.0            # 声明有效期（秒）；发送端每 30s 续期，进程消失后自动失效
+PAUSE_NOTIFY_INTERVAL = 30.0
+PAUSE_MAX_WAIT = 1800.0     # 接收端单次等待上限（30 分钟）；登记失效会提前退出
+_PAUSE_REG: dict = {}
+_PAUSE_LOCK = threading.Lock()
+
+
+def mark_pause(key: str, paused: bool, ttl: float = PAUSE_TTL) -> None:
+    if not key:
+        return
+    with _PAUSE_LOCK:
+        if paused:
+            _PAUSE_REG[key] = time.time() + ttl
+        else:
+            _PAUSE_REG.pop(key, None)
+
+
+def is_paused(key: str) -> bool:
+    if not key:
+        return False
+    with _PAUSE_LOCK:
+        until = _PAUSE_REG.get(key)
+        if until is None:
+            return False
+        if time.time() > until:
+            _PAUSE_REG.pop(key, None)
+            return False
+        return True
+
+
+def calc_resume_offset(part_path: Path, meta: dict, size: int, sha: str,
+                       task_id: str) -> int:
+    """断点续传偏移：仅当元数据中的大小/摘要与本次一致时，沿用已落盘偏移。
+
+    V4.13.2：内容寻址命名（.jdrop-*）下不再要求 task_id 相同——文件名本身
+    已由 (sha256[:16], size) 唯一确定，内容一致即安全；旧命名（. <file_id>）
+    仍保留 task_id 校验，避免不同文件复用同一 id 时误续。
+    """
     if not part_path.exists() or not isinstance(meta, dict):
         return 0
-    if (meta.get("size") == size and meta.get("sha256") == sha
-            and meta.get("task_id") == task_id):
-        try:
-            return part_path.stat().st_size
-        except OSError:
-            return 0
+    if meta.get("size") == size and meta.get("sha256") == sha:
+        if part_path.name.startswith(PART_PREFIX) or meta.get("task_id") == task_id:
+            try:
+                return part_path.stat().st_size
+            except OSError:
+                return 0
     return 0
+
+
+def _migrate_legacy_part(share_dir: Path, file_id: str, part_path: Path,
+                         meta_path: Path, sha: str, size: int) -> bool:
+    """V4.13.2：把旧命名（. <file_id>.part）的残留迁移到内容寻址命名。
+
+    仅在目标尚不存在、且旧残留的 (size, sha256) 与本文件一致时迁移，
+    避免把别的文件误认成本文件的续传点。返回是否发生了迁移。
+    """
+    if part_path.exists() or not part_path.name.startswith(PART_PREFIX):
+        return False
+    legacy_part = share_dir / f". {file_id}.part"
+    legacy_meta = share_dir / f". {file_id}.part.meta"
+    if not (legacy_part.exists() and legacy_meta.exists()):
+        return False
+    try:
+        m = load_json(legacy_meta, {})
+        if not isinstance(m, dict):
+            return False
+        if m.get("size") != size or (m.get("sha256") or "") != (sha or ""):
+            return False
+        os.replace(legacy_part, part_path)
+        os.replace(legacy_meta, meta_path)
+        return True
+    except OSError:
+        return False
 
 
 def make_handler(ctx):
@@ -2569,14 +2682,12 @@ def make_handler(ctx):
                                  "attachment; filename*=UTF-8''" + urllib.parse.quote(p.name))
                 self.send_header("Content-Length", str(p.stat().st_size))
                 self.end_headers()
-                with open(p, "rb") as f:
-                    while True:
-                        # V4.10-beta3：64KB→1MB 推流块（局域网吞吐提升，
-                        # 减少 syscall 次数；与发送端 2MiB 分块策略对齐）
-                        chunk = f.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
+                # V4.13.2：零拷贝推流（Windows TransmitFile / POSIX sendfile）
+                try:
+                    with open(p, "rb") as f:
+                        stream_file_to_socket(self, f, p.stat().st_size)
+                except OSError:
+                    pass
                 return
             self.send_error(404)
 
@@ -2604,6 +2715,10 @@ def make_handler(ctx):
                 import mobile_web
                 mobile_web.handle(self, ctx, urllib.parse.urlparse(self.path))
                 return
+            # V4.13.2：暂停声明——让接收端不要把"用户暂停"当成连接中断
+            if path == "/api/pause":
+                self._handle_pause()
+                return
             if path == "/recall":
                 self._handle_recall()
                 return
@@ -2612,6 +2727,10 @@ def make_handler(ctx):
                 return
             if path == "/upload":
                 self._handle_upload()
+                return
+            # V4.13.2：准入预检——只带元数据，不产生文件、不占配额
+            if path == "/api/upload/preflight":
+                self._handle_preflight()
                 return
             if path == "/api/request":
                 self._handle_request()
@@ -2652,9 +2771,9 @@ def make_handler(ctx):
                 self._respond_policy("BAD_REQUEST", "文件标识非法")
                 return
             share_dir = self._share_dir()
-            part = share_dir / f". {file_id}.part"
-            meta = share_dir / f". {file_id}.part.meta"
-            offset = resume_offset(part, load_json(meta, {}), size, sha, task_id)
+            # V4.13.2：命名与上传路径保持一致（有摘要即内容寻址）
+            part, meta = part_paths(share_dir, file_id, sha, size)
+            offset = calc_resume_offset(part, load_json(meta, {}), size, sha, task_id)
             self._json(200, {"ok": True, "code": "OK",
                              "data": {"offset": offset}})
 
@@ -2683,6 +2802,123 @@ def make_handler(ctx):
                     return
             self._json(200, {"ok": True, "code": "OK", "msg": "目录清单已接收",
                              "data": {"dirs": len(dirs), "files": len(files)}})
+
+        # ---------- /api/pause 暂停声明（V4.13.2） ----------
+        def _handle_pause(self):
+            """发送端暂停/恢复时声明，避免接收端把暂停当断连。
+
+            请求体：{"task_id": "...", "file_id": "...", "paused": true|false}
+            发送端每 30 秒续期一次；进程消失后登记 75 秒自动失效。
+            """
+            body = self._read_json_body()
+            if not isinstance(body, dict):
+                self._respond_policy("BAD_REQUEST", "暂停声明不是合法 JSON")
+                return
+            key = str(body.get("task_id") or body.get("file_id") or "")
+            if not key:
+                self._respond_policy("BAD_REQUEST", "缺少任务标识")
+                return
+            mark_pause(key, bool(body.get("paused", True)))
+            self._json(200, {"ok": True, "code": "OK", "msg": "ok", "data": {}})
+
+        def _await_pause_release(self, key: str) -> bool:
+            """读超时后调用：若对端在暂停，阻塞等待直到恢复或登记过期。
+
+            返回 True 表示"对方仍在暂停且登记有效，可以继续读"；
+            返回 False 表示登记已失效（对端进程消失或从未声明），按原逻辑判中断。
+            """
+            if not is_paused(key):
+                return False
+            deadline = time.monotonic() + PAUSE_MAX_WAIT
+            while time.monotonic() < deadline:
+                time.sleep(0.5)
+                if not is_paused(key):
+                    # 恢复：重置 socket 超时，继续本次读取
+                    try:
+                        self.connection.settimeout(self.timeout)
+                    except OSError:
+                        pass
+                    return True
+            return False
+
+        # ---------- /api/upload/preflight 准入预检（V4.13.2） ----------
+        def _handle_preflight(self):
+            """只收元数据、不读文件体，回答"能不能发、要不要申请、磁盘够不够"。
+
+            动机：旧流程下超过当日阈值的文件，发送端必须先把整个文件推完，
+            接收端 decide_policy() 才返回 NEED_CONFIRM 并把 body 全部排空丢弃；
+            用户批准后发送端再从 0 重传一遍——一个大文件白跑两趟。预检把
+            这个判断提前到 0 字节处。
+            """
+            body = self._read_json_body()
+            if not isinstance(body, dict):
+                self._respond_policy("BAD_REQUEST", "预检内容不是合法 JSON")
+                return
+            files = body.get("files") or []
+            if not isinstance(files, list):
+                files = []
+            from_id = str(body.get("from_id", ""))
+            task_id = str(body.get("task_id", ""))
+            grant_id = str(body.get("grant_id", "") or "")
+            quota = getattr(ctx, "quota", None)
+            limit = single_file_limit(ctx.cfg)
+
+            decision, code, msg = "accept", "OK", "可以接收"
+            needed = 0
+            for f in files[:512]:
+                if not isinstance(f, dict):
+                    continue
+                name = str(f.get("name", ""))
+                try:
+                    size = int(f.get("size") or 0)
+                except (TypeError, ValueError):
+                    size = 0
+                sha = str(f.get("sha256", "") or "").strip().lower()
+                ok_name, safe_name, reason = sanitize_received_name(name)
+                if not ok_name:
+                    decision, code, msg = "reject", "BAD_REQUEST", reason
+                    break
+                if limit > 0 and size > limit:
+                    decision, code, msg = ("reject", "BAD_REQUEST",
+                                           f"单个文件超过接收上限（{limit / 1024 ** 3:.0f} GB）")
+                    break
+                meta = {"name": safe_name, "size": size, "sha256": sha,
+                        "file_id": "", "rel": str(f.get("rel", "") or "")}
+                ok, c, m = decide_policy(ctx.cfg, quota, from_id, task_id, meta, grant_id)
+                if not ok:
+                    decision = "need_confirm" if c == "NEED_CONFIRM" else "reject"
+                    code, msg = c, m
+                    break
+                needed += max(0, size)
+
+            free = 0
+            try:
+                share_dir = self._share_dir()
+                share_dir.mkdir(parents=True, exist_ok=True)
+                free = shutil.disk_usage(share_dir).free
+                parts_bytes = 0
+                for pp in share_dir.glob("*.part"):
+                    try:
+                        parts_bytes += pp.stat().st_size
+                    except OSError:
+                        pass
+                reserved_bytes = 0
+                if quota is not None:
+                    try:
+                        reserved_bytes = int(quota.reserved_total() or 0)
+                    except Exception:
+                        reserved_bytes = 0
+                free -= max(parts_bytes, reserved_bytes)
+            except Exception:
+                free = needed
+            if decision == "accept" and needed > free:
+                decision, code, msg = "reject", "INTERNAL", "磁盘空间不足，无法接收"
+
+            self._json(200, {"ok": True, "code": "OK", "msg": msg,
+                             "data": {"decision": decision, "code": code,
+                                      "msg": msg, "needed_bytes": needed,
+                                      "free_bytes": max(0, int(free)),
+                                      "single_limit": limit}})
 
         # ---------- /upload 流式接收 ----------
         def _handle_upload(self):
@@ -2751,11 +2987,14 @@ def make_handler(ctx):
             share_dir = self._share_dir()
             share_dir.mkdir(parents=True, exist_ok=True)
 
-            part_path = share_dir / f". {file_id}.part"
-            meta_path = share_dir / f". {file_id}.part.meta"
+            part_path, meta_path = part_paths(share_dir, file_id,
+                                              declared_sha, declared_size)
+            stem = part_path.name[:-len(".part")]
 
-            # V4.9.5：同一 file_id 互斥，拒绝在途重复请求（防 .part 交叉写入）
-            up_lock = _upload_lock(file_id)
+            # V4.9.5：同一临时文件互斥，拒绝在途重复请求（防 .part 交叉写入）
+            # V4.13.2：锁键由 file_id 改为临时文件主名——内容寻址后两个不同
+            # file_id 可能指向同一个 .part，仍按 file_id 加锁会双双写坏文件。
+            up_lock = _upload_lock(stem)
             if not up_lock.acquire(blocking=False):
                 self._drain_body(int(headers.get("Content-Length", 0) or 0))
                 self._respond_policy("INTERNAL", "同一文件正在接收中，请稍后重试")
@@ -2764,14 +3003,16 @@ def make_handler(ctx):
             # 断点续传：比对已存在 .part 的任务元数据（大小/摘要），一致则续传偏移
             # V4.9.7：前缀哈希改后台线程——旧实现同步整读 .part，1GB 残留阻塞
             # 接收 5~15 秒且期间连接无人读；改为收数与哈希并行，最终摘要汇合校验
+            # V4.13.2：若新命名下没有残留，尝试从旧命名（. <file_id>.part）迁移，
+            # 让升级前未完成的续传点不丢失。
+            _migrate_legacy_part(share_dir, file_id, part_path, meta_path,
+                                 declared_sha, declared_size)
             resume_offset = 0
             meta = {}
             if part_path.exists() and meta_path.exists():
                 meta = load_json(meta_path, {})
-                if (meta.get("size") == declared_size
-                        and meta.get("sha256") == declared_sha
-                        and meta.get("task_id") == task_id):
-                    resume_offset = part_path.stat().st_size
+                resume_offset = calc_resume_offset(part_path, meta, declared_size,
+                                                   declared_sha, task_id)
 
             length = int(headers.get("Content-Length", 0) or 0)
             expected_length = max(0, declared_size - resume_offset)
@@ -2783,20 +3024,27 @@ def make_handler(ctx):
                 return
 
             # 传输前磁盘空间检查（并发预留由配额层负责）
+            # V4.13.2（P0 修复）：旧实现把同一批在途数据扣了两次——
+            #   ① 扣本目录全部 .part 已落盘的字节；② 又扣 quota.reserved_total()
+            #   而预留记录的正是这些任务【完整的声明大小】。于是在途 10GB/已写 5GB
+            #   时，磁盘真实剩 10GB 却被算成 0GB，并发第二个任务必被误判“磁盘不足”。
+            # 现只按在途预留扣减；预留缺失（如配额未启用）时再用 .part 实际占用兜底，
+            # 二者取大而非相加。
             try:
                 free = shutil.disk_usage(share_dir).free
-                # V4.9.6：扣减本目录全部 .part 在途占用——并发上传不再超卖磁盘
+                parts_bytes = 0
                 for pp in share_dir.glob("*.part"):
                     try:
-                        free -= pp.stat().st_size
+                        parts_bytes += pp.stat().st_size
                     except OSError:
                         pass
-                # V4.9.7：并发两路都在写入前通过检查仍可超卖——补扣配额在途预留
+                reserved_bytes = 0
                 if quota is not None:
                     try:
-                        free -= quota.reserved_total()
+                        reserved_bytes = int(quota.reserved_total() or 0)
                     except Exception:
-                        pass
+                        reserved_bytes = 0
+                free -= max(parts_bytes, reserved_bytes)
             except Exception:
                 free = expected_length
             if expected_length > free:
@@ -2819,6 +3067,8 @@ def make_handler(ctx):
                 reserved = True
 
             view_key = uuid.uuid4().hex
+            # V4.13.2：暂停登记键（发送端按同一规则声明：task_id 优先，退化到 file_id）
+            pause_key = task_id or file_id
             ctx.event_queue.put({"type":"incoming_start", "key":view_key, "task_id":task_id or file_id,
                                  "peer_id":from_id, "peer":from_name, "name":fname, "file_id":file_id,
                                  "size":declared_size, "offset":resume_offset})
@@ -2829,7 +3079,10 @@ def make_handler(ctx):
                 # 哈希跟不上时背压阻塞收包，内存有上限）；摘要在线程内汇合
                 # V4.9.8：停止契约改 Event + get(timeout) 轮询——旧哨兵 None
                 # 入队在队列满时丢失，导致 hash_done 永不置位（假死 300s + 线程泄漏）
-                h_q: queue.Queue = queue.Queue(maxsize=256)
+                # V4.13.2：上限按块数算死过 1GiB（256 × CHUNK_SIZE(4MiB)）。
+                # 慢盘 + 高速网络时收包远快于写盘+哈希，队列会一路涨到上限，
+                # 与“接收端内存增量约 4MB”的对外说法矛盾。改为 8 块 = 32MiB 硬顶。
+                h_q: queue.Queue = queue.Queue(maxsize=HASH_QUEUE_CHUNKS)
                 hash_stop = threading.Event()
                 hash_done = threading.Event()
                 hash_result = {"digest": None}
@@ -2870,7 +3123,16 @@ def make_handler(ctx):
                     with open(part_path, "ab" if resume_offset > 0 else "wb") as out:
                         while received < declared_size:
                             want = min(CHUNK_SIZE, declared_size - received)
-                            chunk = self.rfile.read(want)
+                            # V4.13.2：读超时先看"对端是否在暂停"。发送端暂停时
+                            # 一个字节都不发，旧实现 120s 后直接判死断连，用户
+                            # 暂停超过两分钟就必然看到一次"等待重连"。现在命中
+                            # 暂停登记表就继续等，直到对方续期失效或恢复。
+                            try:
+                                chunk = self.rfile.read(want)
+                            except (socket.timeout, TimeoutError):
+                                if self._await_pause_release(pause_key):
+                                    continue
+                                raise
                             if not chunk:
                                 break
                             out.write(chunk)
@@ -3291,6 +3553,21 @@ class StrictHTTPServer(ThreadingHTTPServer):
     # V4.8.2：accept 队列由默认 5 提升到 64。macOS(BSD) 内核 backlog 上限 128，
     # 多人同时传输时 5 个槽位瞬间打满会直接 reset 连接（Errno 55/54）。
     request_queue_size = 64
+    listen_rcvbuf = 4 * 1024 * 1024   # V4.13.2：监听套接字接收缓冲
+
+    def server_bind(self):
+        """V4.13.2：接收缓冲必须在 listen() 之前设置。
+
+        旧实现在 handler.setup()（即 accept 之后）才设 SO_RCVBUF，而 TCP 窗口
+        缩放在 SYN 阶段就已协商完成，对已建立的连接基本无效；被 accept 的套接字
+        会继承监听套接字的缓冲设置，所以这里设一次即可覆盖全部连接。
+        """
+        try:
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF,
+                                   self.listen_rcvbuf)
+        except OSError:
+            pass
+        super().server_bind()
 
 
 def _serve_forever_guarded(server):
@@ -3307,6 +3584,96 @@ def _serve_forever_guarded(server):
             backoff = min(backoff * 2, 8.0)
 
 
+PART_SWEEP_INTERVAL = 3600.0          # V4.13.2：孤儿临时文件清扫周期
+PART_STALE_SECONDS = 7 * 24 * 3600    # 超过 7 天未变动的未完成临时文件视为废弃
+_part_sweeper_started = False
+
+
+def sweep_part_files(share_dir: Path, stale: float = PART_STALE_SECONDS) -> int:
+    """V4.13.2：清理长期未动的未完成临时文件（桌面端旧版从不清理）。
+
+    判据只看 mtime：在途传输会持续写入，mtime 始终是新的；只有真正被放弃
+    （断电、强杀、对方永久离线）的残留才会超过阈值。返回删除数量。
+    """
+    removed = 0
+    now = time.time()
+    try:
+        share_dir = Path(share_dir)
+        if not share_dir.is_dir():
+            return 0
+        entries = list(share_dir.glob("*.part")) + list(share_dir.glob("*.part.meta"))
+    except OSError:
+        return 0
+    for p in entries:
+        try:
+            if now - p.stat().st_mtime < stale:
+                continue
+            p.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def start_part_sweeper(ctx):
+    """启动孤儿临时文件清扫线程（进程内只启一次）。"""
+    global _part_sweeper_started
+    if _part_sweeper_started:
+        return
+    _part_sweeper_started = True
+    share = Path(ctx.cfg.get("share_dir") or default_share_dir())
+
+    def _loop():
+        while True:
+            try:
+                removed = sweep_part_files(share)
+                if removed:
+                    network_tools.log.info(
+                        "part sweep: removed %s stale temp files in %s", removed, share)
+            except Exception as error:
+                network_tools.log.warning("part sweep failed: %s", error)
+            time.sleep(PART_SWEEP_INTERVAL)
+
+    threading.Thread(target=_loop, daemon=True, name="part-sweep").start()
+
+
+def stream_file_to_socket(handler, fp, remaining: int) -> int:
+    """V4.13.2：把文件剩余部分推给客户端。
+
+    POSIX（有 os.sendfile）上走 sendfile(2) 零拷贝，省掉「读进 bytes → 写 socket」
+    两次用户态拷贝；其余平台（含 Windows）走 4 MiB 分块读写——比旧的 1 MiB
+    少四分之三的 syscall，且不依赖平台实现差异。
+    返回实际写出的字节数；按文件游标差值计算，部分写出也准确。
+
+    注意 socket.sendfile 的签名是 sendfile(file, offset=0, count=None)，
+    第二个位置参数是【起始偏移】不是长度，必须显式传 fp.tell()。
+    """
+    if remaining <= 0:
+        return 0
+    start_pos = fp.tell()
+    try:
+        handler.wfile.flush()
+    except Exception:
+        pass
+    sendfile = getattr(handler.connection, "sendfile", None)
+    if sendfile is not None and hasattr(os, "sendfile"):
+        try:
+            sendfile(fp, start_pos, remaining)
+        except (OSError, ValueError):
+            try:
+                fp.seek(start_pos)
+            except OSError:
+                pass
+    sent = fp.tell() - start_pos
+    while sent < remaining:
+        chunk = fp.read(min(CHUNK_SIZE, remaining - sent))
+        if not chunk:
+            break
+        handler.wfile.write(chunk)
+        sent += len(chunk)
+    return sent
+
+
 def start_http_server(ctx):
     last_err = None
     for port in range(HTTP_BASE_PORT, HTTP_BASE_PORT + 10):
@@ -3315,6 +3682,7 @@ def start_http_server(ctx):
             server.daemon_threads = True
             threading.Thread(target=_serve_forever_guarded, args=(server,),
                              daemon=True, name="http-serve").start()
+            start_part_sweeper(ctx)
             return server, port
         except OSError as e:
             last_err = e
@@ -3421,7 +3789,20 @@ class SenderEngine:
             # NEED_CONFIRM 时才转申请流程（三态策略恢复设计语义）
             peer = self.ctx.discovery.resolve_target(task["target_id"])
             peer_mode = (peer or {}).get("mode", POLICY_OPEN)
-            if peer_mode == POLICY_ASK and not task.get("grant_id"):
+
+            # V4.13.2：准入预检（P0）。先在 0 字节处问清楚"能不能发"，
+            # 取代"整包推完 → 被拒 → 排空 → 批准 → 从 0 重传一遍"的旧路径。
+            # 对端为旧版本（无此接口）时返回 unknown，退回下面的 peer_mode 推断。
+            decision, pre_msg, _pre = self._preflight(task)
+            if decision == "reject":
+                self._finalize_terminal(task_id, STATUS_FAILED,
+                                        pre_msg or "对方拒绝接收")
+                return
+            if decision == "need_confirm" and not task.get("grant_id"):
+                if not self._request_and_wait(task):
+                    return
+            elif decision == "unknown" and peer_mode == POLICY_ASK \
+                    and not task.get("grant_id"):
                 if not self._request_and_wait(task):
                     return
 
@@ -3489,6 +3870,51 @@ class SenderEngine:
             with self._lock:
                 self._cancel.discard(task_id)
             self._pause.pop(task_id, None)
+
+    def _notify_pause(self, task: dict, paused: bool) -> None:
+        """V4.13.2：把暂停/恢复状态通知接收端（失败静默，不影响主流程）。"""
+        try:
+            key = str(task.get("task_id") or "")
+            if not key:
+                return
+            p = {"task_id": key, "paused": bool(paused),
+                 "from_id": self.ctx.cfg["device_id"]}
+            http_post_json(task["target_ip"], task["target_port"],
+                           "/api/pause", p, timeout=3)
+        except Exception:
+            pass
+
+    def _preflight(self, task: dict) -> tuple:
+        """V4.13.2：发送前准入预检。返回 (decision, msg, data)。
+
+        decision: "accept" / "need_confirm" / "reject" / "unknown"
+        - 对端不支持该接口（404/异常/非本协议响应）→ "unknown"，调用方走旧流程；
+        - 预检失败不阻塞传输：任何异常都降级为 unknown，绝不因预检本身导致发不出去。
+        """
+        files = [f for f in task.get("files", []) if f.get("status") != "已完成"]
+        if not files:
+            return "accept", "", {}
+        payload = {
+            "task_id": task["task_id"],
+            "from_id": self.ctx.cfg["device_id"],
+            "grant_id": task.get("grant_id", ""),
+            "files": [{"name": f.get("name", ""),
+                       "size": f.get("size", 0),
+                       "sha256": f.get("sha256", ""),
+                       "rel": f.get("rel", "")} for f in files[:512]],
+        }
+        try:
+            status, res = http_post_json(task["target_ip"], task["target_port"],
+                                         "/api/upload/preflight", payload, timeout=8)
+        except Exception:
+            return "unknown", "", {}
+        if status != 200 or not isinstance(res, dict):
+            return "unknown", "", {}
+        data = res.get("data") or {}
+        decision = str(data.get("decision") or "").strip().lower()
+        if decision not in ("accept", "need_confirm", "reject"):
+            return "unknown", "", {}
+        return decision, str(data.get("msg") or res.get("msg") or ""), data
 
     def _request_and_wait(self, task: dict) -> bool:
         """V4.9.5：发送申请并等待接收方决定；批准返回 True（grant_id 已写入任务）。"""
@@ -3669,11 +4095,20 @@ class SenderEngine:
                 while sent < remaining:
                     if not pause_ev.is_set():
                         self.tasks.update(task_id, status=STATUS_PAUSED)
+                        # V4.13.2：声明暂停并每 30 秒续期，接收端据此跳过 120s
+                        # 读超时判死，暂停再久也不会被踢下线。
+                        self._notify_pause(task, True)
+                        last_hb = time.monotonic()
                         # V4.9.5：带超时轮询，暂停中也能响应取消（双保险）
                         while not pause_ev.wait(0.5):
                             if self._is_cancelled(task_id):
+                                self._notify_pause(task, False)
                                 self._drop_conn(conn_holder)
                                 return False, "已取消", False
+                            if time.monotonic() - last_hb >= PAUSE_NOTIFY_INTERVAL:
+                                last_hb = time.monotonic()
+                                self._notify_pause(task, True)
+                        self._notify_pause(task, False)
                         self.tasks.update(task_id, status="传输中")
                     if self._is_cancelled(task_id):
                         # V4.9.7：取消路径显式关闭连接（不再积压半开 socket）

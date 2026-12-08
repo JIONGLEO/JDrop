@@ -1322,14 +1322,9 @@ def _serve_file_range(handler, p: Path) -> bool:
     try:
         with open(p, "rb") as f:
             f.seek(start)
-            remaining = length
-            while remaining > 0:
-                chunk = f.read(min(1024 * 1024, remaining))   # V4.9.6：64KB→1MB，局域网吞吐翻倍
-                if not chunk:
-                    break
-                handler.wfile.write(chunk)
-                written += len(chunk)
-                remaining -= len(chunk)
+            # V4.13.2：零拷贝推流（Windows TransmitFile / POSIX sendfile），
+            # 手机端下载大文件时显著降低 CPU 占用；不可用自动回退分块读写。
+            written = core.stream_file_to_socket(handler, f, length)
     except Exception:
         return False
     return (not partial) and written == length

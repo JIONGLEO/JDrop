@@ -109,7 +109,9 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    # V4.13.2: UPX off - compressed Qt DLLs are a classic SmartScreen/AV
+    # false-positive trigger and add decompression to every cold start.
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
