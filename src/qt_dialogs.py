@@ -49,6 +49,9 @@ class ChangelogDialog(QDialog):
         self.area = QScrollArea()
         self.area.setWidgetResizable(True)
         self.area.setFrameShape(QFrame.NoFrame)
+        # V4.13.4：日志条目自动换行——禁用横向滚动条（此前长条目把卡片撑宽，
+        # 出现左右滚动条，用户需左右滑动才能读完）
+        self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.body = QWidget()
         self.body_lay = QVBoxLayout(self.body)
         self.body_lay.setContentsMargins(2, 0, 10, 0)
@@ -136,7 +139,9 @@ class ChangelogDialog(QDialog):
         return QLabel("当前版本")   # 样式由 set_theme 统一刷新
 
     def _item(self, line: str) -> QLabel:
-        return QLabel(f"● {line}")   # 样式由 set_theme 统一刷新
+        lb = QLabel(f"● {line}")   # 样式由 set_theme 统一刷新
+        lb.setWordWrap(True)       # V4.13.4：长条目自动换行，纵向滚动阅读
+        return lb
 
     def _copy_all(self):
         lines = []

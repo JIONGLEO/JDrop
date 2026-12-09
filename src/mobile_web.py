@@ -69,6 +69,7 @@ class MobileWebManager:
             self._persist()
         self.pair_code = ""
         self.pair_expires = 0.0
+        self._pair_fail = 0          # V4.13.4：当前接入码连续兑换失败计数（防爆破）
         self.uploads: dict = {}     # upload_id -> 状态（内存 + .part.meta 落盘）
         self._pair_attempts: dict = {}  # ip -> [count, first_ts] 防爆破
         self._chunk_locks: dict = {}    # V4.9.5：uid -> 分片写锁
@@ -166,11 +167,34 @@ class MobileWebManager:
                     self.ctx.quota.release(uid)
 
     # ---------------- 接入码 ----------------
+    @staticmethod
+    def _rand_pair_code() -> str:
+        """V4.13.4：随机 4 位数字接入码（1000–9999）。"""
+        return str(secrets.randbelow(9000) + 1000)
+
+    @staticmethod
+    def _valid_custom_code(code) -> bool:
+        """自定义接入码必须是 4 位数字。"""
+        return (isinstance(code, str) and len(code) == 4
+                and code.isdigit())
+
     def new_pair_code(self) -> dict:
         with self.lock:
-            self.pair_code = secrets.token_urlsafe(18)
+            self.pair_code = self._rand_pair_code()
             self.pair_expires = time.time() + PAIR_TTL
+            self._pair_fail = 0
             return {"code": self.pair_code, "expires": self.pair_expires}
+
+    def set_pair_code(self, code: str) -> tuple:
+        """V4.13.4：自定义 4 位数字接入码（重置有效期并清零失败计数）。
+        返回 (ok, msg, data)。"""
+        if not self._valid_custom_code(code):
+            return False, "BAD_REQUEST", {"msg": "接入码必须是 4 位数字"}
+        with self.lock:
+            self.pair_code = code
+            self.pair_expires = time.time() + PAIR_TTL
+            self._pair_fail = 0
+            return True, "OK", {"code": self.pair_code, "expires": self.pair_expires}
 
     def pair_status(self) -> dict:
         with self.lock:
@@ -207,8 +231,14 @@ class MobileWebManager:
             else:
                 if (not self.pair_code or time.time() >= self.pair_expires
                         or not secrets.compare_digest(str(code), self.pair_code)):
+                    # V4.13.4：4 位数字码可枚举空间小——连续错 5 次即作废当前码，
+                    # 逼迫重新扫码/重设，杜绝局域网内爆破。
+                    self._pair_fail = getattr(self, "_pair_fail", 0) + 1
+                    if self.pair_code and self._pair_fail >= 5:
+                        self.pair_code = ""
                     return False, "UNTRUSTED", {}
                 self.pair_code = ""          # 单次使用，兑换即作废
+                self._pair_fail = 0
                 token = secrets.token_urlsafe(32)
                 name = core.clamp_display_name(device_name, "手机")
                 dev = self.registry.create(name, _sha256_text(token),
@@ -219,8 +249,9 @@ class MobileWebManager:
             # V4.9.5：仅新设备兑换才轮换接入码；老设备凭证重连不再把
             # 桌面正在展示的二维码作废（第二台手机扫到死码）
             if not reused:
-                self.pair_code = secrets.token_urlsafe(18)
+                self.pair_code = self._rand_pair_code()
                 self.pair_expires = time.time() + PAIR_TTL
+                self._pair_fail = 0
             self._persist()
             data = {"token": token, "session_id": sess["id"],
                     "device_id": dev["id"], "name": dev["name"],
@@ -764,12 +795,20 @@ class MobileWebManager:
                     remaining -= len(chunk)
         except Exception:
             return False, "INTERNAL", {"msg": "分片写入中断", "offset": received}
-        core.save_json_atomic(self._meta_path(uid), {
-            "file_id": uid, "task_id": uid, "from_id": up["from_id"],
-            "name": up["name"], "size": up["size"], "sha256": "",
-            "offset": received, "updated": time.time(),
-            # V4.9.6：targets 随 meta 持久化，重启续传不丢路由
-            "targets": up.get("targets", [])})
+        # V4.13.4：元数据落盘降频——此前每 4 MiB 分片都原子写一次 meta
+        #（临时文件 + fsync + replace，Windows 上每次几十毫秒且全程持锁），
+        # 一个 4 GB 视频 = 1000 次纯元数据开销，是"发送慢"的主因之一。
+        # 断点续传的 offset 以真实 .part 文件大小为准（upload_status），
+        # meta 降频不影响正确性。首片必写，之后每 ≥64 MiB 补写一次。
+        last = up.get("_meta_at_bytes", -1)
+        if cur == 0 or last < 0 or received - last >= 64 * 1024 * 1024:
+            core.save_json_atomic(self._meta_path(uid), {
+                "file_id": uid, "task_id": uid, "from_id": up["from_id"],
+                "name": up["name"], "size": up["size"], "sha256": "",
+                "offset": received, "updated": time.time(),
+                # V4.9.6：targets 随 meta 持久化，重启续传不丢路由
+                "targets": up.get("targets", [])})
+            up["_meta_at_bytes"] = received
         self.ctx.event_queue.put({
             "type": "incoming_progress", "key": up["view_key"],
             "speed": (received - cur) / max(.001, time.monotonic() - started),
@@ -1548,7 +1587,10 @@ refreshInfo();}catch(e){u.state='error';u.msg=e.message;upRow(u);}}
 function restoreUploads(){try{const o=JSON.parse(sessionStorage.getItem('jdrop_ups')||'{}');const pend=Object.values(o).filter(x=>x.state!=='done'&&x.state!=='denied'&&x.state!=='routed'&&x.state!=='partial');if(pend.length)toast('有 '+pend.length+' 个未完成任务：重新选择同一文件即可断点续传');for(const p of pend){const u=UPS[p.uid]={uid:p.uid,file:null,name:p.name,size:p.size,offset:0,state:'error',msg:'中断任务：重新选择同一文件续传'};upRow(u);}}catch(e){}}
 $('pick').onclick=()=>$('fileinput').click();
 $('pickcam').onclick=()=>$('caminput').click();
-function handleFiles(list){for(const f of list){const dup=Object.values(UPS).find(u=>u.name===f.name&&u.size===f.size&&(u.state==='receiving'||u.state==='pending'||u.state==='error'));startUpload(f,dup?dup.uid:null);}}
+const UPQ=[];let upRunning=false;const sleepMs=ms=>new Promise(r=>setTimeout(r,ms));
+function handleFiles(list){let skip=0;for(const f of list){if(!f.size){skip++;continue;}UPQ.push(f);}if(skip)toast(skip+' 个文件大小为 0（可能 iCloud/云盘未下载），已跳过，请先下载到本机再发送');pumpUp();}
+function waitUp(uid){return new Promise(res=>{const t=()=>{const u=UPS[uid];if(!u||u.state==='done'||u.state==='error'||u.state==='denied'||u.state==='partial'){res();return;}setTimeout(t,400);};t();});}
+async function pumpUp(){if(upRunning)return;upRunning=true;try{while(UPQ.length){const f=UPQ.shift();const dup=Object.values(UPS).find(u=>u.name===f.name&&u.size===f.size&&(u.state==='receiving'||u.state==='pending'||u.state==='error'));const before=new Set(Object.keys(UPS));await startUpload(f,dup?dup.uid:null);let uid=dup;for(const k of Object.keys(UPS)){if(!before.has(k)){uid=k;break;}}if(uid&&UPS[uid])await waitUp(uid);await sleepMs(400);}}finally{upRunning=false;}}
 $('fileinput').onchange=e=>{handleFiles(e.target.files);e.target.value='';};
 $('caminput').onchange=e=>{handleFiles(e.target.files);e.target.value='';};
 $('pairbtn').onclick=()=>{const c=$('code').value.trim();if(!c){toast('请输入接入码');return;}pair(c);};

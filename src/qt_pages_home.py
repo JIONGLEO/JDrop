@@ -340,6 +340,18 @@ class HomePage(QWidget):
         self.refresh_btn.clicked.connect(self._new_code)
         r1.addWidget(self.refresh_btn)
         ql.addLayout(r1)
+        # V4.13.4：自定义 4 位数字接入码
+        r1b = QHBoxLayout()
+        self.custom_code = QLineEdit()
+        self.custom_code.setPlaceholderText("自定义接入码")
+        self.custom_code.setMaxLength(4)
+        self.custom_code.setFixedWidth(96)
+        self.custom_code.setFixedHeight(30)
+        r1b.addWidget(self.custom_code, 1)
+        self.code_set_btn = button("使用", "soft", fixed_width=72)
+        self.code_set_btn.clicked.connect(self._set_pair_code)
+        r1b.addWidget(self.code_set_btn)
+        ql.addLayout(r1b)
         self.qr_stack.addWidget(qr_page)
         # 页1：服务未启用
         off_page = QWidget()
@@ -932,6 +944,22 @@ class HomePage(QWidget):
         self._qr_url = ""
         self._refresh_qr()
         self.win.toast("接入码已刷新，旧码立即失效")
+
+    def _set_pair_code(self):
+        """V4.13.4：使用自定义 4 位数字接入码（重置有效期、二维码随码刷新）。"""
+        code = self.custom_code.text().strip()
+        if len(code) != 4 or not code.isdigit():
+            self.win.toast("接入码必须是 4 位数字")
+            return
+        ok, msg, info = self.be.mobile.set_pair_code(code)
+        if not ok:
+            self.win.toast(msg or "设置失败")
+            return
+        self._expires = info["expires"]
+        self._qr_url = ""
+        self._refresh_qr()
+        self.custom_code.clear()
+        self.win.toast(f"接入码已设为 {code}")
 
     def _copy_url(self):
         QGuiApplication.clipboard().setText(self._url().split("#")[0])

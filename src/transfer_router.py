@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import os
 import shutil
 import threading
 import time
@@ -76,14 +77,19 @@ class TransferRouter:
             return tr
 
     def ingest_file(self, tid: str, name: str, src: Path, sha: str, size: int) -> Path:
-        """把已完成的上传 / 本地文件移入隔离暂存（流式拷贝，不入内存）。"""
+        """暂存手机上传 / 接收文件。V4.13.4：.part（share_dir）与暂存目录同在
+        用户数据盘——优先 os.replace 改名秒移（原实现整文件拷贝，一个 4 GB
+        视频要多读多写 8 GB），跨盘才回退为流式拷贝。"""
         d = self._dir(tid)
         d.mkdir(parents=True, exist_ok=True)
         dst = d / core.sanitize_received_name(name)[1]
         if dst.exists():
             dst = d / f"{uuid.uuid4().hex[:6]}_{dst.name}"
-        with open(src, "rb") as fi, open(dst, "wb") as fo:
-            shutil.copyfileobj(fi, fo, 4 * 1024 * 1024)
+        try:
+            os.replace(src, dst)
+        except OSError:
+            with open(src, "rb") as fi, open(dst, "wb") as fo:
+                shutil.copyfileobj(fi, fo, 4 * 1024 * 1024)
         return dst
 
     # ---------------- 路由分发 ----------------
