@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """发送引擎与撤回。"""
 
 import copy
@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+import time as _t
 import urllib.parse
 import uuid
 from collections import deque
@@ -579,6 +580,7 @@ class SenderEngine:
                     "target_ip": task.get("target_ip", ""),
                     "target_port": task.get("target_port", 0),
                     "time": now, "size": f.get("size", 0),
+                    "ts_epoch": int(_t.time() * 1000),   # V4.15.1 F5
                     "status": rec_status, "sender_id": self.ctx.cfg["device_id"],
                     "task_id": task_id,
                     "note": str(task.get("note", "") or "")[:200],   # V4.9.6

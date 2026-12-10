@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """JSON 原子读写、路径锁、上传互斥锁。"""
 
 import copy
@@ -52,6 +52,84 @@ except Exception:  # pragma: no cover - 模块缺失时退化为内置最小桩�
 
 _JSON_LOCKS: dict = {}
 _JSON_LOCKS_GUARD = threading.Lock()
+
+
+_msvcrt = None
+_fcntl = None
+try:                                    # V4.15.1 F4：跨进程锁依赖（两名字恒定定义）
+    import msvcrt as _msvcrt            # Windows
+except ImportError:                     # pragma: no cover
+    _msvcrt = None
+try:
+    import fcntl as _fcntl              # macOS / Linux
+except ImportError:                     # pragma: no cover
+    _fcntl = None
+
+
+class _advisory_lock:
+    """跨进程互斥（侧车 .lck 文件），用法：`with _advisory_lock(path) as got:`。
+
+    V4.15.1 F4：`_path_lock` 只在单进程内互斥。安装版与便携版同时运行时，
+    received_records 有三处写者、recall_pending 存在跨调用读-改-写，会互相覆盖丢记录。
+    拿不到锁（超时/平台不支持）时**降级为仅进程内锁**，不阻断功能，
+    `with` 产出的布尔值表示是否真正取得跨进程锁。
+    """
+
+    __slots__ = ("_fh", "_got", "_timeout", "_path")
+
+    def __init__(self, path, timeout: float = 5.0):
+        self._path = path
+        self._fh = None
+        self._got = False
+        self._timeout = timeout
+
+    def __enter__(self) -> bool:
+        if _msvcrt is None and _fcntl is None:
+            return False
+        path = self._path
+        try:
+            lock_file = Path(str(path) + ".lck")
+            lock_file.parent.mkdir(parents=True, exist_ok=True)
+            self._fh = open(lock_file, "a+b")
+        except OSError:
+            self._fh = None
+            return False
+        deadline = time.time() + self._timeout
+        while True:
+            try:
+                if _msvcrt is not None:
+                    self._fh.seek(0)
+                    _msvcrt.locking(self._fh.fileno(), _msvcrt.LK_NBLCK, 1)
+                else:
+                    _fcntl.flock(self._fh.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                self._got = True
+                break
+            except OSError:
+                if time.time() >= deadline:
+                    break
+                time.sleep(0.02)
+        return self._got
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        if self._fh is not None:
+            try:
+                if self._got:
+                    if _msvcrt is not None:
+                        self._fh.seek(0)
+                        _msvcrt.locking(self._fh.fileno(), _msvcrt.LK_UNLCK, 1)
+                    else:
+                        _fcntl.flock(self._fh.fileno(), _fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                self._fh.close()
+            except OSError:
+                pass
+        self._got = False
+        return False
+
+    def __class_getitem__(cls, item):        # 兼容类型标注写法
+        return cls
 
 
 def _path_lock(path: Path) -> threading.RLock:
@@ -124,7 +202,8 @@ def update_json(path: Path, default, mutator):
 
     用于台账/授权等并发热点，杜绝"后写覆盖先写"丢记录。
     """
-    with _path_lock(path):
+    # F4：先拿跨进程 advisory 锁，再走进程内路径锁（顺序固定，避免死锁）
+    with _advisory_lock(path), _path_lock(path):
         data = load_json(path, default)
         result = mutator(data)
         save_json_atomic(path, data)

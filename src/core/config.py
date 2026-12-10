@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """配置加载/保存（含迁移与默认值合并）。"""
 
 import copy
@@ -149,6 +149,16 @@ def load_config() -> dict:
         # V4.8.3：GitHub 自动检查更新（默认开；失败静默）
         "auto_update_check": _bool(raw.get("auto_update_check"), True),
     }
+    # V4.15.1 F1：保留白名单之外、由 UI 或后续版本写入的键，修复「保存当次生效、
+    # 重启即丢」缺陷（hidden_devices / qr_bind_ip / single_file_max_gb 都中过招）。
+    # 已完成迁移的旧字段仍显式丢弃，避免脏键长期堆积。
+    _LEGACY_DROP = {"receive_locked", "ask_before_receive", "capacity_mb",
+                    "auto_receive_trusted_legacy"}
+    for _k, _v in raw.items():
+        if _k in cfg or _k in _LEGACY_DROP:
+            continue
+        if _v is None or isinstance(_v, (str, int, float, bool, list, dict)):
+            cfg[_k] = _v
     if not cfg["device_id"]:
         cfg["device_id"] = uuid.uuid4().hex[:12]
         save_config(cfg)

@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """授权 / 申请 / 网页分享。"""
 
 import copy
@@ -190,25 +190,54 @@ _WEB_SHARE_RATE_WINDOW = 60
 
 
 def load_web_share() -> dict:
+    """V4.15.1 F6: store as {"shares": {token: {...}}}.
+
+    Legacy on-disk format was a single dict that got overwritten by the next
+    share (second link invalidated the first). Reading auto-migrates legacy
+    shape, so no manual step is required.
+    """
     data = load_json(WEB_SHARE_PATH, {})
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {"shares": {}}
+    if isinstance(data.get("shares"), dict):
+        return data
+    if data.get("token"):
+        return {"shares": {str(data["token"]): data}}
+    return {"shares": {}}
+
+
+def _prune_shares(shares: dict) -> dict:
+    now = time.time()
+    out = {}
+    for k, v in shares.items():
+        if isinstance(v, dict) and not v.get("revoked") and now <= float(v.get("expires", 0)):
+            out[k] = v
+    return out
 
 
 def create_web_share(files: list, ttl: int = WEB_SHARE_TTL) -> dict:
-    """仅分享明确选定的文件；随机凭证，过期自动失效。"""
+    """Create a share; multiple shares can now coexist (was overwriting)."""
     token = secrets.token_urlsafe(24)
     data = {"token": token, "expires": time.time() + int(ttl),
             "files": [str(f) for f in (files or [])], "revoked": False,
             "created": time.time()}
-    save_json_atomic(WEB_SHARE_PATH, data)
+    shares = _prune_shares(load_web_share().get("shares", {}))
+    shares[token] = data
+    save_json_atomic(WEB_SHARE_PATH, {"shares": shares})
     return data
 
 
 def verify_web_share(token: str, name: str) -> bool:
-    d = load_web_share()
-    if not d or d.get("revoked"):
+    if not token:
         return False
-    if not token or not secrets.compare_digest(str(token), str(d.get("token", ""))):
+    shares = _prune_shares(load_web_share().get("shares", {}))
+    d = None
+    for k, v in shares.items():
+        # constant-time compare to avoid prefix timing oracle on tokens
+        if secrets.compare_digest(str(k), str(token)):
+            d = v
+            break
+    if not d or d.get("revoked"):
         return False
     if time.time() > d.get("expires", 0):
         return False
@@ -223,10 +252,22 @@ def verify_web_share(token: str, name: str) -> bool:
     return bucket[0] <= _WEB_SHARE_RATE_MAX
 
 
-def revoke_web_share():
-    d = load_web_share()
-    if d:
-        d["revoked"] = True
-        save_json_atomic(WEB_SHARE_PATH, d)
+def revoke_web_share(token: str = "") -> int:
+    """Revoke one (by token) or all shares. Returns revoked count."""
+    store = load_web_share()
+    shares = store.get("shares", {})
+    n = 0
+    if token:
+        for k in list(shares):
+            if secrets.compare_digest(str(k), str(token)):
+                shares[k]["revoked"] = True
+                n += 1
+    else:
+        for k in list(shares):
+            shares[k]["revoked"] = True
+            n += 1
+    if n:
+        save_json_atomic(WEB_SHARE_PATH, {"shares": shares})
+    return n
 
 __all__ = [k for k in list(globals()) if not k.startswith('__')]

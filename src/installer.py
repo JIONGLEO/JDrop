@@ -22,9 +22,13 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-VERSION = "4.15.0.0"
-VERSION_LABEL = "V4.9"
-DEFAULT_DIR = r"E:\JDropanzhuang"
+# V4.15.1 F7：本模块为历史内置安装器，已被 build/JDrop_V4.10.spec 排除、不参与正式交付；
+# 这里把版本标签与默认目录对齐现实（原先 VERSION_LABEL="V4.9"、默认目录写死 E:\JDropanzhuang 均已过时），
+# 仅保留给便携版自安装/测试使用。
+VERSION = "4.15.1.0"
+VERSION_LABEL = "V4.15.1"
+DEFAULT_DIR = os.path.join(
+    os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Programs", "JDrop")
 PRODUCT = "JDrop"
 SUBTITLE = "局域网传输助手"
 

@@ -290,7 +290,10 @@ class SettingsPage(QWidget):
         self.max_spin = QDoubleSpinBox()
         self.max_spin.setRange(0.1, 100.0)
         self.max_spin.setSuffix(" GB")
-        self.max_spin.setValue(float(self.be.cfg.get("single_file_max_gb", 4)))
+        # V4.15.1 F2：默认值与校验侧（core/fs.single_file_limit_bytes 用 SINGLE_FILE_MAX_BYTES=20GB）同源，不再各自写死
+        from core.constants import SINGLE_FILE_MAX_BYTES as _SFB
+        self.max_spin.setValue(float(self.be.cfg.get(
+            "single_file_max_gb", _SFB / 1024 ** 3)))
         self.max_spin.setFixedHeight(32)
         r.add(self.max_spin)
         cl.addWidget(r)

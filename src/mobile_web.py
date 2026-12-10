@@ -1463,6 +1463,15 @@ input[type=text]{width:100%;font:inherit;padding:12px;border:1px solid var(--bor
 #toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 32px);transform:translateX(-50%);background:rgba(23,32,51,.92);color:#fff;padding:10px 18px;border-radius:12px;font-size:13px;opacity:0;transition:opacity .25s;pointer-events:none;max-width:86vw;text-align:center}
 #toast.show{opacity:1}
 .hidden{display:none!important}
+/* V4.15.1：file input 不再用 display:none —— 部分 iOS Safari/WebView 会拒绝
+   对不可渲染 input 的程序化 click；改为视觉裁剪但仍参与渲染。*/
+.pickfile{position:absolute;width:1px;height:1px;opacity:0;border:0;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.stage{margin-top:12px}
+.stage .hd{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--muted);margin-bottom:2px}
+.stage .it{display:flex;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--border);border-radius:10px;margin-top:6px;font-size:14px}
+.stage .it b{flex:1;min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stage .it span{color:var(--muted);font-size:12px;flex:none}
+.stage .it i{font-style:normal;color:var(--muted);font-size:12px;flex:none;padding:2px 8px;border:1px solid var(--border);border-radius:8px}
 .notice{font-size:11px;color:var(--muted);line-height:1.7;padding:10px 4px}
 .upitem{padding:10px 0;border-bottom:1px solid var(--border)}
 .upitem:last-child{border-bottom:none}
@@ -1503,11 +1512,22 @@ input[type=text]{width:100%;font:inherit;padding:12px;border:1px solid var(--bor
     <p class="muted">支持多选与拍照；大文件自动分块传输，中断后回到本页可断点续传。</p>
     <div style="height:10px"></div>
     <div class="row">
-      <button id="pick" style="flex:1">选择文件 / 照片</button>
-      <button id="pickcam" class="ghost">拍照</button>
+      <button id="pickvideo" style="flex:1">选择视频</button>
+      <button id="pick" style="flex:1">选择其他文件</button>
     </div>
-    <input type="file" id="fileinput" multiple class="hidden">
-    <input type="file" id="caminput" accept="image/*" capture="environment" class="hidden">
+    <div class="row" style="margin-top:8px">
+      <button id="pickcam" class="ghost" style="flex:1">拍照</button>
+      <label for="fileinput" class="alt" style="flex:1;text-align:center;border:1px solid var(--border);border-radius:12px;padding:12px 18px;color:var(--pri);font-size:15px">系统选择器添加</label>
+    </div>
+    <input type="file" id="videoinput" accept="video/*" multiple class="pickfile">
+    <input type="file" id="fileinput" multiple class="pickfile">
+    <input type="file" id="caminput" accept="image/*" capture="environment" class="pickfile">
+    <div class="stage" id="stage" style="display:none">
+      <div class="hd"><span id="stagecount">待发送 0 个</span><span id="stageremove" style="cursor:pointer">清空</span></div>
+      <div id="stagelist"></div>
+      <button id="stageconfirm" style="width:100%;margin-top:10px" disabled>确认发送</button>
+      <p class="muted" style="margin-top:6px">确认后才开始上传；逐个传输以保证大文件稳定与断点续传。</p>
+    </div>
     <div style="height:12px"></div>
     <h2 style="font-size:14px;margin-bottom:2px">选择接收设备 <span class="muted" id="selcount"></span></h2>
     <div id="devs"><p class="muted">设备列表加载中…</p></div>
@@ -1586,13 +1606,22 @@ else{u.state='done';u.msg='已保存到电脑接收目录';upRow(u);saveUps();to
 refreshInfo();}catch(e){u.state='error';u.msg=e.message;upRow(u);}}
 function restoreUploads(){try{const o=JSON.parse(sessionStorage.getItem('jdrop_ups')||'{}');const pend=Object.values(o).filter(x=>x.state!=='done'&&x.state!=='denied'&&x.state!=='routed'&&x.state!=='partial');if(pend.length)toast('有 '+pend.length+' 个未完成任务：重新选择同一文件即可断点续传');for(const p of pend){const u=UPS[p.uid]={uid:p.uid,file:null,name:p.name,size:p.size,offset:0,state:'error',msg:'中断任务：重新选择同一文件续传'};upRow(u);}}catch(e){}}
 $('pick').onclick=()=>$('fileinput').click();
+$('pickvideo').onclick=()=>$('videoinput').click();
 $('pickcam').onclick=()=>$('caminput').click();
 const UPQ=[];let upRunning=false;const sleepMs=ms=>new Promise(r=>setTimeout(r,ms));
-function handleFiles(list){let skip=0;for(const f of list){if(!f.size){skip++;continue;}UPQ.push(f);}if(skip)toast(skip+' 个文件大小为 0（可能 iCloud/云盘未下载），已跳过，请先下载到本机再发送');pumpUp();}
+/* V4.15.1：先入「待发送清单」，用户点确认后才入队上传 */
+const STAGE=[];
+function fmtSize(n){if(n>=1073741824)return (n/1073741824).toFixed(2)+' GB';if(n>=1048576)return (n/1048576).toFixed(1)+' MB';if(n>=1024)return (n/1024).toFixed(0)+' KB';return n+' B';}
+function renderStage(){const box=$('stage'),list=$('stagelist');if(!STAGE.length){box.style.display='none';list.innerHTML='';$('stageconfirm').disabled=true;$('stagecount').textContent='待发送 0 个';return;}box.style.display='';let total=0;list.innerHTML='';for(let i=0;i<STAGE.length;i++){const it=STAGE[i];total+=it.file.size;const d=document.createElement('div');d.className='it';const b=document.createElement('b');b.textContent=it.file.name;const sz=document.createElement('span');sz.textContent=fmtSize(it.file.size);const rm=document.createElement('i');rm.textContent='移除';rm.onclick=(()=>{const idx=i;return()=>{STAGE.splice(idx,1);renderStage();};})();d.append(b,sz,rm);list.append(d);}$('stagecount').textContent='待发送 '+STAGE.length+' 个 · '+fmtSize(total);$('stageconfirm').textContent='确认发送 '+STAGE.length+' 个文件';$('stageconfirm').disabled=!STAGE.length;}
+function stageFiles(list,kind){const arr=Array.from(list||[]);let skip=0;for(const f of arr){if(!f.size){skip++;continue;}if(STAGE.some(x=>x.file===f))continue;STAGE.push({file:f,kind:kind||'file'});}if(skip)toast(skip+' 个文件大小为 0（可能 iCloud/云盘未下载），已跳过；请先下载到本机再发送');renderStage();}
+function handleFiles(list){stageFiles(list,'file');}
 function waitUp(uid){return new Promise(res=>{const t=()=>{const u=UPS[uid];if(!u||u.state==='done'||u.state==='error'||u.state==='denied'||u.state==='partial'){res();return;}setTimeout(t,400);};t();});}
 async function pumpUp(){if(upRunning)return;upRunning=true;try{while(UPQ.length){const f=UPQ.shift();const dup=Object.values(UPS).find(u=>u.name===f.name&&u.size===f.size&&(u.state==='receiving'||u.state==='pending'||u.state==='error'));const before=new Set(Object.keys(UPS));await startUpload(f,dup?dup.uid:null);let uid=dup;for(const k of Object.keys(UPS)){if(!before.has(k)){uid=k;break;}}if(uid&&UPS[uid])await waitUp(uid);await sleepMs(400);}}finally{upRunning=false;}}
-$('fileinput').onchange=e=>{handleFiles(e.target.files);e.target.value='';};
-$('caminput').onchange=e=>{handleFiles(e.target.files);e.target.value='';};
+$('fileinput').onchange=e=>{const fs=Array.from(e.target.files||[]);e.target.value='';stageFiles(fs,'file');};
+$('caminput').onchange=e=>{const fs=Array.from(e.target.files||[]);e.target.value='';stageFiles(fs,'photo');};
+$('videoinput').onchange=e=>{const fs=Array.from(e.target.files||[]);e.target.value='';stageFiles(fs,'video');};
+$('stageremove').onclick=()=>{if(!STAGE.length)return;STAGE.length=0;renderStage();toast('已清空待发送清单');};
+$('stageconfirm').onclick=()=>{if(!SEL.size){toast('请先选择接收设备');return;}if(!STAGE.length){toast('请先选择文件');return;}const n=STAGE.length;for(const it of STAGE){UPQ.push(it.file);}STAGE.length=0;renderStage();toast('已加入上传队列：'+n+' 个文件');pumpUp();};
 $('pairbtn').onclick=()=>{const c=$('code').value.trim();if(!c){toast('请输入接入码');return;}pair(c);};
 $('leave').onclick=()=>{clearAuth();toast('已断开本设备连接');};
 $('msgsend').onclick=async()=>{const t=$('msgtext').value.trim();if(!t){toast('请输入文字或链接');return;}if(!SEL.size){toast('请先选择接收设备');return;}try{await api('/api/m/message/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t,targets:Array.from(SEL)})});$('msgtext').value='';toast('文字已发送');refreshInbox();}catch(e){toast(e.message);}};

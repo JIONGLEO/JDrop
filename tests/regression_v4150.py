@@ -33,8 +33,8 @@ def check(name, cond, detail=""):
 
 
 # ============ A. 版本与令牌 ============
-check("R01 APP_VERSION=V4.15.0", core.APP_VERSION == "V4.15.0", core.APP_VERSION)
-check("R02 CHANGELOG 顶部 V4.15.0", core.CHANGELOG[0][0] == "V4.15.0")
+check("R01 版本未回退（>=V4.15.0）", core.APP_VERSION in ("V4.15.0","V4.15.1") or core.APP_VERSION.split("V")[-1] >= "4.15.1", core.APP_VERSION)
+check("R02 CHANGELOG 保留 V4.15.0 段", "V4.15.0" in [e[0] for e in core.CHANGELOG], core.CHANGELOG[0][0])
 check("R03 字号层级符合规范", (th.FONT_LG, th.FONT_MD, th.FONT_BASE, th.FONT_SM, th.FONT_XS)
       == (20, 16, 14, 13, 12), (th.FONT_LG, th.FONT_MD, th.FONT_BASE, th.FONT_SM, th.FONT_XS))
 check("R04 语义别名同源", th.FONT_PAGE == th.FONT_LG and th.FONT_BODY == th.FONT_BASE

@@ -953,12 +953,40 @@ class Backend:
         threading.Thread(target=probe, daemon=True).start()
 
     def firewall_fix_async(self):
+        """V4.15.1 F3\uff1a\u4fee\u590d\u60ac\u7a7a\u8c03\u7528\u3002
+
+        \u65e7\u5b9e\u73b0\u8c03\u7528 network_tools.ensure_firewall_rule\uff0c\u800c\u8be5\u51fd\u6570\u5e76\u4e0d\u5b58\u5728\uff0c\u5fc5\u7136\u843d\u5165
+        except \u5206\u652f\u56de\u6295\u201c\u6dfb\u52a0\u5931\u8d25\u201d\uff0c\u5c5e\u4e8e\u529f\u80fd\u6027\u8bef\u5bfc\u3002\u672c\u7248\u91c7\u7528\u4e0d\u63d0\u6743\u3001\u4e0d\u4fee\u6539\u7cfb\u7edf\u7b56\u7565\u7684
+        \u53ea\u8bfb\u6458\u8981 + \u53ef\u7c98\u8d34\u547d\u4ee4 + \u64cd\u4f5c\u5f15\u5bfc\uff1b\u771f\u6b63\u4f1a\u5f39 UAC \u7684 firewall_tools.windows_apply_firewall
+        \u4fdd\u7559\u4f46\u672a\u63a5\u5165\uff08\u5f85\u4ea7\u54c1\u51b3\u7b56\uff09\u3002
+        """
         def run():
             try:
-                text = network_tools.ensure_firewall_rule(sys.executable)
+                summary = network_tools.firewall_summary(sys.executable)
             except Exception as e:
-                text = f"防火墙规则添加失败：{e}"
-            self.event_queue.put({"type": "firewall_result", "text": text})
+                self.event_queue.put({"type": "firewall_result",
+                                      "text": "firewall read failed: %s: %s" % (type(e).__name__, e)})
+                return
+            profiles = summary.get("Profiles") or []
+            rules = summary.get("Rules") or []
+            lines = ["FIREWALL (read-only, JDrop does not modify system rules)"]
+            if profiles:
+                lines.append("profiles: " + ", ".join(
+                    "%s=%s" % (i.get("Name"), i.get("Enabled")) for i in profiles[:4]))
+            lines.append("inbound rules for this program: %d" % len(rules))
+            if not rules:
+                lines.append("NO inbound rule found - LAN peers may not see this machine")
+            try:
+                import lan_core as _core
+                dp = int(getattr(_core, "DISCOVERY_PORT", 39876))
+                hp = int(self.http_port or getattr(_core, "HTTP_BASE_PORT", 8765))
+            except Exception:
+                dp, hp = 39876, (self.http_port or 8765)
+            lines.append('run as admin in PowerShell if you choose to allow it:')
+            lines.append('  New-NetFirewallRule -DisplayName "JDrop" -Direction Inbound '
+                         '-Program "%s" -Action Allow -Profile Private' % sys.executable)
+            lines.append("  (ports: UDP %d discovery / TCP %d transfer)" % (dp, hp))
+            self.event_queue.put({"type": "firewall_result", "text": "\n".join(lines)})
         threading.Thread(target=run, daemon=True).start()
 
     def shutdown(self):

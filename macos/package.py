@@ -27,7 +27,7 @@ from PIL import Image
 
 BASE = Path(__file__).resolve().parents[1]
 DEPS = BASE / "build/mac/deps"
-VERSION = "4.15.0.0"
+VERSION = "4.15.1.0"
 TITLE = "JDrop · 局域网传输助手"
 SHORT_TITLE = "JDrop"
 EXEC_NAME = "JDrop"
@@ -216,6 +216,48 @@ exec "$RES/runtime/bin/python3.13" -m qt_app
 """
 
 
+
+def verify_package(zip_path):
+    """发版门禁：确认包内子包结构完整，并真的能 import 传输内核。
+
+    core/ 与 net/ 是 Qt-free 的（tests/qt_arch_check.py 强制），因此可以在任意
+    平台用当前解释器直接验证，不必等到 Mac 上才发现打包漏文件。
+    """
+    import subprocess
+    import tempfile
+
+    with zipfile.ZipFile(zip_path) as z:
+        names = [n.replace("\\", "/") for n in z.namelist()]
+        src_files = [n for n in names if "/Contents/Resources/src/" in n and n.endswith(".py")]
+        have_core = [n for n in src_files if "/Resources/src/core/" in n]
+        have_net = [n for n in src_files if "/Resources/src/net/" in n]
+        must = ["Contents/Resources/src/lan_core.py",
+                "Contents/Resources/src/core/__init__.py",
+                "Contents/Resources/src/net/__init__.py"]
+        roots = {n.split("/Contents/")[0] for n in names if "/Contents/" in n}
+        rel = set()
+        for n in names:
+            for r in roots:
+                if n.startswith(r + "/Contents/"):
+                    rel.add(n[len(r) + 1:])
+        for m in must:
+            assert m in rel, ("包内缺少关键文件: " + m)
+        assert len(have_core) >= 8 and len(have_net) >= 2, (
+            f"子包不完整 core={len(have_core)} net={len(have_net)}（疑似仍在漏打包）")
+        tmp = tempfile.mkdtemp(prefix="jdrop_pkg_verify_")
+        for n in src_files:
+            d = os.path.join(tmp, n.split("/Resources/", 1)[1].replace("/", os.sep))
+            os.makedirs(os.path.dirname(d), exist_ok=True)
+            with open(d, "wb") as fh:
+                fh.write(z.read(n))
+    code = ("import sys; sys.path.insert(0, r'%s');"
+            "import lan_core; print('KERNEL_IMPORT_OK', lan_core.APP_VERSION)"
+            % os.path.join(tmp, "src"))
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert r.returncode == 0, "包内内核无法导入：" + (r.stderr or r.stdout)[-400:]
+    print("VERIFY_OK", (r.stdout or "").strip(), "core=%d net=%d" % (len(have_core), len(have_net)))
+
+
 def package(arch):
     root = f"{NAME}.app/Contents/"
     tar_arch = "aarch64" if arch == "arm64" else arch
@@ -252,13 +294,20 @@ def package(arch):
         with Image.open(BASE / "resources/app_icon.png") as im:
             im.convert("RGBA").save(icon, format="ICNS")
         put("Resources/JDrop.icns", icon.getvalue())
-        for file in sorted((BASE / "src").glob("*.py")):
-            # V4.10-beta4 瘦身：仅打包 Qt 运行时可达模块，排除 Tk 旧栈与死代码
-            if file.stem in EXCLUDE_SRC:
+        # V4.15.1 修复（P0）：**递归**打包 src，保留 core/ 与 net/ 子包目录结构。
+        # 旧实现用 glob("*.py") 只收顶层文件；自 V4.13.4 源码拆出 src/core、src/net
+        # 之后，macOS 包内缺这两个子包，启动即在 lan_core.py 触发
+        # ModuleNotFoundError: No module named 'core'（已用 V4.15.0 发布产物复现）。
+        for file in sorted((BASE / "src").rglob("*.py")):
+            rel = file.relative_to(BASE / "src")
+            if "__pycache__" in rel.parts:
+                continue
+            # 顶层脚本仍按名单排除（Tk 遗留 / 构建期模块）；子包内部模块一律保留
+            if len(rel.parts) == 1 and file.stem in EXCLUDE_SRC:
                 continue
             content = file.read_bytes()
-            ast.parse(content)
-            put("Resources/src/" + file.name, content)
+            ast.parse(content)          # 语法门禁（保留原有行为）
+            put("Resources/src/" + "/".join(rel.parts), content)
         # V4.9.9：品牌资产单一来源——app_icon.png（Web/托盘用）+ brand/master.svg
         # + brand/menubar_template.png；排除可再生成的 app_icon_*.png / .ico / .icns 副本
         for file in sorted((BASE / "resources").rglob("*")):
@@ -349,6 +398,7 @@ def package(arch):
                         0o100755 if name.endswith((".so", ".dylib")) else 0o100644)
     with zipfile.ZipFile(temp) as check:
         assert check.testzip() is None
+    verify_package(temp)
     os.replace(temp, target)
     print(target, target.stat().st_size, hashlib.sha256(target.read_bytes()).hexdigest())
 

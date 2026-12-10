@@ -567,10 +567,12 @@ def build_received_rows() -> list:
             "subtitle": sub,
             "status": "", "path": path, "missing": missing,
             "unread": bool(r.get("unread")), "time": r.get("time", ""),
+            "ts_epoch": int(r.get("ts_epoch") or 0),
             "peer_name": r.get("from", ""), "size_text": human_size(r.get("size", 0)),
             "time_text": r.get("time", ""), "note_text": note,
         })
-    rows.sort(key=lambda x: x["time"], reverse=True)
+    rows.sort(key=lambda x: (x.get("ts_epoch") or 0, str(x.get("time") or "")),
+              reverse=True)
     return rows[:500]
 
 
@@ -593,6 +595,7 @@ def build_sent_rows() -> list:
             "raw": r, "title": r.get("name", ""), "subtitle": sub,
             "peer": r.get("target_id", ""),   # V4.9.7：peer 过滤按 id
             "status": pill, "path": "", "time": r.get("time", ""),
+            "ts_epoch": int(r.get("ts_epoch") or 0),
             "peer_name": r.get("target_name", ""), "size_text": human_size(r.get("size", 0)),
             "time_text": r.get("time", ""), "note_text": note,
             "fail_reason": reason,

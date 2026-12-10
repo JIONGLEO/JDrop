@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """HTTP 服务：路由、上传接收、预检、暂停。"""
 
 import copy
@@ -813,6 +813,9 @@ def make_handler(ctx):
                         "from": from_name,
                         "sender_id": from_id,
                         "time": now_str(),
+                        # V4.15.1 F5：新增机器可读时间基准（毫秒），旧字段保留兼容；
+                        # 文本时间存在跨时区/夏令时歧义，排序与 TTL 判定应优先用它
+                        "ts_epoch": int(time.time() * 1000),
                         "size": received,
                         "unread": True,
                         "task_id": task_id,
