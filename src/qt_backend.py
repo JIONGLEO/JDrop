@@ -50,6 +50,72 @@ except Exception:
     single_instance = None
 
 
+
+# ---------------------------------------------------------------------------
+# V4.15：诊断结果结构化（只读分类，不改检测逻辑；原始文本仍完整保留）
+# ---------------------------------------------------------------------------
+_DIAG_GROUPS = (
+    ("网卡", "网卡枚举"),
+    ("UDP 监听", "设备发现（UDP）"),
+    ("UDP 广播", "设备发现（广播）"),
+    ("TCP 服务", "Web 传输服务"),
+    ("端口占用", "端口占用"),
+    ("残留 JDrop 进程", "进程检查"),
+    ("残留进程检查", "进程检查"),
+    ("的 TCP：", "跨设备连通"),
+    ("跨设备 TCP", "跨设备连通"),
+    ("数据目录读写", "本地存储"),
+    ("防火墙", "防火墙"),
+    ("修复", "修复动作"),
+    ("到 ", "跨设备连通"),
+)
+_DIAG_ERR = ("失败", "不可达", "无法", "被拒", "错误")
+_DIAG_WARN = ("未启动", "未确认", "未发现", "未检测", "未修改", "第三方", "建议",
+              "请", "占用", "异常", "未知", "尚未")
+
+
+def classify_diag_lines(lines: list) -> list:
+    """把诊断文本行归入「分组 + 状态 + 详情」，供 UI 渲染状态卡片。
+
+    缩进行是上一条的明细（如逐个网卡），归入同组并标为 detail，
+    避免被塞进「其他」造成层级混乱；收尾说明句单独归入「说明」。
+    """
+    items = []
+    prev_group = "其他"
+    for raw_line in lines:
+        raw = str(raw_line).rstrip()
+        line = raw.strip()
+        if not line:
+            continue
+        if raw.startswith(("  ", "\t")) and items:
+            items.append({"group": prev_group, "level": "info", "label": "明细",
+                          "detail": line[:220], "raw": line})
+            continue
+        if line.startswith("诊断未修改") or "请由网络管理员" in line:
+            items.append({"group": "说明", "level": "info", "label": "边界说明",
+                          "detail": line[:220], "raw": line})
+            continue
+        group = "其他"
+        for key, name in _DIAG_GROUPS:
+            if line.startswith(key) or key in line[:12]:
+                group = name
+                break
+        level = "ok"
+        if any(k in line for k in _DIAG_ERR):
+            level = "err"
+        elif any(k in line for k in _DIAG_WARN):
+            level = "warn"
+        label, _, detail = line.partition("：")
+        if not detail:
+            label, _, detail = line.partition(":")
+        prev_group = group
+        items.append({"group": group, "level": level,
+                      "label": (label or group).strip()[:40],
+                      "detail": (detail or line).strip()[:220],
+                      "raw": line})
+    return items
+
+
 class Backend:
     """提供与旧 ctx 相同的表面，驱动 lan_core 全部服务。纯 Python，无 Qt。"""
 
@@ -102,6 +168,7 @@ class Backend:
         self.incoming_views: dict = {}
         self.diagnostic_running = False
         self.diagnostic_text = "尚未检测"
+        self.diagnostic_items: list = []   # V4.15：结构化诊断结果
         self.hardware = None
         self.hardware_pending = False
         self._attachment_retry: dict = {}
@@ -110,32 +177,32 @@ class Backend:
     # V4.9：统一设备目录与路由解析（桌面 / 网页同一语义）
     # ------------------------------------------------------------------
     def device_directory(self, include_offline_web: bool = False) -> list:
-        """V4.9.9：默认不再把历史（离线）手机混入可选目录——首页/发送目标
-        只列在线设备；离线历史统一在【设备】页管理（include_offline_web=True）。"""
+        """V4.9.9：默认不再把历史（离线）手机混入可选目录。
+
+        V4.15：改由统一视图模型（qt_device_card）产出——
+        ① 电脑在线状态按 discovery 心跳真实判定（此前硬编码 True，
+           导致离线的 manual 设备混入首页可选接收目标）；
+        ② 手机按长期身份 device_id 归并（不按名称/IP 误合并），
+           并带出真实的待领取队列长度与授权状态；
+        ③ 可选目标仅在线且未撤销授权。
+        """
+        import qt_device_card as dcard
         out = []
-        for p in self.discovery.snapshot():
-            if p["id"] == self.cfg["device_id"]:
-                continue
-            out.append({"id": p["id"], "name": self.peer_display(p), "kind": "native",
-                        "online": True, "gateway_id": self.cfg["device_id"],
-                        "ip": p.get("ip", ""), "port": p.get("port", 0),
-                        "version": p.get("version", ""), "platform": p.get("platform", ""),
-                        "avatar_id": p.get("avatar_id", ""),
-                        "eye_color_id": p.get("eye_color_id", ""),
-                        "avatar_bg": p.get("avatar_bg", ""),   # V4.9.9.1
-                    })
-        for s in self.mobile.snapshot():
-            if not include_offline_web and not s["online"]:
-                continue
-            # V4.10：网页设备补充平台 / 版本 / IP / 头像（旧客户端缺失显示未知）
-            dev = self.mobile.registry.get(s.get("device_id", "")) or {}
-            out.append({"id": s["device_id"], "name": s["name"], "kind": "web",
-                        "online": s["online"], "gateway_id": self.cfg["device_id"],
-                        "sid": s["id"], "transferring": s.get("transferring", False),
-                        "ip": s.get("ip", ""), "platform": s.get("platform", ""),
-                        "version": "", "avatar_id": dev.get("avatar_id", ""),
-                        "eye_color_id": dev.get("eye_color_id", ""),
-                        "avatar_bg": dev.get("avatar_bg", "")})
+        native, web = dcard.devices_of(self, include_offline_web=include_offline_web)
+        for d in native + web:
+            out.append({"id": d["identity"], "name": d["name"], "kind": d["kind"],
+                        "online": d["online"], "gateway_id": self.cfg["device_id"],
+                        "sid": d.get("sid", ""),
+                        "transferring": d.get("transferring", False),
+                        "pending": d.get("pending", 0),
+                        "revoked": d.get("revoked", False),
+                        "ip": d.get("ip", ""), "port": d.get("port", 0),
+                        "version": d.get("version", ""),
+                        "platform": d.get("platform", ""),
+                        "last_seen": d.get("last_seen", 0),
+                        "avatar_id": d.get("avatar_id", ""),
+                        "eye_color_id": d.get("eye_color_id", ""),
+                        "avatar_bg": d.get("avatar_bg", "")})
         for d in self.federation.remote_devices():
             if any(x["id"] == d["id"] for x in out):
                 continue
@@ -675,9 +742,10 @@ class Backend:
                 if msg:
                     statuses.append(msg)
                 refresh.update(("transfer", "messages"))
-            elif t == "network_report":
+            elif t == "network_report":  # V4.15 结构化
                 self.diagnostic_running = False
                 self.diagnostic_text = ev["text"]
+                self.diagnostic_items = ev.get("items") or []
                 refresh.add("diagnostic")
             elif t == "hardware":
                 self.hardware_pending = False
@@ -848,7 +916,8 @@ class Backend:
         except Exception:
             lines.append("防火墙规则：未能读取，请由网络管理员核对。")
         lines.append("诊断未修改系统规则。公用网络的入站权限请由管理员核对。")
-        self.event_queue.put({"type": "network_report", "text": "\n".join(lines)})
+        self.event_queue.put({"type": "network_report", "text": "\n".join(lines),
+                              "items": classify_diag_lines(lines)})
 
     def request_hardware(self):
         if self.hardware_pending:

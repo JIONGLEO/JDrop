@@ -22,7 +22,9 @@ import qt_icons
 import avatar_library
 import app_icon
 from qt_theme import (palette, current_palette, SP_1, SP_2, SP_3, SP_4,
-                      SP_5, PAGE_PAD_H, R_MD, H_ROW, FONT_MD)
+                      SP_5, SP_6, PAGE_PAD_H, R_MD, H_ROW, FONT_MD,
+                      make_font, FONT_BASE, FONT_AUX, FONT_SECTION, FONT_BODY,
+                      FONT_BADGE, W_SEMI)
 
 
 # ---------------------------------------------------------------------------
@@ -57,7 +59,7 @@ class Combo(QComboBox):
         pr.drawRoundedRect(r, self._radius, self._radius)
         # 文字（左对齐，elide 到不侵入箭头区）
         f = QFont(p.get("FONT_UI", "Microsoft YaHei UI") if isinstance(p.get("FONT_UI", ""), str) else "Microsoft YaHei UI")
-        f.setPixelSize(13)
+        f = make_font(FONT_BODY)
         pr.setFont(f)
         fm = QFontMetrics(f)
         left = 12
@@ -497,7 +499,7 @@ class NavButton(QToolButton):
             q.setRenderHint(QPainter.Antialiasing, True)
             p = palette(self._theme)
             txt = str(self._badge) if self._badge < 100 else "99+"
-            f = QFont("Microsoft YaHei UI", 8)
+            f = make_font(FONT_BADGE, W_SEMI)
             f.setWeight(QFont.DemiBold)
             q.setFont(f)
             fm = QFontMetrics(f)
@@ -604,13 +606,13 @@ class EmptyState(QWidget):
         pm = qt_icons.icon_pixmap(self._icon, p["TEXT_DISABLED"], 44, dpr)
         cx = self.width() / 2
         q.drawPixmap(int(cx - 22), int(self.height() / 2 - 54), pm)
-        f1 = QFont("Microsoft YaHei UI", 11)
+        f1 = make_font(FONT_SECTION, W_SEMI)
         f1.setWeight(QFont.DemiBold)
         q.setFont(f1)
         q.setPen(QPen(QColor(p["TEXT_2"])))
         q.drawText(QRectF(0, self.height() / 2 + 2, self.width(), 22), Qt.AlignCenter, self._title)
         if self._sub:
-            f2 = QFont("Microsoft YaHei UI", 9)
+            f2 = make_font(FONT_AUX)
             q.setFont(f2)
             q.setPen(QPen(QColor(p["TEXT_3"])))
             q.drawText(QRectF(0, self.height() / 2 + 26, self.width(), 20), Qt.AlignCenter, self._sub)
@@ -640,7 +642,7 @@ class SettingRow(QWidget):
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(2)
         t = QLabel(title)
-        t.setStyleSheet("font-weight: 600;")
+        t.setStyleSheet(f"font-weight: {W_SEMI}; font-size: {FONT_BODY}px;")
         col.addWidget(t)
         if desc:
             d = QLabel(desc)
@@ -692,7 +694,7 @@ def clear_layout(lay: QLayout):
 
 
 def elide(text: str, width: int, font: Optional[QFont] = None) -> str:
-    fm = QFontMetrics(font or QFont("Microsoft YaHei UI", 9))
+    fm = QFontMetrics(font or make_font(FONT_BASE))
     return fm.elidedText(text or "", Qt.ElideRight, max(10, width))
 
 
@@ -817,11 +819,14 @@ class FlowLayout(QLayout):
     """
 
     def __init__(self, parent=None, hspace: int = 10, vspace: int = 10,
-                 min_item_w: int = 260):
+                 min_item_w: int = 260, uniform: bool = True):
         super().__init__(parent)
         self._items: list = []
         self._hs, self._vs = hspace, vspace
         self._min_w = min_item_w
+        # uniform=True：行内等宽拉伸（卡片网格）
+        # uniform=False：按各自 sizeHint 宽左对齐排布、放不下自动换行（角标行）
+        self._uniform = uniform
         self.setContentsMargins(0, 0, 0, 0)
 
     def addItem(self, item):
@@ -831,10 +836,21 @@ class FlowLayout(QLayout):
         return len(self._items)
 
     def itemAt(self, i):
-        return self._items[i] if 0 <= i < len(self._items) else None
+        # 进程退出 / 宿主析构后 C++ 侧已销毁，返回 None 而不是抛异常
+        # （否则 Qt atexit 会打印 "QLayout::itemAt returned a result with an exception set"）
+        it = self._items[i] if 0 <= i < len(self._items) else None
+        try:
+            import shiboken6
+            if it is not None and shiboken6.isValid(it):
+                return it
+        except Exception:
+            return it
+        return None
 
     def takeAt(self, i):
-        return self._items.pop(i) if 0 <= i < len(self._items) else None
+        if 0 <= i < len(self._items):
+            return self._items.pop(i)
+        return None
 
     def expandingDirections(self):
         return Qt.Orientation(0)
@@ -866,24 +882,42 @@ class FlowLayout(QLayout):
         avail = rect.right() - m.right() - x0
         if avail <= 0 or not self._items:
             return 0
-        cols = max(1, int((avail + self._hs) // (self._min_w + self._hs)))
-        cols = min(cols, len(self._items))
-        cell_w = (avail - self._hs * (cols - 1)) / cols
         y = rect.y() + m.top()
-        i, n = 0, len(self._items)
-        while i < n:
-            row = self._items[i:i + cols]
-            hmax = 0
-            for k, it in enumerate(row):
-                hh = max(it.sizeHint().height(), it.minimumSize().height())
-                hmax = max(hmax, hh)
+        if self._uniform:
+            cols = max(1, int((avail + self._hs) // (self._min_w + self._hs)))
+            cols = min(cols, len(self._items))
+            cell_w = (avail - self._hs * (cols - 1)) / cols
+            i, n = 0, len(self._items)
+            while i < n:
+                row = self._items[i:i + cols]
+                hmax = 0
+                for k, it in enumerate(row):
+                    hh = max(it.sizeHint().height(), it.minimumSize().height())
+                    hmax = max(hmax, hh)
+                    if not test_only:
+                        it.setGeometry(QRect(int(x0 + k * (cell_w + self._hs)), int(y),
+                                             int(cell_w), hh))
+                y += hmax
+                i += cols
+                if i < n:
+                    y += self._vs      # 仅在还有下一行时加行间距（否则高度多算一格）
+        else:
+            # 自然宽左对齐 + 超宽换行（角标 / 标签行专用）
+            x = x0
+            row_h = 0
+            for it in self._items:
+                w = max(it.sizeHint().width(), it.minimumSize().width())
+                h = max(it.sizeHint().height(), it.minimumSize().height())
+                if x > x0 and x + w > x0 + avail:
+                    x = x0
+                    y += row_h + self._vs
+                    row_h = 0
                 if not test_only:
-                    it.setGeometry(QRect(int(x0 + k * (cell_w + self._hs)), int(y),
-                                         int(cell_w), hh))
-            y += hmax + self._vs
-            i += cols
-        return int(y - rect.y() - m.top() - self._vs + m.bottom())
-
+                    it.setGeometry(QRect(int(x), int(y), int(w), h))
+                x += w + self._hs
+                row_h = max(row_h, h)
+            y += row_h
+        return int(y - rect.y() - m.top() + m.bottom())
 
 def chip(text: str, kind: str = "muted") -> QLabel:
     """小信息徽标（系统/版本/状态标签）。kind: muted/info/ok/warn/danger。"""
@@ -928,3 +962,59 @@ class StatChip(QFrame):
         if e.button() == Qt.LeftButton and self.rect().contains(e.pos()):
             self.clicked.emit()
         super().mouseReleaseEvent(e)
+
+
+class ErrorState(QWidget):
+    """统一异常态：图标 + 标题 + 原因 + 重试入口（与 EmptyState 同族视觉）。
+
+    此前异常提示散落在各处裸 QLabel，字号/颜色/间距都不一致。
+    """
+
+    def __init__(self, title: str, desc: str = "", retry_cb=None,
+                 retry_text: str = "重试", icon: str = "info", parent=None):
+        super().__init__(parent)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(SP_4, SP_6, SP_4, SP_6)
+        v.setSpacing(SP_2)
+        self._icon_name = icon
+        self.ic = QLabel()
+        self.ic.setAlignment(Qt.AlignCenter)
+        v.addWidget(self.ic)
+        self.t = QLabel(title)
+        self.t.setObjectName("h2")
+        self.t.setAlignment(Qt.AlignCenter)
+        self.t.setWordWrap(True)
+        v.addWidget(self.t)
+        self.d = QLabel(desc)
+        self.d.setObjectName("muted")
+        self.d.setAlignment(Qt.AlignCenter)
+        self.d.setWordWrap(True)
+        self.d.setVisible(bool(desc))
+        v.addWidget(self.d)
+        self.retry = None
+        if retry_cb is not None:
+            self.retry = button(retry_text, "primary", fixed_width=110)
+            self.retry.clicked.connect(retry_cb)
+            row = QHBoxLayout()
+            row.addStretch(1)
+            row.addWidget(self.retry)
+            row.addStretch(1)
+            v.addLayout(row)
+        v.addStretch(1)
+        self._paint_icon()
+
+    def set_error(self, title: str, desc: str = ""):
+        self.t.setText(title)
+        self.d.setText(desc)
+        self.d.setVisible(bool(desc))
+
+    def _paint_icon(self):
+        import qt_icons
+        p = current_palette()
+        dpr = self.devicePixelRatioF() if self.screen() else 1.0
+        self.ic.setPixmap(qt_icons.icon_pixmap(self._icon_name, p["WARNING"], 30, dpr))
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._paint_icon()
+

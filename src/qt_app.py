@@ -641,7 +641,7 @@ def main() -> int:
                     fh.write(line)
             return 0
     app.setQuitOnLastWindowClosed(False)
-    app.setFont(QFont("Microsoft YaHei UI", 9))
+    qt_theme.init_fonts(app)   # V4.15：字族探测（MiSans 优先）+ 全局字号/渲染偏好
     # 单实例
     mutex_handle = None
     st_ui = any(a.startswith("--selftest-ui") for a in sys.argv)

@@ -67,25 +67,36 @@ class _DeviceRow(QFrame):
         self._icon_name = icon
         self._avatar = bool(dev.get("avatar_id"))   # V4.9.7：头像同步显示
         info = QVBoxLayout()
-        info.setSpacing(1)
+        info.setSpacing(3)
+        # V4.15：与设备管理页 / 互传弹窗同口径——类型徽标 + 平台·版本 + 等宽 IP
+        top_row = QHBoxLayout()
+        top_row.setSpacing(6)
         self.nm = QLabel(dev["name"])
         self.nm.setObjectName("device_name")
-        # V4.10：设备卡片信息增强——平台 / 版本 / IP（缺失字段显示"未知"，不猜测）
-        if dev["kind"] == "native":
-            plat = dev.get("platform") or "电脑"
-            ver = dev.get("version") or ""
-        else:
-            plat = dev.get("platform") or "网页设备"
-            ver = dev.get("version") or ""
+        top_row.addWidget(self.nm)
+        self.kind_chip = QLabel("电脑" if dev["kind"] == "native" else "手机网页")
+        self.kind_chip.setObjectName("chip_info" if dev["kind"] == "native" else "chip_muted")
+        top_row.addWidget(self.kind_chip)
+        self.pend_chip = QLabel("")
+        self.pend_chip.setObjectName("chip_warn")
+        if dev.get("pending"):
+            self.pend_chip.setText(f"待领取 {dev['pending']}")
+            top_row.addWidget(self.pend_chip)
+        top_row.addStretch(1)
+        plat = dev.get("platform") or ("电脑" if dev["kind"] == "native" else "网页设备")
+        ver = dev.get("version") or ""
         ip = dev.get("ip") or ""
-        meta_parts = [plat]
-        meta_parts.append(f"JDrop {ver}" if ver else "版本未知")
-        if ip:
-            meta_parts.append(ip)
-        self.meta = QLabel(" · ".join(meta_parts))
+        self.meta = QLabel(f"{plat} · {('JDrop ' + ver) if ver else '版本未知'}")
         self.meta.setObjectName("muted")
-        info.addWidget(self.nm)
-        info.addWidget(self.meta)
+        self.ip_lbl = QLabel(ip)
+        self.ip_lbl.setObjectName("dev_ip")
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(8)
+        meta_row.addWidget(self.meta)
+        meta_row.addWidget(self.ip_lbl)
+        meta_row.addStretch(1)
+        info.addLayout(top_row)
+        info.addLayout(meta_row)
         lay.addLayout(info, 1)
         self.pill = status_led(dev["online"])   # V4.10-beta2：红绿灯
         lay.addWidget(self.pill)
@@ -255,15 +266,16 @@ class HomePage(QWidget):
         self.dev_host.setAutoFillBackground(False)  # V4.9.2 深色防白块
         lay.addWidget(self.dev_area, 1)
 
-        act = QHBoxLayout()
+        from qt_widgets import FlowLayout as _Flow
+        act = _Flow(hspace=8, vspace=6, min_item_w=80, uniform=False)
         self.sel_lbl = QLabel("已选 0 台")
         self.sel_lbl.setObjectName("muted")
         act.addWidget(self.sel_lbl)
-        # V4.9.7：多选逻辑优化——一键全选在线设备，再点取消全选
+        # V4.9.7：全选逻辑优化——一键全选在线设备，再点取消全选
         self.sel_all_btn = button("全选在线", "ghost", fixed_width=88)
         self.sel_all_btn.clicked.connect(self._toggle_all_online)
         act.addWidget(self.sel_all_btn)
-        act.addStretch(1)
+        # （不用 addStretch：FlowLayout 左起排布，窄窗口自动换行，绝不与按钮重叠）
         self.text_btn = button("发文字", "ghost", icon="chat", fixed_width=92)
         self.text_btn.clicked.connect(self._send_text)
         act.addWidget(self.text_btn)
@@ -315,12 +327,13 @@ class HomePage(QWidget):
         ql.setSpacing(6)
         self.qr_label = QLabel()
         self.qr_label.setAlignment(Qt.AlignCenter)
-        self.qr_label.setFixedSize(200, 200)
+        self.qr_label.setFixedSize(224, 224)
         self.qr_label.setObjectName("qr_surface")   # 扫码需纯白底，故意不随主题（qt_theme 白名单）
         ql.addWidget(self.qr_label, 0, Qt.AlignHCenter)
         self.url_label = QLabel()
         self.url_label.setObjectName("muted")
-        self.url_label.setWordWrap(True)
+        # V4.15：地址单行显示（换行会被卡片高度截断成半行字），超出省略 + tooltip 全文
+        self.url_label.setWordWrap(False)
         self.url_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         ql.addWidget(self.url_label)
         self.ttl_label = QLabel()
@@ -328,7 +341,7 @@ class HomePage(QWidget):
         ql.addWidget(self.ttl_label)
         # V4.9.6：UDP 发现端口被占的可见警告（不占 err 页——手机配对仍可用）
         self.lan_warn = QLabel()
-        self.lan_warn.setObjectName("warning")
+        self.lan_warn.setObjectName("alert")   # V4.15：统一告警条
         self.lan_warn.setWordWrap(True)
         self.lan_warn.hide()
         ql.addWidget(self.lan_warn)
@@ -369,13 +382,13 @@ class HomePage(QWidget):
         el = QVBoxLayout(err_page)
         el.setContentsMargins(0, 8, 0, 8)
         el.setSpacing(8)
-        self.err_label = QLabel()
-        self.err_label.setWordWrap(True)
-        el.addWidget(self.err_label)
-        self.retry_btn = button("重试", "soft", icon="refresh", fixed_width=88)
-        self.retry_btn.clicked.connect(self._retry_http)
-        el.addWidget(self.retry_btn, 0, Qt.AlignHCenter)
-        el.addStretch(1)
+        # V4.15：异常态统一组件（图标 + 原因 + 重试），保留 err_label/retry_btn 引用
+        from qt_widgets import ErrorState
+        self.err_state = ErrorState("服务未能启动", "", self._retry_http, retry_text="重试")
+        self.err_label = self.err_state.t
+        self.err_desc = self.err_state.d
+        self.retry_btn = self.err_state.retry
+        el.addWidget(self.err_state)
         self.qr_stack.addWidget(err_page)
         lay.addWidget(self.qr_stack)
         lay.addWidget(hline())
@@ -524,6 +537,10 @@ class HomePage(QWidget):
         # V4.9.2：首页删除=本地隐藏，不影响设置页检测；备注优先显示
         hidden = set(self.be.cfg.get("hidden_devices", []))
         dirs = [d for d in dirs if d["id"] not in hidden]
+        # V4.15：接收目标只列「真正在线且可接收」的设备——
+        # 电脑在线口径已改为按心跳判定（旧版恒为在线，离线/手工条目会混入），
+        # 手机额外排除已撤销授权。离线设备请到【设备】页管理。
+        dirs = [d for d in dirs if d.get("online") and not d.get("revoked")]
         notes = self.be.cfg.get("notes", {})
         for d in dirs:
             d["name"] = notes.get(d.get("ip")) or notes.get(d["id"]) or d["name"]
@@ -894,12 +911,12 @@ class HomePage(QWidget):
             self.qr_stack.setCurrentIndex(1)
             return
         if not self.be.http_port:
-            self.err_label.setText(f"接入服务不可用：{self.be.http_error or '端口未监听'}\n"
-                                   f"检查防火墙/端口占用后重试。")
+            self.err_state.set_error("接入服务不可用",
+                                   f"{self.be.http_error or '端口未监听'}\n检查防火墙 / 端口占用后重试。")
             self.qr_stack.setCurrentIndex(2)
             return
         if not self._bind_ip():
-            self.err_label.setText("未找到可用局域网地址（网线/Wi-Fi 未连接？）\n连接网络后重试。")
+            self.err_state.set_error("未找到可用局域网地址", "请确认网线 / Wi-Fi 已连接，然后重试。")
             self.qr_stack.setCurrentIndex(2)
             return
         # V4.9.6：UDP 发现端口被占（监听失败）在首页可见——旧实现只写诊断文本，
@@ -923,15 +940,27 @@ class HomePage(QWidget):
         url = self._url()
         if url != self._qr_url:
             self._qr_url = url
-            pm = qr_pixmap(url, 200)
+            pm = qr_pixmap(url, 220)
             if pm.isNull():
                 self.qr_label.setText("二维码生成失败\n请手动输入下方地址")
             else:
                 self.qr_label.setPixmap(pm)
-            self.url_label.setText(url.split("#")[0])
+            _u = url.split("#")[0]
+            self.url_label.setToolTip(_u)
+            from qt_widgets import elide as _el
+            self.url_label.setText(_el(_u, max(150, self.url_label.width() or 210),
+                                       self.url_label.font()))
+            self._url_full = _u
         self._tick_ttl()
 
     def _tick_ttl(self):
+        # 窗口宽度变化时重新省略地址（文本仍是同一 URL，只是可视宽度变了）
+        full = getattr(self, "_url_full", "")
+        if full:
+            from qt_widgets import elide as _el2
+            want = _el2(full, max(150, self.url_label.width() or 210), self.url_label.font())
+            if want != self.url_label.text():
+                self.url_label.setText(want)
         left = int(self._expires - time.time())
         if left > 0:
             self.ttl_label.setText(f"有效期 {left // 60}:{left % 60:02d} · 单次兑换 · 自动轮换")

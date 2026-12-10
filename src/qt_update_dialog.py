@@ -73,7 +73,7 @@ class UpdateDialog(QDialog):
         self.title.setText(f"发现新版本 {ver}")
         self.sub.setText(f"当前 {core.APP_VERSION} → {ver} · 来源 GitHub Releases")
         body = html.escape(info.get("notes", "")).replace("\n", "<br>")
-        self.notes.setHtml(f"<div style='font-size:13px;line-height:1.7'>{body}</div>")
+        self.notes.setHtml(f"<div style='font-size:14px;line-height:1.7'>{body}</div>")
         installed = info and u.ctx is not None
         from update_checker import install_dir
         is_installed = install_dir() is not None

@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """qt_pages_devices —— V4.14 设备管理中心（UI 专项重构）。
 
 - 顶部统计胶囊条：电脑 / 手机在线 / 历史 / 隐藏 一目了然，可点击直达对应分区。
@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
 
 from qt_theme import palette
 from qt_widgets import (button, Switch, SettingRow, Avatar, FlowLayout, chip, StatChip)
+import qt_device_card as dcard
+from qt_device_card import DeviceCard
 from qt_scaffold import PageScaffold
 from qt_backend import save_config
 
@@ -283,24 +285,23 @@ class DevicesPage(QWidget):
         self.refresh_web_devices()
 
     def refresh_devices(self):
-        peers = self.be.discovery.snapshot()
+        """统一视图模型（身份去重 + 真实在线口径），三处页面共用同一数据源。"""
         kw = self.dev_search.text().strip().lower() if hasattr(self, "dev_search") else ""
+        native, web_all = dcard.devices_of(self.be, include_offline_web=True)
+        self._dev_cache = {"native": native, "web": web_all}
         if kw:
-            peers = [p for p in peers if kw in self.be.peer_display(p).lower()
-                     or kw in str(p.get("ip", "")).lower()]
-        # 在线（有回包心跳）优先，其余按名称
-        def _seen(p):
-            return p.get("last_seen", 0)
-        peers = sorted(peers, key=_seen, reverse=True)
-        self._rebuild_flow(self.pc_flow, [self._pc_card(p) for p in peers],
+            native = [d for d in native
+                      if kw in d["name"].lower() or kw in str(d.get("ip", "")).lower()]
+        cards = [self._pc_card(d) for d in native]
+        self._rebuild_flow(self.pc_flow, cards,
                            empty_text="未发现局域网电脑\n另一台电脑打开 JDrop 即会自动出现"
                            if not kw else "无匹配结果")
-        sess = self.be.mobile.snapshot()
-        online = sum(1 for s in sess if s["online"])
-        self.count_lbl.setText(f"局域网 {len(peers)} 台 · 手机在线 {online} 台 · "
-                               f"历史 {len(sess) - online} 台")
-        self.chip_pc.set_count(len(peers))
-        self.chip_web.set_count(online)
+        online_pc = sum(1 for d in native if d["online"])
+        online_web = sum(1 for d in web_all if d["online"])
+        self.count_lbl.setText(f"局域网 {online_pc} 台 · 手机在线 {online_web} 台 · "
+                               f"历史 {len(web_all) - online_web} 台")
+        self.chip_pc.set_count(online_pc)
+        self.chip_web.set_count(online_web)
         n = len(self.be.cfg.get("hidden_devices", []))
         self.chip_hidden.set_count(n)
         self.hidden_hint.setText(f"{n} 台设备已隐藏（点统计胶囊「已隐藏」可全部恢复）" if n else "")
@@ -308,8 +309,12 @@ class DevicesPage(QWidget):
         self.unhide_btn.setEnabled(n > 0)
 
     def refresh_web_devices(self):
-        """网页设备卡片化：在线优先，历史离线折叠；搜索过滤。"""
-        sessions = self.be.mobile.snapshot()
+        """手机网页设备：统一 DeviceCard，在线优先，历史离线折叠；搜索过滤。"""
+        cache = getattr(self, "_dev_cache", None)
+        if cache is None:
+            self.refresh_devices()
+            cache = self._dev_cache
+        sessions = list(cache["web"])
         kw = self.dev_search.text().strip().lower() if hasattr(self, "dev_search") else ""
         online = [s for s in sessions if s["online"]]
         hist = [s for s in sessions if not s["online"]]
@@ -318,6 +323,7 @@ class DevicesPage(QWidget):
                                 or kw in str(s.get("platform", "")).lower())
             online = [s for s in online if _match(s)]
             hist = [s for s in hist if _match(s)]
+        self.chip_hist.set_count(len(hist))
         self.chip_hist.set_count(len(hist))
         if not online and not hist:
             self._rebuild_flow(self.web_lay, [], empty_text=(
@@ -358,64 +364,14 @@ class DevicesPage(QWidget):
     def _empty_card(self, text: str) -> QFrame:
         return self._empty_hint(text, palette(self._theme))
 
-    def _pc_card(self, p: dict) -> QFrame:
-        """局域网电脑卡片：头像 + 名称 + 系统/版本徽标 + IP:端口 + 操作。"""
-        be = self.be
-        name = be.peer_display(p)
-        c = QFrame()
-        c.setObjectName("devcard")
-        c.setMinimumWidth(300)
-        v = QVBoxLayout(c)
-        v.setContentsMargins(14, 12, 14, 12)
-        v.setSpacing(8)
-        top = QHBoxLayout()
-        top.setSpacing(10)
-        av = Avatar(38)
-        av.set_peer(dict(p), self._theme, online=True)
-        top.addWidget(av)
-        box = QVBoxLayout()
-        box.setSpacing(4)
-        nm = QLabel(name)
-        nm.setObjectName("dev_title")
-        nm.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        ver = p.get("version") or ""
-        plat = p.get("platform") or ""
-        if plat:
-            row.addWidget(chip(plat, "muted"))
-        if ver:
-            row.addWidget(chip(ver, "info"))
-        if str(p.get("id", "")).startswith("manual:"):
-            row.addWidget(chip("手动", "warn"))
-        row.addStretch(1)
-        box.addWidget(nm)
-        box.addLayout(row)
-        top.addLayout(box, 1)
-        top.addStretch(1)
-        v.addLayout(top)
-        ip = QLabel(f"{p.get('ip', '?')}:{p.get('port', '?')}")
-        ip.setObjectName("dev_ip")
-        ip.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        v.addWidget(ip)
-        act = QHBoxLayout()
-        act.setSpacing(6)
-        b1 = button("发消息", "soft", fixed_width=84)
-        b1.clicked.connect(lambda _=False, pid=p.get("id", ""), dn=name:
-                           self.win.goto_records(peer_id=pid, peer_name=dn))
-        b2 = button("详情", "ghost", fixed_width=64)
-        b2.clicked.connect(lambda _=False, pp=dict(p), dn=name: self._pc_detail(pp, dn))
-        b3 = button("隐藏", "ghost", fixed_width=64)
-        b3.clicked.connect(lambda _=False, pp=dict(p): self._hide_pc(pp))
-        act.addWidget(b1)
-        act.addWidget(b2)
-        act.addWidget(b3)
-        act.addStretch(1)
-        dot = QLabel("●")
-        dot.setObjectName("statchip_dot_ok")
-        act.addWidget(dot)
-        v.addLayout(act)
-        return c
+    def _pc_card(self, d: dict) -> DeviceCard:
+        """局域网电脑卡片（统一 DeviceCard）。在线可发消息，离线仅详情/隐藏。"""
+        acts = [("发消息", "soft",
+                 lambda _=False, dd=dict(d): self.win.goto_records(
+                     peer_id=dd["identity"], peer_name=dd["name"]), d["online"])]
+        acts.append(("详情", "ghost", lambda _=False, dd=dict(d): self._pc_detail(dd, dd["name"])))
+        acts.append(("隐藏", "ghost", lambda _=False, dd=dict(d): self._hide_pc(dd)))
+        return DeviceCard(d, theme=self._theme, variant="full", actions=acts)
 
     def _pc_detail(self, p: dict, name: str):
         lines = [f"名称：{name}",
@@ -435,63 +391,51 @@ class DevicesPage(QWidget):
         self.win.home_page._hide_dev({"id": p.get("id", "")})
         self.refresh_devices()
 
-    def _web_card(self, s: dict, online_state: bool) -> QFrame:
-        """网页设备卡片：在线含传输/待收发角标；操作直出，离线卡片置灰虚线。"""
-        p = palette(self._theme)
-        c = QFrame()
-        c.setObjectName("devcard" if online_state else "devcard_off")
-        c.setMinimumWidth(320)
-        v = QVBoxLayout(c)
-        v.setContentsMargins(14, 12, 14, 12)
-        v.setSpacing(8)
-        top = QHBoxLayout()
-        top.setSpacing(10)
-        av = Avatar(38, show_status=True)
-        av.set_peer({"id": s.get("device_id") or s["id"], "name": s["name"]},
-                    self._theme, online=online_state)
-        top.addWidget(av)
-        box = QVBoxLayout()
-        box.setSpacing(4)
-        nm = QLabel(s["name"])
-        nm.setObjectName("dev_title")
-        nm.setProperty("offline", "true" if not online_state else "false")
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        row.addWidget(chip(s.get("platform") or "未知平台", "muted"))
-        if online_state and s.get("transferring"):
-            row.addWidget(chip("传输中", "info"))
-        if s.get("outbox_count"):
-            row.addWidget(chip(f"待收发 {s['outbox_count']}", "warn"))
-        if not online_state and s.get("last_seen"):
-            row.addWidget(chip("最近 " + time.strftime("%m-%d",
-                            time.localtime(s["last_seen"])), "muted"))
-        row.addStretch(1)
-        box.addWidget(nm)
-        box.addLayout(row)
-        top.addLayout(box, 1)
-        top.addStretch(1)
-        v.addLayout(top)
-        ip = QLabel(f"{s.get('ip') or 'IP 未知'} · {'在线' if online_state else '离线'}")
-        ip.setObjectName("dev_ip")
-        v.addWidget(ip)
-        act = QHBoxLayout()
-        act.setSpacing(6)
-        b1 = button("详情", "ghost", fixed_width=64)
-        b1.clicked.connect(lambda _=False, d=dict(s): self._web_detail(d))
-        act.addWidget(b1)
+    def _web_card(self, d: dict, online_state: bool) -> DeviceCard:
+        """手机网页设备卡片（统一 DeviceCard）。
+
+        在线：推送文件 / 详情 / 断开；离线：详情 / 忘记 / 撤销授权。
+        """
+        acts = []
         if online_state:
-            b2 = button("断开", "ghost", fixed_width=64)
-            b2.clicked.connect(lambda _=False, sid=s["id"]: self._disconnect(sid))
-            act.addWidget(b2)
-        b3 = button("忘记", "ghost", fixed_width=64)
-        b3.clicked.connect(lambda _=False, sid=s["id"]: self._forget(sid))
-        act.addWidget(b3)
-        b4 = button("撤销授权", "danger_soft", fixed_width=88)
-        b4.clicked.connect(lambda _=False, d=dict(s): self._revoke(d))
-        act.addWidget(b4)
-        act.addStretch(1)
-        v.addLayout(act)
-        return c
+            acts.append(("推送文件", "soft",
+                         lambda _=False, dd=dict(d): self._push_to_web(dd)))
+            acts.append(("断开", "ghost",
+                         lambda _=False, dd=dict(d): self._disconnect_session(dd)))
+        else:
+            acts.append(("忘记", "ghost",
+                         lambda _=False, dd=dict(d): self._forget(dd["sid"])))
+            acts.append(("撤销授权", "danger_soft",
+                         lambda _=False, dd=dict(d): self._revoke(dd)))
+        acts.append(("详情", "ghost", lambda _=False, dd=dict(d): self._web_detail(dd)))
+        return DeviceCard(d, theme=self._theme, variant="full", actions=acts)
+
+    def _push_to_web(self, d: dict):
+        """向已接入手机推送文件（走真实 outbox 队列，非新建协议）。"""
+        sid = d.get("sid") or ""
+        if not sid or not d.get("online"):
+            self.win.toast("该手机当前不在线，无法推送")
+            return
+        from PySide6.QtWidgets import QFileDialog
+        files, _ = QFileDialog.getOpenFileNames(self, f"推送到「{d['name']}」")
+        if not files:
+            return
+        try:
+            self.be.mobile.push_files(sid, files)
+            self.win.toast(f"已加入「{d['name']}」待领取队列（{len(files)} 个）")
+        except Exception as e:
+            self.win.toast("推送失败：" + str(e)[:60])
+        self.refresh_all()
+
+    def _disconnect_session(self, d: dict):
+        """断开=结束当前会话；保留长期身份（下次打开网页可自动恢复）。"""
+        sid = d.get("sid") or ""
+        if not sid:
+            self.win.toast("该设备当前没有活动会话")
+            return
+        self.be.mobile.revoke(sid)
+        self.win.toast("已断开该手机的当前会话")
+        self.refresh_all()
 
     # ---------------- 分区标题（沿用 V4.10-beta4 交互） ----------------
     def _empty_hint(self, text: str, p: dict) -> QFrame:
@@ -551,18 +495,35 @@ class DevicesPage(QWidget):
         self._set_section_chevron(self.web_hist_hdr, self._hist_expanded)
 
     # ---------------- 既有功能（保持不变） ----------------
+    @staticmethod
+    def _ids(d: dict) -> tuple[str, str]:
+        """统一设备字典 → (长期身份 device_id, 当前会话 sid)。
+
+        兼容旧的 mobile.snapshot 形态（device_id / id）。
+        """
+        did = d.get("identity") or d.get("device_id") or ""
+        sid = d.get("sid") or d.get("id") or ""
+        return did, sid
+
     def _web_detail_text(self, s: dict) -> str:
-        dev = self.be.mobile.registry.get(s.get("device_id", "")) or {}
-        return "\n".join([
-            f"名称：{s.get('name', '')}",
-            f"设备 ID：{s.get('device_id', '') or '未知'}",
-            f"平台：{s.get('platform') or '未知'}",
-            f"IP：{s.get('ip') or '未知'}",
-            f"状态：{'在线' if s.get('online') else '离线'}",
-            f"授权：{'已吊销' if dev.get('revoked') else '有效'}",
-            f"首次接入：{time.strftime('%Y-%m-%d %H:%M', time.localtime(s.get('created', 0))) if s.get('created') else '未知'}",
-            f"最近活跃：{time.strftime('%Y-%m-%d %H:%M', time.localtime(s.get('last_seen', 0))) if s.get('last_seen') else '未知'}",
-        ])
+        did, sid = self._ids(s)
+        dev = self.be.mobile.registry.get(did) or {}
+        online = s.get("online")
+        if not online and s.get("last_seen"):
+            online = (time.time() - float(s["last_seen"])) < 120
+        lines = [f"名称：{s.get('name', '')}",
+                 f"设备身份：{did or '未知'}",
+                 f"当前会话：{sid or '无活动会话'}",
+                 f"平台：{s.get('platform') or '未知'}",
+                 f"IP：{s.get('ip') or '未知'}",
+                 f"状态：{'在线' if online else '离线'}",
+                 f"授权：{'已撤销' if dev.get('revoked') else ('有效' if dev else '未登记')}",
+                 f"待领取文件：{int(s.get('pending', 0) or 0)} 个",
+                 f"首次接入：{time.strftime('%Y-%m-%d %H:%M', time.localtime(s.get('created', 0))) if s.get('created') else '未知'}",
+                 f"最近活跃：{time.strftime('%Y-%m-%d %H:%M', time.localtime(s.get('last_seen', 0))) if s.get('last_seen') else '未知'}"]
+        if s.get("merged_sessions"):
+            lines.append(f"合并会话：{s['merged_sessions'] + 1} 条（同一设备身份）")
+        return "\n".join(lines)
 
     def _web_detail(self, s: dict):
         box = QMessageBox(self)
@@ -578,7 +539,7 @@ class DevicesPage(QWidget):
 
     def _revoke(self, s: dict):
         """撤销网页授权——吊销长期凭证，设备需重新扫码。"""
-        did = s.get("device_id", "")
+        did, sid = self._ids(s)
         if not did:
             self.win.toast("该会话无长期身份，直接断开即可")
             return
@@ -593,7 +554,8 @@ class DevicesPage(QWidget):
             QMessageBox.Yes | QMessageBox.No)
         if ret == QMessageBox.Yes:
             self.be.mobile.registry.revoke(did)
-            self.be.mobile.forget_session(s["id"])
+            if sid:
+                self.be.mobile.forget_session(sid)
             self.win.toast("授权已撤销；设备需重新扫码接入")
         self.refresh_all()
 

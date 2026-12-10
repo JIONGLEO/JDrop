@@ -27,6 +27,8 @@ from PySide6.QtWidgets import (QStyledItemDelegate, QStyleOptionViewItem, QListV
 import qt_icons
 import qt_theme
 from qt_widgets import avatar_pixmap, fmt_time, elide
+from qt_theme import (make_font as ft_font, FONT_BODY, FONT_AUX, FONT_CAPTION,
+                  FONT_SECTION, W_SEMI, W_MEDIUM)
 from qt_backend import human_size, RECV_RECORDS_PATH, SENT_RECORDS_PATH, load_json
 
 
@@ -144,7 +146,7 @@ class ConversationDelegate(QStyledItemDelegate):
         # 右列：时间 / 未读
         right_w = 44
         right_x = rect.right() - right_w
-        f_t = QFont("Microsoft YaHei UI", 8)
+        f_t = ft_font(FONT_CAPTION)
         q.setFont(f_t)
         q.setPen(QPen(QColor(p["TEXT_3"])))
         ts = fmt_time(float(r.get("ts") or 0))
@@ -152,7 +154,7 @@ class ConversationDelegate(QStyledItemDelegate):
         unread = int(r.get("unread") or 0)
         if unread > 0:
             txt = str(unread) if unread < 100 else "99+"
-            f_b = QFont("Microsoft YaHei UI", 8)
+            f_b = ft_font(FONT_CAPTION)
             f_b.setWeight(QFont.DemiBold)
             q.setFont(f_b)
             fm = QFontMetrics(f_b)
@@ -165,13 +167,13 @@ class ConversationDelegate(QStyledItemDelegate):
             q.drawText(QRectF(bx, cy - 2, w, 18), Qt.AlignCenter, txt)
         # 名称 / 预览（按剩余宽度省略）
         text_w = int(right_x - x - 8)
-        f_n = QFont("Microsoft YaHei UI", 9)
+        f_n = ft_font(FONT_BODY, W_SEMI)
         f_n.setWeight(QFont.DemiBold)
         q.setFont(f_n)
         q.setPen(QPen(QColor(p["TEXT"])))
         q.drawText(QRectF(x, cy - 21, text_w, 20), Qt.AlignLeft | Qt.AlignVCenter,
                    elide(r.get("name", ""), text_w, f_n))
-        f_p = QFont("Microsoft YaHei UI", 8)
+        f_p = ft_font(FONT_AUX)
         q.setFont(f_p)
         q.setPen(QPen(QColor(p["TEXT_3"])))
         preview = r.get("preview", "")
@@ -220,7 +222,7 @@ class MemberModel(QAbstractListModel):
 
 
 class MemberDelegate(QStyledItemDelegate):
-    ROW_H = 56
+    ROW_H = 60
 
     def sizeHint(self, opt, idx):
         return QSize(200, self.ROW_H)
@@ -241,14 +243,15 @@ class MemberDelegate(QStyledItemDelegate):
         av = avatar_pixmap(r.get("peer") or {}, 32, p["NAME"], dpr)
         q.drawPixmap(rect.left() + 14, int(cy - 16), av)
         x = rect.left() + 14 + 32 + 12
-        f_n = QFont("Microsoft YaHei UI", 9)
+        f_n = ft_font(FONT_BODY, W_SEMI)
         f_n.setWeight(QFont.DemiBold)
         q.setFont(f_n)
         q.setPen(QPen(QColor(p["TEXT"])))
         q.drawText(QRectF(x, cy - 18, 200, 18), Qt.AlignLeft | Qt.AlignVCenter, r.get("name", ""))
-        f_s = QFont("Microsoft YaHei UI", 8)
+        f_s = ft_font(FONT_AUX)
         q.setFont(f_s)
-        q.setPen(QPen(QColor(p["TEXT_3"])))
+        # V4.15：副行改 TEXT_2（TEXT_3 只留给角标/说明），深色下不再糊成一片
+        q.setPen(QPen(QColor(p["TEXT_2"])))
         sub = f"{r.get('ip', '')}:{r.get('port', '')}" + ("  ·  手动" if r.get("manual") else "")
         q.drawText(QRectF(x, cy + 1, 260, 16), Qt.AlignLeft | Qt.AlignVCenter, sub)
         # 右侧状态 + 操作区由页面的按钮覆盖（通过 index 定位），此处只画状态点
@@ -295,8 +298,8 @@ class TaskModel(QAbstractListModel):
 class TaskDelegate(QStyledItemDelegate):
     """行内操作按钮（打开 / 目录 / 暂停 / 取消 / 重试）由 Delegate 自绘并处理点击，
     点击通过 Signal 回传 row 与 action。"""
-    ROW_H = 72
-    ROW_H_ACTIVE = 100  # V4.9.4：传输中行加高，进度条独占一行，不再压副标题
+    ROW_H = 84
+    ROW_H_ACTIVE = 116  # V4.9.4：传输中行加高，进度条独占一行，不再压副标题
     action = Signal(object, str)
     toggle = Signal(object)  # V4.9.3 勾选切换
 
@@ -415,24 +418,43 @@ class TaskDelegate(QStyledItemDelegate):
         q.drawPixmap(ix, iy, ic)
         # 标题
         tx = ix + 20 + 10
-        f_t = QFont("Microsoft YaHei UI", 9)
-        f_t.setWeight(QFont.DemiBold)
+        f_t = ft_font(FONT_BODY, W_SEMI)
         q.setFont(f_t)
         q.setPen(QPen(QColor(p["TEXT"] if not r.get("missing") else p["TEXT_3"])))
         title = r.get("title", "") + ("（文件已缺失）" if r.get("missing") else "")
-        q.drawText(QRectF(tx, rect.top() + 14, 420, 20), Qt.AlignLeft | Qt.AlignVCenter,
-                   elide(title, 420, f_t))
+        # V4.15：标题/副标题宽度随窗口自适应（此前固定 420/520，宽窗口右侧大片空白）
+        btns = self._buttons_for(r)
+        reserve = 16 + (len(btns) * self.BTN_W + max(0, len(btns) - 1) * self.BTN_GAP) if btns else 150
+        text_w = max(160, int(rect.right() - tx - reserve))
+        q.drawText(QRectF(tx, rect.top() + 14, text_w, 20), Qt.AlignLeft | Qt.AlignVCenter,
+                   elide(title, text_w, f_t))
         # 未读点
         if r.get("unread"):
             q.setBrush(QBrush(QColor(p["BADGE"])))
             q.setPen(Qt.NoPen)
             q.drawEllipse(QPointF(tx - 6, rect.top() + 24), 3, 3)
-        # 副标题
-        f_s = QFont("Microsoft YaHei UI", 8)
+        # 副标题（结构化：优先用字段拼装，缺字段回退 subtitle 原文）
+        f_s = ft_font(FONT_AUX)
         q.setFont(f_s)
         q.setPen(QPen(QColor(p["TEXT_3"])))
-        q.drawText(QRectF(tx, rect.top() + 36, 520, 18), Qt.AlignLeft | Qt.AlignVCenter,
-                   elide(r.get("subtitle", ""), 520, f_s))
+        sub = r.get("subtitle", "")
+        lead = ("来自 " + r["peer_name"]) if r.get("peer_name") and r.get("kind") == "received" \
+            else (("发给 " + r["peer_name"]) if r.get("peer_name") and r.get("kind") == "sent" else r.get("peer_name", ""))
+        parts = [x for x in (lead, r.get("size_text"), r.get("time_text")) if x]
+        if parts:
+            sub = "  ·  ".join(parts) + ("  ·  " + r.get("note_text", "") if r.get("note_text") else "")
+        full_w = max(160, int(rect.right() - tx - 18))
+        q.drawText(QRectF(tx, rect.top() + 36, full_w, 18), Qt.AlignLeft | Qt.AlignVCenter,
+                   elide(sub, full_w, f_s))
+        # 失败原因独立成行（V4.15：终态与原因一眼可读）
+        reason = str(r.get("fail_reason") or "")
+        if reason and r.get("kind") == "failed":
+            f_r = ft_font(FONT_CAPTION)
+            q.setFont(f_r)
+            q.setPen(QPen(QColor(p["DANGER"])))
+            q.drawText(QRectF(tx, rect.top() + 55, full_w, 16),
+                       Qt.AlignLeft | Qt.AlignVCenter,
+                       elide("失败原因：" + reason, full_w, f_r))
         # 进度条（active）——V4.9.4：独占第三行，右侧显示百分比与速度
         if r.get("kind") == "active":
             is_active_row = True
@@ -445,7 +467,7 @@ class TaskDelegate(QStyledItemDelegate):
             if pct > 0:
                 q.setBrush(QBrush(QColor(p["PRIMARY"])))
                 q.drawRoundedRect(QRectF(bar_rect.x(), bar_rect.y(), bar_rect.width() * pct / 100, 6), 3, 3)
-            f_p = QFont("Microsoft YaHei UI", 8)
+            f_p = ft_font(FONT_AUX)
             q.setFont(f_p)
             q.setPen(QPen(QColor(p["TEXT_2"])))
             speed = r.get("speed")
@@ -459,14 +481,13 @@ class TaskDelegate(QStyledItemDelegate):
                        Qt.AlignLeft | Qt.AlignVCenter, lbl)
         # 状态 pill
         st = r.get("status", "")
-        btns = self._buttons_for(r)
         if st:
             pill = qt_theme.status_pill(st, p)
             color = {"pill_ok": p["SUCCESS"], "pill_err": p["DANGER"], "pill_warn": p["WARNING"],
                      "pill_info": p["PRIMARY"]}.get(pill, p["TEXT_2"])
             bg = {"pill_ok": p["SUCCESS_SOFT"], "pill_err": p["DANGER_SOFT"],
                   "pill_warn": p["WARNING_SOFT"], "pill_info": p["PRIMARY_SOFT"]}.get(pill, p["HOVER"])
-            f_st = QFont("Microsoft YaHei UI", 8)
+            f_st = ft_font(FONT_CAPTION)
             q.setFont(f_st)
             fm = QFontMetrics(f_st)
             w = fm.horizontalAdvance(st) + 14
@@ -482,7 +503,7 @@ class TaskDelegate(QStyledItemDelegate):
         # 操作按钮
         if btns:
             x = rect.right() - 16
-            f_b = QFont("Microsoft YaHei UI", 8)
+            f_b = ft_font(FONT_CAPTION)
             q.setFont(f_b)
             for key, label in reversed(btns):
                 x -= self.BTN_W
@@ -546,6 +567,8 @@ def build_received_rows() -> list:
             "subtitle": sub,
             "status": "", "path": path, "missing": missing,
             "unread": bool(r.get("unread")), "time": r.get("time", ""),
+            "peer_name": r.get("from", ""), "size_text": human_size(r.get("size", 0)),
+            "time_text": r.get("time", ""), "note_text": note,
         })
     rows.sort(key=lambda x: x["time"], reverse=True)
     return rows[:500]
@@ -570,6 +593,9 @@ def build_sent_rows() -> list:
             "raw": r, "title": r.get("name", ""), "subtitle": sub,
             "peer": r.get("target_id", ""),   # V4.9.7：peer 过滤按 id
             "status": pill, "path": "", "time": r.get("time", ""),
+            "peer_name": r.get("target_name", ""), "size_text": human_size(r.get("size", 0)),
+            "time_text": r.get("time", ""), "note_text": note,
+            "fail_reason": reason,
         })
     rows.sort(key=lambda x: x["time"], reverse=True)
     return rows[:500]

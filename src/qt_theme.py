@@ -11,9 +11,128 @@
 from __future__ import annotations
 
 import os
+import sys
 
+# ---------------------------------------------------------------------------
+# V4.15 字体系统
+# ---------------------------------------------------------------------------
+# 评估结论（MiSans）：
+# - 小米官方《MiSans 字体知识产权许可协议》允许免费商用与「嵌入式使用」，
+#   但要求：① 在软件中特别注明使用了 MiSans；② 不得对字体本身改编/二次开发，
+#   且不得单独再分发字体文件。
+# - 原样打包 3 个字重会让约 31MB 的安装包体积接近翻倍；而子集化（裁剪字形）
+#   存在被认定为「改编」的合规风险。
+# 因此本版策略：**优先使用本机已安装的 MiSans**（自动探测，含常见家族名），
+# 未安装则回退平台最佳中文 UI 字体（Windows 微软雅黑 UI / macOS 苹方 /
+# Linux 思源黑体），并统一字号、字重、行高、字距与渲染偏好，保证两端观感一致。
+# 探测与回退见 resolve_families()；关于页对本机命中情况如实说明。
+
+MI_SANS_NAMES = ("MiSans", "MiSans VF", "MiSans Global", "MiSans-Demibold")
+UI_CANDIDATES_WIN = MI_SANS_NAMES + ("Microsoft YaHei UI", "Microsoft YaHei",
+                                     "Noto Sans SC", "Source Han Sans SC")
+UI_CANDIDATES_MAC = MI_SANS_NAMES + ("PingFang SC", "Hiragino Sans GB",
+                                     "Noto Sans SC", "Microsoft YaHei UI")
+UI_CANDIDATES_LINUX = MI_SANS_NAMES + ("Noto Sans CJK SC", "Source Han Sans SC",
+                                       "WenQuanYi Micro Hei", "Droid Sans Fallback")
+MONO_CANDIDATES_WIN = ("Cascadia Mono", "Consolas", "Courier New")
+MONO_CANDIDATES_MAC = ("SF Mono", "Menlo", "Monaco", "Courier")
+MONO_CANDIDATES_LINUX = ("DejaVu Sans Mono", "Noto Sans Mono CJK SC", "Liberation Mono")
+
+# 运行时解析结果（init_fonts 后写入）；初值为各平台最保守默认
 FONT_UI = "Microsoft YaHei UI"
 FONT_MONO = "Consolas"
+FONT_UI_SOURCE = "default"      # 便于「关于」页与排障如实说明来源
+
+# 字号（px；Qt 按 devicePixelRatio 自动缩放）—— V4.15 按可读性重新定标：
+# 页面标题 20 / 卡片标题 16 / 正文·按钮 14 / 辅助说明 13 / 角标·caption 12，
+# 旧令牌名保留（值上调），全站引用一次性放大，避免逐处改写造成口径分裂。
+FONT_XS = 12      # 角标、辅助说明、导轨文字
+FONT_SM = 13      # 次要文本、副标题、说明
+FONT_BASE = 14    # 正文、按钮、输入框
+FONT_MD = 16      # 卡片标题、分组标题
+FONT_LG = 20      # 页面主标题
+FONT_XL = 22      # 空态大标题
+# 语义别名（新页面优先用语义名）
+FONT_PAGE = FONT_LG
+FONT_SECTION = FONT_MD
+FONT_BODY = FONT_BASE
+FONT_BTN = FONT_BASE
+FONT_AUX = FONT_SM
+FONT_CAPTION = FONT_XS
+FONT_DOT = 10     # 在线/离线圆点字形
+FONT_CL_VER = 17  # 更新日志版本号（介于卡片标题与页面标题之间）
+FONT_BADGE = 11   # 数字角标（空间受限处，如导航红点）
+# 字重层级（Qt.QFont.Weight）：拒绝「全站加粗」，也拒绝无层级
+W_NORMAL, W_MEDIUM, W_SEMI, W_BOLD = 400, 500, 600, 700
+
+
+def _candidate_families():
+    if sys.platform == "darwin":
+        return UI_CANDIDATES_MAC, MONO_CANDIDATES_MAC
+    if sys.platform.startswith("linux"):
+        return UI_CANDIDATES_LINUX, MONO_CANDIDATES_LINUX
+    return UI_CANDIDATES_WIN, MONO_CANDIDATES_WIN
+
+
+def resolve_families():
+    """按平台优先级链探测可用字族；无 QApplication 时返回平台默认（不报错）。
+
+    字体探测失败（缺 QFontDatabase / 系统字体异常）→ 安全回退，界面不崩。
+    """
+    ui_list, mono_list = _candidate_families()
+    try:
+        from PySide6.QtGui import QFontDatabase
+        db = QFontDatabase()
+        fams = {f.strip().lower() for f in db.families()}
+    except Exception:
+        # 探测不可用（无 QApplication / 字体服务异常）：按平台次优先默认返回
+        defaults = {"win32": ("Microsoft YaHei UI", "Consolas"),
+                    "darwin": ("PingFang SC", "Menlo")}
+        return defaults.get(sys.platform, ("Noto Sans CJK SC", "DejaVu Sans Mono"))
+    ui = next((f for f in ui_list if f.lower() in fams), "sans-serif")
+    mono = next((f for f in mono_list if f.lower() in fams), "monospace")
+    return ui, mono
+
+
+def init_fonts(app=None):
+    """应用启动时调用：解析字族 + 设置全局字体与渲染偏好（hinting/字距）。
+
+    返回 (ui_family, mono_family, source) 供「关于」页展示。
+    """
+    global FONT_UI, FONT_MONO, FONT_UI_SOURCE
+    ui, mono = resolve_families()
+    FONT_UI, FONT_MONO = ui, mono
+    src = ("MiSans（本机已安装，按官方协议署名使用）" if ui in MI_SANS_NAMES
+           else ("系统字体回退：" + ui if ui != UI_CANDIDATES_WIN[1] else ui))
+    FONT_UI_SOURCE = ui
+    if app is not None:
+        f = make_font(FONT_BASE)
+        app.setFont(f)
+    return ui, mono, src
+
+
+def make_font(px: int, weight: int = W_NORMAL, mono: bool = False) -> "QFont":
+    """统一字体工厂：像素字号 + 字重层级 + 中文渲染偏好（禁字面量 QFont）。
+
+    PySide6 的 QFont.setWeight 只接受 QFont.Weight 枚举，传 int 会报
+    「called with wrong argument types」，故此处显式映射。
+    """
+    from PySide6.QtGui import QFont
+    f = QFont(FONT_MONO if mono else FONT_UI)
+    f.setPixelSize(int(px))
+    _wmap = {400: QFont.Weight.Normal, 500: QFont.Weight.Medium,
+             600: QFont.Weight.DemiBold, 700: QFont.Weight.Bold}
+    f.setWeight(_wmap.get(int(weight), QFont.Weight.Normal))
+    # 12~14px 中文在低分屏易发虚：强制整像素 hinting + 抗锯齿，轻微加字距
+    f.setHintingPreference(QFont.PreferFullHinting)
+    f.setStyleStrategy(QFont.PreferAntialias)
+    if not mono:
+        f.setLetterSpacing(QFont.AbsoluteSpacing, 0.2)
+    return f
+
+
+def font_info() -> dict:
+    return {"ui": FONT_UI, "mono": FONT_MONO, "source": FONT_UI_SOURCE}
 
 # ---------------------------------------------------------------------------
 # V4.13.3 尺寸体系
@@ -23,14 +142,6 @@ FONT_MONO = "Consolas"
 # 页面根边距三套(24/18/20/14、28/20/28/16、0)，同一 App 三种节奏。
 # 这里定死一套刻度，页面层只许引用常量，不再写字面量。
 
-# 字号（px；Qt 按 devicePixelRatio 自动缩放）
-FONT_XS = 11      # 角标、辅助说明、导轨文字
-FONT_SM = 12      # 次要文本、副标题
-FONT_BASE = 13    # 正文、按钮、输入框
-FONT_MD = 15      # 卡片标题、分组标题
-FONT_LG = 18      # 页面主标题
-FONT_XL = 22      # 空态大标题
-
 # 间距（4 的倍数，唯一节奏）
 SP_1, SP_2, SP_3, SP_4 = 4, 8, 12, 16
 SP_5, SP_6, SP_7 = 20, 24, 32
@@ -39,13 +150,13 @@ SP_5, SP_6, SP_7 = 20, 24, 32
 PAGE_PAD_H = 24   # 左右内边距
 PAGE_PAD_V = 20   # 上下内边距
 PAGE_GAP = 16     # 区块之间
-HEADER_H = 48     # 页面标题区高度
+HEADER_H = 52     # 页面标题区高度（V4.15：标题字号上调后同步）
 
 # 圆角
 R_SM, R_MD, R_LG, R_FULL = 6, 10, 14, 999
 
-# 控件高度（避免按钮/输入框/下拉高低不齐）
-H_BTN, H_INPUT, H_ROW, H_ITEM = 32, 32, 44, 56
+# 控件高度（避免按钮/输入框/下拉高低不齐；V4.15 随字号重标）
+H_BTN, H_INPUT, H_ROW, H_ITEM = 34, 34, 48, 60
 
 # 语义别名：供给 QSS 与自绘控件共用，改一处全站生效
 SPACING_SCALE = (SP_1, SP_2, SP_3, SP_4, SP_5, SP_6, SP_7)
@@ -68,8 +179,8 @@ LIGHT = dict(
     PRESS="#E3E6EA",         # 通用按下
     # 文本
     TEXT="#1F2329",
-    TEXT_2="#646A73",
-    TEXT_3="#8F959E",
+    TEXT_2="#4E5969",   # V4.15：次级文字提亮（原 646A73 在 13px 下发灰）
+    TEXT_3="#5A6673",   # V4.15：辅助文字同样保证 4.5:1 以上
     TEXT_DISABLED="#BBBFC4",
     TEXT_ON_PRIMARY="#FFFFFF",
     # 强调
@@ -110,8 +221,8 @@ DARK = dict(
     HOVER="#30343A",
     PRESS="#363B42",
     TEXT="#E6E8EB",
-    TEXT_2="#A6ABB3",
-    TEXT_3="#7A8089",
+    TEXT_2="#B8BFC9",   # V4.15 深色次级文字提亮
+    TEXT_3="#98A2AF",
     TEXT_DISABLED="#4F545B",
     TEXT_ON_PRIMARY="#FFFFFF",
     PRIMARY="#4C84FF",
@@ -236,25 +347,25 @@ def build_qss(p: dict) -> str:
                 p["WARNING_SOFT"], "#F5B971" if _dark else p["WARNING"])
     return f"""
 /* ===== 基础 ===== */
-QWidget {{ font-family: "{f}"; font-size: {FONT_BASE}px; color: {p['TEXT']}; }}
+QWidget {{ font-family: "{f}"; font-size: {FONT_BASE}px; font-weight: {W_NORMAL}; color: {p['TEXT']}; }}
 QMainWindow, QWidget#root {{ background: {p['BG']}; }}
 QLabel {{ background: transparent; }}
-QLabel#h1 {{ font-size: {FONT_LG}px; font-weight: 600; color: {p['TEXT']}; }}
-QLabel#h2 {{ font-size: {FONT_MD}px; font-weight: 600; color: {p['TEXT']}; }}
+QLabel#h1 {{ font-size: {FONT_LG}px; font-weight: {W_BOLD}; color: {p['TEXT']}; }}
+QLabel#h2 {{ font-size: {FONT_MD}px; font-weight: {W_SEMI}; color: {p['TEXT']}; }}
 QLabel#muted {{ color: {p['TEXT_2']}; font-size: {FONT_SM}px; }}
 QLabel#tiny {{ color: {p['TEXT_3']}; font-size: {FONT_XS}px; }}
-QLabel#row_title {{ font-weight: 600; font-size: {FONT_BASE}px; color: {p['TEXT']}; }}
+QLabel#row_title {{ font-weight: {W_SEMI}; font-size: {FONT_BODY}px; color: {p['TEXT']}; }}
 QWidget#pagebg {{ background: {p['BG']}; }}
 /* V4.13.3：页面容器统一收归 QSS，不再各页内联写死 */
 QFrame#webcard {{ background: {p['CARD']}; border: 1px solid {p['BORDER']}; border-radius: {R_LG}px; }}
 QFrame#emptyhint {{ background: transparent; border: 1px dashed {p['BORDER_STRONG']}; border-radius: {R_LG}px; }}
-QLabel#emptyhint_text {{ color: {p['TEXT_2']}; font-size: {FONT_SM}px; background: transparent; border: none; }}
+QLabel#emptyhint_text {{ color: {p['TEXT_2']}; font-size: {FONT_AUX}px; background: transparent; border: none; }}
 QFrame#sechdr {{ background: transparent; border-bottom: 1px solid {p['BORDER']}; }}
-QLabel#sec_title {{ color: {p['TEXT']}; font-size: {FONT_BASE}px; font-weight: 600; background: transparent; border: none; }}
+QLabel#sec_title {{ color: {p['TEXT']}; font-size: {FONT_SECTION}px; font-weight: {W_SEMI}; background: transparent; border: none; }}
 QLabel#sec_chevron {{ color: {p['TEXT_2']}; font-size: {FONT_BASE}px; background: transparent; border: none; }}
 QLabel#sec_badge {{ color: {p['PRIMARY']}; background: {p['PRIMARY_SOFT']}; font-size: {FONT_XS}px; font-weight: 600; border-radius: 9px; padding: 1px 8px; border: none; }}
-QLabel#device_name {{ color: {p['TEXT']}; font-size: {FONT_BASE}px; font-weight: 600; }}
-QLabel#device_meta {{ color: {p['TEXT_2']}; font-size: {FONT_XS}px; }}
+QLabel#device_name {{ color: {p['TEXT']}; font-size: {FONT_BODY}px; font-weight: {W_SEMI}; }}
+QLabel#device_meta {{ color: {p['TEXT_2']}; font-size: {FONT_CAPTION}px; }}
 QLabel#qr_surface {{ background: #FFFFFF; border-radius: {R_MD}px; }}
 
 QFrame#dropzone {{ background: {p['CARD']}; border: 1.5px dashed {p['BORDER']}; border-radius: {R_LG}px; }}
@@ -265,6 +376,10 @@ QFrame#devrow[selected="true"] {{ border-color: {p['PRIMARY']}; }}
 QFrame#reqcard {{ background: {p['CARD']}; border: 1px solid {p['PRIMARY']}; border-radius: {R_MD}px; }}
 QFrame#reqcard[accent="warn"] {{ border-color: {p['WARNING']}; }}
 QLabel#warning {{ color: {p['WARNING']}; }}
+/* V4.15 告警条：把散落的黄字提示收进统一容器（浅底 + 圆角 + 图标位） */
+QLabel#alert {{ background: {p['WARNING_SOFT']}; color: {p['TEXT_2']};
+    border: 1px solid {p['WARNING']}; border-radius: {R_SM}px;
+    padding: 8px 10px; font-size: {FONT_AUX}px; }}
 QLabel#dev_mark {{ color: {p['TEXT_2']}; }}
 QFrame#devrow[selected="true"] QLabel#dev_mark {{ color: {p['PRIMARY']}; }}
 
@@ -283,9 +398,10 @@ QFrame#navrail {{ background: {p['SIDEBAR']}; border-right: 1px solid {p['DIVIDE
 QToolButton#nav {{ background: transparent; border: none; border-radius: {R_MD}px;
     color: {p['TEXT_2']}; padding: 8px 2px 6px 2px; font-size: {FONT_XS}px; }}
 QToolButton#nav:hover {{ background: {p['HOVER']}; color: {p['TEXT']}; }}
-QToolButton#nav:checked {{ background: {p['CARD']}; color: {p['PRIMARY']}; }}
+QToolButton#nav:checked {{ background: {p['CARD']}; color: {p['PRIMARY']};
+    font-weight: {W_SEMI}; border-left: 3px solid {p['PRIMARY']}; }}
 QToolButton#nav_badge {{ background: {p['BADGE']}; color: white; border: none; border-radius: 8px;
-    font-size: 10px; font-weight: 600; padding: 0 5px; min-width: 16px; }}
+    font-size: {FONT_BADGE}px; font-weight: {W_SEMI}; padding: 0 5px; min-width: 16px; }}
 
 /* ===== 卡片 / 面板 ===== */
 QFrame#card {{ background: {p['CARD']}; border: 1px solid {p['BORDER']}; border-radius: {R_MD}px; }}
@@ -297,7 +413,7 @@ QFrame#divider {{ background: {p['DIVIDER']}; border: none; max-height: 1px; min
 
 /* ===== 按钮 ===== */
 QPushButton {{ background: {p['CARD']}; border: 1px solid {p['BORDER_STRONG']}; border-radius: {R_SM}px;
-    padding: 6px 14px; color: {p['TEXT']}; }}
+    padding: 6px 14px; color: {p['TEXT']}; font-size: {FONT_BTN}px; font-weight: {W_MEDIUM}; }}
 QPushButton:hover {{ background: {p['HOVER']}; }}
 QPushButton:pressed {{ background: {p['PRESS']}; }}
 QPushButton:disabled {{ color: {p['TEXT_DISABLED']}; background: {p['CARD']};
@@ -442,13 +558,13 @@ QDialogButtonBox QPushButton {{ min-width: 72px; }}
 
 /* ===== 托盘 / 提示 ===== */
 QLabel#toast {{ background: {p['TEXT']}; color: {p['BG']}; border-radius: 8px;
-    padding: 9px 18px; font-size: 13px; }}
-QLabel#badge {{ background: {p['BADGE']}; color: white; border-radius: 8px; font-size: 10px;
-    font-weight: 600; padding: 0 5px; min-width: 16px; }}
+    padding: 9px 18px; font-size: {FONT_AUX}px; font-weight: {W_MEDIUM}; }}
+QLabel#badge {{ background: {p['BADGE']}; color: white; border-radius: 8px; font-size: {FONT_BADGE}px;
+    font-weight: {W_SEMI}; padding: 0 5px; min-width: 16px; }}
 QLabel#badge_soft {{ background: {p['PRIMARY_SOFT']}; color: {p['PRIMARY']}; border-radius: 8px;
-    font-size: 10px; font-weight: 600; padding: 0 6px; }}
-QLabel#online_dot {{ color: {p['SUCCESS']}; font-size: 9px; }}
-QLabel#offline_dot {{ color: {p['TEXT_3']}; font-size: 9px; }}
+    font-size: {FONT_BADGE}px; font-weight: {W_SEMI}; padding: 0 6px; }}
+QLabel#online_dot {{ color: {p['SUCCESS']}; font-size: {FONT_DOT}px; }}
+QLabel#offline_dot {{ color: {p['TEXT_3']}; font-size: {FONT_DOT}px; }}
 QLabel#pill_ok {{ background: {p['SUCCESS_SOFT']}; color: {p['SUCCESS']}; border-radius: 4px;
     padding: 1px 7px; font-size: 11px; }}
 QLabel#pill_warn {{ background: {p['WARNING_SOFT']}; color: {p['WARNING']}; border-radius: 4px;
@@ -459,6 +575,11 @@ QLabel#pill_info {{ background: {p['PRIMARY_SOFT']}; color: {p['PRIMARY']}; bord
     padding: 1px 7px; font-size: 11px; }}
 QLabel#pill_muted {{ background: {p['HOVER']}; color: {p['TEXT_2']}; border-radius: 4px;
     padding: 1px 7px; font-size: 11px; }}
+
+/* ===== V4.15 诊断状态卡片 ===== */
+QFrame#diagcard {{ background: {p['CARD']}; border: 1px solid {p['BORDER']};
+    border-radius: {R_MD}px; }}
+QLabel#diag_dot_err {{ color: {p['DANGER']}; font-size: {FONT_AUX}px; }}\nQLabel#diag_dot_ok {{ color: {p['SUCCESS']}; font-size: {FONT_AUX}px; }}\nQLabel#diag_dot_warn {{ color: {p['WARNING']}; font-size: {FONT_AUX}px; }}
 
 /* ===== V4.14 信息徽标 chip / 统计胶囊 / 设备卡片 ===== */
 QLabel#chip_muted {{ background: {p['HOVER']}; color: {p['TEXT_2']}; border-radius: 4px;
@@ -478,20 +599,20 @@ QLabel#statchip_text {{ color: {p['TEXT_2']}; font-size: {FONT_SM}px; background
     border: none; }}
 QLabel#statchip_num {{ color: {p['TEXT']}; font-size: {FONT_SM}px; font-weight: 700;
     background: transparent; border: none; }}
-QLabel#statchip_dot_info {{ color: {p['PRIMARY']}; font-size: 9px; background: transparent; border: none; }}
-QLabel#statchip_dot_ok {{ color: {p['SUCCESS']}; font-size: 9px; background: transparent; border: none; }}
-QLabel#statchip_dot_warn {{ color: {p['WARNING']}; font-size: 9px; background: transparent; border: none; }}
-QLabel#statchip_dot_muted {{ color: {p['TEXT_3']}; font-size: 9px; background: transparent; border: none; }}
+QLabel#statchip_dot_info {{ color: {p['PRIMARY']}; font-size: {FONT_DOT}px; background: transparent; border: none; }}
+QLabel#statchip_dot_ok {{ color: {p['SUCCESS']}; font-size: {FONT_DOT}px; background: transparent; border: none; }}
+QLabel#statchip_dot_warn {{ color: {p['WARNING']}; font-size: {FONT_DOT}px; background: transparent; border: none; }}
+QLabel#statchip_dot_muted {{ color: {p['TEXT_3']}; font-size: {FONT_DOT}px; background: transparent; border: none; }}
 QFrame#devcard {{ background: {p['CARD']}; border: 1px solid {p['BORDER']};
     border-radius: {R_LG}px; }}
 QFrame#devcard:hover {{ border-color: {p['PRIMARY']}; }}
 QFrame#devcard_off {{ background: {p['CARD_ALT']}; border: 1px dashed {p['BORDER_STRONG']};
-    border-radius: {R_LG}px; }}
-QLabel#dev_title {{ color: {p['TEXT']}; font-size: {FONT_BASE}px; font-weight: 600; }}
+    border-radius: {R_LG}px; min-height: 122px; }}
+QLabel#dev_title {{ color: {p['TEXT']}; font-size: {FONT_BODY}px; font-weight: {W_SEMI}; }}
 QLabel#dev_title[offline="true"] {{ color: {p['TEXT_2']}; }}
-QLabel#dev_meta {{ color: {p['TEXT_2']}; font-size: {FONT_XS}px; }}
-QLabel#dev_ip {{ color: {p['TEXT_2']}; font-size: {FONT_XS}px;
-    font-family: "{FONT_MONO}"; }}
+QLabel#dev_meta {{ color: {p['TEXT_2']}; font-size: {FONT_CAPTION}px; }}
+QLabel#dev_ip {{ color: {p['TEXT_2']}; font-size: {FONT_CAPTION}px;
+    font-family: "{FONT_MONO}"; letter-spacing: 0.3px; }}
 
 /* ===== V4.14 更新日志（版本档案卡片） ===== */
 QLabel#cl_dot {{ background: {'#6A7078' if _dark else p['TEXT_DISABLED']}; border-radius: 6px; }}
@@ -500,7 +621,7 @@ QFrame#cl_line {{ background: {'#3A3F46' if _dark else p['DIVIDER']}; border: no
 QFrame#cl_card {{ background: {p['CARD']}; border: 1px solid {p['BORDER']};
     border-radius: {R_MD}px; }}
 QFrame#cl_card[cur="true"] {{ border: 1.5px solid {p['PRIMARY']}; }}
-QLabel#cl_ver {{ font-size: 17px; font-weight: 700; color: {p['TEXT']}; }}
+QLabel#cl_ver {{ font-size: {FONT_CL_VER}px; font-weight: 700; color: {p['TEXT']}; }}
 QLabel#cl_date {{ font-size: {FONT_XS}px; color: {'#9AA1AA' if _dark else p['TEXT_3']}; }}
 QLabel#cl_cur {{ background: {p['PRIMARY_SOFT']}; color: {soft_txt[1]}; font-size: {FONT_XS}px;
     font-weight: 700; border-radius: 4px; padding: 2px 8px; }}

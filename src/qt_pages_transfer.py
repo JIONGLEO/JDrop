@@ -7,9 +7,10 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
-import json
+import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, QPoint, QRectF
@@ -20,7 +21,8 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
                                QStyledItemDelegate, QComboBox, QLineEdit, QAbstractItemView)
 
 import qt_theme
-from qt_theme import palette, PAGE_PAD_H, PAGE_PAD_V, SP_3
+from qt_theme import (palette, PAGE_PAD_H, PAGE_PAD_V, SP_3, FONT_BODY,
+                       FONT_AUX, FONT_CAPTION)
 from qt_widgets import (button, icon_button, set_tool_icon, Segmented, EmptyState, hline,
                         status_pill, SearchBox, Combo)
 from qt_models import (task_view, TaskModel, build_received_rows, build_sent_rows)
@@ -80,14 +82,13 @@ class _MsgDelegate(QStyledItemDelegate):
         return doc
 
     def _f(self, option, px, bold=False):
-        f = QFont(option.font)
-        f.setPixelSize(px)
-        f.setBold(bold)
-        return f
+        # V4.15：统一走字体工厂（MiSans 优先 + 整像素 hinting）
+        from qt_theme import make_font, W_SEMI, W_NORMAL
+        return make_font(px, W_SEMI if bold else W_NORMAL)
 
     def _body_h(self, r, option, bubble_text_w):
         m = str(r.get("text", ""))
-        f = self._f(option, 13)
+        f = self._f(option, FONT_BODY)
         doc = self._doc(r.get("key", ""), m, f, bubble_text_w, "#000000")
         line_h = option.fontMetrics.height()
         lines = max(1, int(round(doc.size().height() / max(1, line_h))))
@@ -96,7 +97,7 @@ class _MsgDelegate(QStyledItemDelegate):
     def _bubble_w(self, r, option, bw):
         """气泡宽：按内容自然宽收缩（doc 设了固定 textWidth 后 size().width()
         返回的是设定值而非自然宽，必须用 setTextWidth(-1)+idealWidth），最长 bw。"""
-        f = self._f(option, 13)
+        f = self._f(option, FONT_BODY)
         text = str(r.get("text", ""))
         ck = ("nat", r.get("key", ""), self._theme(), text, f.pixelSize())
         nat = self._doc_cache.get(ck)
@@ -132,7 +133,7 @@ class _MsgDelegate(QStyledItemDelegate):
     # ---------- 绘制 ----------
     def _paint_day(self, painter, rect, r, p, option):
         txt = str(r.get("label", ""))
-        f = self._f(option, 12)
+        f = self._f(option, FONT_AUX)
         painter.setFont(f)
         fm = painter.fontMetrics()
         w = fm.horizontalAdvance(txt) + 26
@@ -148,7 +149,7 @@ class _MsgDelegate(QStyledItemDelegate):
     def _paint_recalled(self, painter, rect, r, p, option):
         who = "你" if r.get("out") else str(r.get("name", "对方"))
         txt = f"{who}撤回了一条消息"
-        f = self._f(option, 12)
+        f = self._f(option, FONT_AUX)
         painter.setFont(f)
         fm = painter.fontMetrics()
         w = fm.horizontalAdvance(txt) + 26
@@ -194,7 +195,7 @@ class _MsgDelegate(QStyledItemDelegate):
 
         # 名称 · 时间（发出靠右只显时间；合并省略）
         if not r.get("merged"):
-            f_meta = self._f(option, 11)
+            f_meta = self._f(option, FONT_CAPTION)
             painter.setFont(f_meta)
             name = str(r.get("name", ""))
             tstr = str(r.get("time", ""))
@@ -227,7 +228,7 @@ class _MsgDelegate(QStyledItemDelegate):
         painter.drawRoundedRect(brect, 12, 12)
 
         # 气泡正文（换行 + 截断省略）
-        f_txt = self._f(option, 13)
+        f_txt = self._f(option, FONT_BODY)
         doc = self._doc(r.get("key", ""), str(r.get("text", "")), f_txt,
                         bub_w - self.BPAD_X * 2,
                         p["BUBBLE_OUT_TEXT"] if out else p["TEXT"])
@@ -272,7 +273,7 @@ class _MsgDelegate(QStyledItemDelegate):
         if out and st:
             y2 = y + bub_h + 1
             color = {"failed": p["DANGER"], "sending": p["PRIMARY"]}.get(st, p["TEXT_3"])
-            painter.setFont(self._f(option, 11))
+            painter.setFont(self._f(option, FONT_CAPTION))
             painter.setPen(QColor(color))
             painter.drawText(QRectF(col_r - bw, y2, bw, self.STATUS_H),
                              Qt.AlignRight | Qt.AlignVCenter,
@@ -643,6 +644,15 @@ class TransferPage(QWidget):
                     "peer": t.get("target_id", ""),   # V4.9.7：peer 过滤按 id
                     "title": "、".join(f.get("name", "") for f in files[:2]) + (f" 等 {len(files)} 个" if len(files) > 2 else ""),
                     "subtitle": f"发送给 {t.get('target_name', '')} · {len(files)} 个文件",
+                    # V4.15：结构化字段 + 失败原因（终态可读）
+                    "peer_name": t.get("target_name", ""),
+                    "size_text": human_size(sum(f.get("size", 0) for f in files)),
+                    "time_text": time.strftime(
+                        "%m-%d %H:%M",
+                        time.localtime(t.get("updated", t.get("created", 0)))
+                    )
+                    if t.get("updated", t.get("created", 0)) else "",
+                    "fail_reason": t.get("message", "") or "",
                     "status": t["status"], "raw": t,
                 })
         return rows

@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """qt_pages_settings —— V4.8.0 设置页（飞书式）。
 
 左：分组导航（个人资料 / 接收与传输 / 局域网设备 / 本机信息 / 网络诊断 / 消息与通知 /
@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
 
 import qt_icons
 import qt_theme
-from qt_theme import palette, SP_1, SP_3, SP_4
+from qt_theme import palette, SP_2, SP_1, SP_3, SP_4
 from qt_widgets import (Avatar, button, icon_button, set_tool_icon, Switch, EmptyState, hline,
                         SettingRow, clear_layout, elide, avatar_pixmap, app_logo_pixmap,
                         scroll_area, Combo)
@@ -374,7 +374,11 @@ class SettingsPage(QWidget):
         nm = QLabel(name)
         nm.setObjectName("muted")
         val = QLabel(str(value))
+        # V4.15：IP / 设备 ID / 端口一类的机器值统一等宽，纵向可对齐易读
+        val.setObjectName("dev_ip" if any(k in name for k in
+                        ("IP", "ID", "端口", "地址", "版本", "MAC")) else "muted")
         val.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        val.setWordWrap(True)
         self.hw_grid.addWidget(nm, r, c * 2)
         self.hw_grid.addWidget(val, r, c * 2 + 1)
         self.hw_lbls[name] = val
@@ -438,15 +442,125 @@ class SettingsPage(QWidget):
         row.addWidget(self.detect_btn)
         row.addWidget(self.repair_btn)
         cl.addLayout(row)
+        # V4.15：诊断结果结构化状态卡片（异常项一眼可见，原始文本可展开/复制）
+        tools = QHBoxLayout()
+        tools.setSpacing(8)
+        self.diag_copy_btn = button("复制诊断文本", "ghost", fixed_width=112)
+        self.diag_copy_btn.clicked.connect(self._copy_diag_text)
+        tools.addWidget(self.diag_copy_btn)
+        self.diag_raw_btn = button("查看原始日志", "ghost", fixed_width=112)
+        self.diag_raw_btn.setCheckable(True)
+        self.diag_raw_btn.toggled.connect(self._toggle_diag_raw)
+        tools.addWidget(self.diag_raw_btn)
+        tools.addStretch(1)
+        self.diag_summary = QLabel("尚未检测")
+        self.diag_summary.setObjectName("muted")
+        tools.addWidget(self.diag_summary)
+        cl.addLayout(tools)
+
+        # V4.15：诊断结果直接铺在可滚动的设置页里——此前套了一层 QScrollArea，
+        # 形成「页面滚动 + 卡片滚动」双滚动，最后一组看起来像被裁切
+        self.diag_host = QWidget()
+        self.diag_lay = QVBoxLayout(self.diag_host)
+        self.diag_lay.setContentsMargins(0, 0, 0, 0)
+        self.diag_lay.setSpacing(SP_2)
+        cl.addWidget(self.diag_host)
+
         self.diag_text = QTextEdit()
         self.diag_text.setReadOnly(True)
-        self.diag_text.setMinimumHeight(340)
+        self.diag_text.setMinimumHeight(280)
         self.diag_text.setPlainText(self.be.diagnostic_text)
+        self.diag_text.hide()
         cl.addWidget(self.diag_text)
         l.addStretch(1)
 
+    def _copy_diag_text(self):
+        from PySide6.QtGui import QGuiApplication
+        QGuiApplication.clipboard().setText(self.be.diagnostic_text)
+        self.win.toast("诊断文本已复制")
+
+    def _toggle_diag_raw(self, on: bool):
+        self.diag_text.setVisible(on)
+        self.diag_host.setVisible(not on)
+
+    def _render_diag(self):
+        """按分组渲染状态卡片；异常/警告排在前，便于先看到问题。"""
+        from qt_widgets import clear_layout
+        items = list(getattr(self.be, "diagnostic_items", []) or [])
+        clear_layout(self.diag_lay)
+        if not items:
+            # 未检测时不是一句「尚未检测」，而是列出将要检测的项目，
+            # 让用户在点按钮前就知道覆盖范围（避免空壳页面）
+            hint = QLabel("点击下方「开始检测」检查以下项目（诊断不会修改任何系统设置）：")
+            hint.setObjectName("muted")
+            hint.setWordWrap(True)
+            self.diag_lay.addWidget(hint)
+            c = card("检测范围", "")
+            cl2 = c[1]
+            for g, desc in (("网卡枚举", "本机网卡、网段、广播地址与配置文件类型"),
+                            ("设备发现（UDP）", f"监听端口 {core.DISCOVERY_PORT} 与广播发送是否成功"),
+                            ("Web 传输服务", "本机 HTTP 端口监听状态"),
+                            ("端口占用", "占用端口的进程是否为本程序、是否存在残留 JDrop 进程"),
+                            ("跨设备连通", "到已知设备的 TCP 可达性"),
+                            ("本地存储", "数据目录读写自检"),
+                            ("防火墙", "当前配置的入站规则数量（只读，不修改）")):
+                r = QHBoxLayout()
+                r.setSpacing(8)
+                dot = QLabel("○")
+                dot.setObjectName("diag_dot_warn")
+                lab = QLabel(g)
+                lab.setObjectName("row_title")
+                det = QLabel(desc)
+                det.setObjectName("muted")
+                det.setWordWrap(True)
+                r.addWidget(dot)
+                r.addWidget(lab)
+                r.addWidget(det, 1)
+                cl2.addLayout(r)
+            self.diag_lay.addWidget(c[0])
+            self.diag_summary.setText("等待检测")
+            self.diag_lay.addStretch(1)
+            return
+        order = {"err": 0, "warn": 1, "ok": 2, "info": 3}
+        groups: dict = {}
+        for it in items:
+            groups.setdefault(it["group"], []).append(it)
+        ranked = sorted(groups.items(),
+                        key=lambda kv: min(order.get(x["level"], 3) for x in kv[1]))
+        n_err = sum(1 for x in items if x["level"] == "err")
+        n_warn = sum(1 for x in items if x["level"] == "warn")
+        n_info = sum(1 for x in items if x["level"] == "info")
+        self.diag_summary.setText(
+            f"异常 {n_err} 项 · 注意 {n_warn} 项 · "
+            f"正常 {len(items) - n_err - n_warn - n_info} 项")
+        for gname, rows in ranked:
+            worst = min(rows, key=lambda x: order.get(x["level"], 3))["level"]
+            cw, cl2 = card(gname, "")
+            cw.setObjectName("diagcard")
+            for it in rows:
+                roww = QHBoxLayout()
+                roww.setSpacing(8)
+                dot = QLabel({"ok": "●", "warn": "●", "err": "●"}.get(it["level"], "●"))
+                dot.setObjectName({"ok": "statchip_dot_ok", "warn": "statchip_dot_warn",
+                                   "err": "diag_dot_err"}.get(it["level"], "muted"))
+                lab = QLabel(it["label"])
+                lab.setObjectName("row_title")
+                det = QLabel(it["detail"])
+                det.setObjectName("muted")
+                det.setWordWrap(True)
+                roww.addWidget(dot)
+                roww.addWidget(lab)
+                roww.addWidget(det, 1)
+                cl2.addLayout(roww)
+            self.diag_lay.addWidget(cw)
+        self.diag_lay.addStretch(1)
+
     def update_diagnostic(self):
         self.diag_text.setPlainText(self.be.diagnostic_text)
+        try:
+            self._render_diag()
+        except Exception:
+            pass
         running = self.be.diagnostic_running
         self.detect_btn.setEnabled(not running)
         self.repair_btn.setEnabled(not running)
@@ -558,6 +672,22 @@ class SettingsPage(QWidget):
         ver.setObjectName("muted")
         ver.setAlignment(Qt.AlignCenter)
         cl.addWidget(ver)
+        # V4.15：字体来源如实说明。MiSans 许可要求「在软件中特别注明使用了 MiSans」；
+        # 本程序只在用户本机已安装该字体时启用，不随安装包分发字体文件。
+        try:
+            import qt_theme as _th
+            _fi = _th.font_info()
+            _note = (f"界面字体：{_fi['ui']}（系统已安装字体，未随安装包分发）"
+                     f" · 等宽：{_fi['mono']}")
+            if str(_fi["ui"]).startswith("MiSans"):
+                _note += "　—　依《MiSans 字体知识产权许可协议》在此注明使用"
+        except Exception:
+            _note = "界面字体：系统默认"
+        fl = QLabel(_note)
+        fl.setObjectName("tiny")
+        fl.setAlignment(Qt.AlignCenter)
+        fl.setWordWrap(True)
+        cl.addWidget(fl)
         cr = QLabel("© 2026 小囧同学 · 局域网文件与消息传输")
         cr.setObjectName("tiny")
         cr.setAlignment(Qt.AlignCenter)

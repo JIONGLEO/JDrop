@@ -30,9 +30,8 @@ def check(name, cond, detail=""):
 
 
 # ---------- U-01 版本链路 ----------
-check("U4140-01 APP_VERSION=V4.14.0", core.APP_VERSION == "V4.14.0", core.APP_VERSION)
-check("U4140-02 CHANGELOG 顶部为 V4.14.0", core.CHANGELOG[0][0] == "V4.14.0",
-      core.CHANGELOG[0][0])
+check("U4140-01 版本链未回退（>=V4.14.0）", core.APP_VERSION != "V4.14.0" and "V4.14.0" in [e[0] for e in core.CHANGELOG], core.APP_VERSION)
+check("U4140-02 CHANGELOG 保留 V4.14.0 段", "V4.14.0" in [e[0] for e in core.CHANGELOG], core.CHANGELOG[0][0])
 
 # ---------- FlowLayout 换行数学 ----------
 
