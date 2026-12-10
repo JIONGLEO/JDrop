@@ -804,3 +804,127 @@ class StatusDot(QLabel):
         self.setStyleSheet(f"color: {color};")
         self.setText("●" + ((" " + text) if text else ""))
         self.setToolTip("在线" if online else "离线")
+
+
+# ---------------------------------------------------------------------------
+# V4.14 新增：自适应换行网格 / 信息徽标 / 统计胶囊
+# ---------------------------------------------------------------------------
+class FlowLayout(QLayout):
+    """自适应换行网格：按最小卡宽自动决定列数，窄窗口折行、绝不出现横向滚动条。
+
+    高度随宽度变化（heightForWidth），行内卡片等宽拉伸、等高对齐。
+    用于设备卡片等「一行 N 张、窗口变窄自动换行」的场景。
+    """
+
+    def __init__(self, parent=None, hspace: int = 10, vspace: int = 10,
+                 min_item_w: int = 260):
+        super().__init__(parent)
+        self._items: list = []
+        self._hs, self._vs = hspace, vspace
+        self._min_w = min_item_w
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._do(QRect(0, 0, width, 0), True)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._do(rect, False)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        size = QSize()
+        for it in self._items:
+            size = size.expandedTo(it.minimumSize())
+        m = self.contentsMargins()
+        size += QSize(m.left() + m.right(), m.top() + m.bottom())
+        return size
+
+    def _do(self, rect, test_only: bool) -> int:
+        m = self.contentsMargins()
+        x0 = rect.x() + m.left()
+        avail = rect.right() - m.right() - x0
+        if avail <= 0 or not self._items:
+            return 0
+        cols = max(1, int((avail + self._hs) // (self._min_w + self._hs)))
+        cols = min(cols, len(self._items))
+        cell_w = (avail - self._hs * (cols - 1)) / cols
+        y = rect.y() + m.top()
+        i, n = 0, len(self._items)
+        while i < n:
+            row = self._items[i:i + cols]
+            hmax = 0
+            for k, it in enumerate(row):
+                hh = max(it.sizeHint().height(), it.minimumSize().height())
+                hmax = max(hmax, hh)
+                if not test_only:
+                    it.setGeometry(QRect(int(x0 + k * (cell_w + self._hs)), int(y),
+                                         int(cell_w), hh))
+            y += hmax + self._vs
+            i += cols
+        return int(y - rect.y() - m.top() - self._vs + m.bottom())
+
+
+def chip(text: str, kind: str = "muted") -> QLabel:
+    """小信息徽标（系统/版本/状态标签）。kind: muted/info/ok/warn/danger。"""
+    lb = QLabel(text)
+    lb.setObjectName(f"chip_{kind}")
+    return lb
+
+
+class StatChip(QFrame):
+    """统计胶囊：色点 + 标签 + 数字，可整体点击（跳转/展开/筛选）。
+
+    注意：不能用 QPushButton 承载子布局——QPushButton 的 sizeHint 由样式按
+    文本计算，内嵌 QLabels 时宽度会塌成 34px（文字被裁）。改 QFrame +
+    ClickableFrame 同款 clicked 信号，尺寸由布局正确推导。
+    """
+
+    clicked = Signal()
+
+    def __init__(self, label: str, count: int = 0, dot: str = "info", parent=None):
+        super().__init__(parent)
+        self.setObjectName("statchip")
+        self.setAttribute(Qt.WA_Hover, True)   # 启用 :hover 样式
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 4, 12, 4)
+        lay.setSpacing(6)
+        self._dot = QLabel("●")
+        self._dot.setObjectName(f"statchip_dot_{dot}")
+        self._lb = QLabel(label)
+        self._lb.setObjectName("statchip_text")
+        self._num = QLabel(str(count))
+        self._num.setObjectName("statchip_num")
+        lay.addWidget(self._dot)
+        lay.addWidget(self._lb)
+        lay.addWidget(self._num)
+
+    def set_count(self, n: int):
+        self._num.setText(str(n))
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.rect().contains(e.pos()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(e)

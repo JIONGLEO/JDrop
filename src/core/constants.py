@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """常量、应用元信息、路径、策略与主题模式。"""
 
 import copy
@@ -59,7 +59,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.13.4"
+APP_VERSION = "V4.14.0"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"

@@ -9,7 +9,7 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QSize, QRectF
+from PySide6.QtCore import Qt, QSize, QRectF, QTimer
 from PySide6.QtGui import QIcon, QFont, QPainter, QColor, QBrush, QPen, QGuiApplication
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTextBrowser,
                                QLineEdit, QDialogButtonBox, QScrollArea, QWidget, QFrame,
@@ -23,125 +23,264 @@ from lan_core import APP_NAME, APP_VERSION
 
 
 class ChangelogDialog(QDialog):
+    """V4.14 更新日志 = 现代化版本档案。
+
+    - 时间线保留（圆点 + 连线），每个版本一张独立卡片；
+      当前版本高亮描边 + 「当前版本」徽标，不再是大面积蓝底。
+    - 条目按 新增 / 优化 / 修复 / 调整 分类打标签，标题与描述字号字重分层，
+      长文本自动换行，仅纵向滚动。
+    - 长版本默认折叠（保留 2 条 + 展开全部），顶栏支持版本定位、内容搜索、
+      全部收起；复制保留「复制全部」，另加单版本复制。
+    - 全部配色走 qt_theme objectName 令牌，浅色 / 深色自动正确，无需逐控件刷样式。
+    """
+
+    _FOLD_KEEP = 2          # 折叠态保留条数
+
     def __init__(self, theme: str, parent=None):
         super().__init__(parent)
         self.setObjectName("changelog")
         self._theme = theme
         self.setWindowTitle(f"更新日志 · {APP_NAME}")
-        self.resize(680, 620)
-        self.setMinimumSize(480, 380)
+        self.resize(720, 660)
+        self.setMinimumSize(520, 420)
         self.setWindowIcon(QIcon(app_logo_pixmap(64, self.devicePixelRatioF())))
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 18, 22, 16)
+        lay.setContentsMargins(22, 16, 22, 14)
         lay.setSpacing(10)
+
         head = QHBoxLayout()
+        head.setSpacing(10)
         t = QLabel("更新日志")
         t.setObjectName("h1")
         head.addWidget(t)
         head.addStretch(1)
+        from qt_widgets import SearchBox, Combo
+        self.cl_search = SearchBox("搜索版本内容")
+        self.cl_search.setFixedWidth(180)
+        self.cl_search.textChanged.connect(self._apply_filter)
+        head.addWidget(self.cl_search)
         self.copy_btn = button("复制全部", "soft", icon="copy", fixed_width=104)
         self.copy_btn.clicked.connect(self._copy_all)
         head.addWidget(self.copy_btn)
         lay.addLayout(head)
-        self.sub = QLabel(f"当前版本 {APP_VERSION} · 从 V1.0 到现在的全部迭代")
+
+        self.sub = QLabel(f"当前版本 {APP_VERSION} · 共 {len(core.CHANGELOG)} 个版本迭代")
         self.sub.setObjectName("muted")
         lay.addWidget(self.sub)
+
+        # 工具行：版本快速定位 + 全部收起 / 展开
+        bar = QHBoxLayout()
+        bar.setSpacing(10)
+        self.ver_combo = Combo()
+        self.ver_combo.setMinimumWidth(150)
+        for i, (ver, _date, _items) in enumerate(core.CHANGELOG):
+            self.ver_combo.addItem(("★ " if ver == APP_VERSION else "") + ver)
+        self.ver_combo.currentIndexChanged.connect(self._jump_to)
+        bar.addWidget(self.ver_combo)
+        self.fold_all_btn = button("全部收起", "ghost", fixed_width=96)
+        self.fold_all_btn.clicked.connect(self._toggle_fold_all)
+        bar.addWidget(self.fold_all_btn)
+        self.match_lbl = QLabel("")
+        self.match_lbl.setObjectName("cl_count")
+        bar.addStretch(1)
+        bar.addWidget(self.match_lbl)
+        lay.addLayout(bar)
+
         self.area = QScrollArea()
         self.area.setWidgetResizable(True)
         self.area.setFrameShape(QFrame.NoFrame)
-        # V4.13.4：日志条目自动换行——禁用横向滚动条（此前长条目把卡片撑宽，
-        # 出现左右滚动条，用户需左右滑动才能读完）
         self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.body = QWidget()
         self.body_lay = QVBoxLayout(self.body)
-        self.body_lay.setContentsMargins(2, 0, 10, 0)
+        self.body_lay.setContentsMargins(2, 4, 10, 0)
         self.body_lay.setSpacing(14)
         self.area.setWidget(self.body)
         lay.addWidget(self.area, 1)
+
         row = QHBoxLayout()
         row.addStretch(1)
         b = button("关闭", "default", fixed_width=96)
         b.clicked.connect(self.close)
         row.addWidget(b)
         lay.addLayout(row)
-        self._cards: list = []
-        self._ver_labels: list = []
-        self._date_labels: list = []
-        self._item_labels: list = []
-        self._card_frames: list = []
-        self._dots: list = []
-        self._lines: list = []
+
+        self._cards: list = []       # {wrap, ver, date, rows:[(w, low, tag)], body_lay, expanded, fold_btn}
+        self._all_collapsed = False
         self._build_cards()
-        self.set_theme(theme)
+        self._apply_filter()
 
     # ---------------- 构建 ----------------
-    def _dot(self, color: str) -> QLabel:
+    def _classify(self, line: str) -> tuple[str, str]:
+        s = line.strip().lstrip("*【[ 　")
+        if s.startswith("修复"):
+            return "修复", "cl_tag_fix"
+        if s.startswith(("新增", "支持")):
+            return "新增", "cl_tag_add"
+        if s.startswith(("优化", "统一", "重构", "提速", "调整", "改版", "重做")):
+            return "优化", "cl_tag_opt"
+        return "其他", "cl_tag_other"
+
+    def _dot(self, first: bool) -> QLabel:
         d = QLabel()
         d.setFixedSize(12, 12)
-        d.setStyleSheet(f"background: {color}; border-radius: 6px;")
+        d.setObjectName("cl_dot_cur" if first else "cl_dot")
         return d
 
-    def _line(self, color: str) -> QFrame:
+    def _line(self) -> QFrame:
         f = QFrame()
         f.setFixedWidth(2)
-        f.setStyleSheet(f"background: {color};")
+        f.setObjectName("cl_line")
+        f.setMinimumHeight(1)
         return f
 
     def _build_cards(self):
-        p = palette(self._theme)
         n = len(core.CHANGELOG)
         for idx, (ver, date, items) in enumerate(core.CHANGELOG):
-            row = QGridLayout()
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setHorizontalSpacing(10)
-            dot_color = p["PRIMARY"] if idx == 0 else p["TEXT_3"]
+            first = idx == 0
+            wrap = QWidget()
+            grid = QGridLayout(wrap)
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setHorizontalSpacing(10)
             col0 = QVBoxLayout()
             col0.setSpacing(0)
-            dot = self._dot(dot_color)
-            self._dots.append(dot)
-            col0.addWidget(dot, 0, Qt.AlignHCenter)
+            col0.addWidget(self._dot(first), 0, Qt.AlignHCenter)
             if idx != n - 1:
-                ln = self._line(p["DIVIDER"])
-                ln.setMinimumHeight(1)
-                self._lines.append(ln)
-                col0.addWidget(ln, 1)
-            row.addLayout(col0, 0, 0)
+                col0.addWidget(self._line(), 1)
+            grid.addLayout(col0, 0, 0)
 
             cardw = QFrame()
-            cardw.setObjectName("clcard")
+            cardw.setObjectName("cl_card")
+            if first:
+                cardw.setProperty("cur", "true")
             cl = QVBoxLayout(cardw)
             cl.setContentsMargins(16, 12, 16, 12)
             cl.setSpacing(6)
+
             headw = QHBoxLayout()
+            headw.setSpacing(8)
             v = QLabel(ver)
-            self._ver_labels.append(v)
+            v.setObjectName("cl_ver")
             headw.addWidget(v)
             dt = QLabel(date)
-            self._date_labels.append(dt)
+            dt.setObjectName("cl_date")
             headw.addWidget(dt)
-            if idx == 0:
-                headw.addWidget(self._badge())
+            if first:
+                cb = QLabel("当前版本")
+                cb.setObjectName("cl_cur")
+                headw.addWidget(cb)
             headw.addStretch(1)
+            counts = self._cat_counts(items)
+            cc = QLabel(counts)
+            cc.setObjectName("cl_count")
+            headw.addWidget(cc)
+            cp = button("复制", "ghost", icon="copy", fixed_width=76)
+            cp.clicked.connect(lambda _=False, vv=ver, dd=date, ii=list(items):
+                               self._copy_version(vv, dd, ii))
+            headw.addWidget(cp)
             cl.addLayout(headw)
+
+            blay = QVBoxLayout()
+            blay.setContentsMargins(0, 0, 0, 0)
+            blay.setSpacing(7)
+            rows = []
             for line in items:
-                lb = self._item(line)
-                self._item_labels.append(lb)
-                cl.addWidget(lb)
-            row.addWidget(cardw, 0, 1)
-
-            wrap = QWidget()
-            wrap.setLayout(row)
+                rw = self._item_row(line)
+                blay.addWidget(rw)
+                rows.append((rw, line.lower()))
+            cl.addLayout(blay)
+            fold = None
+            if len(items) > self._FOLD_KEEP + 1:
+                fold = button("", "ghost")
+                fold.setObjectName("cl_fold")
+                fold.setCursor(Qt.PointingHandCursor)
+                fold.clicked.connect(lambda _=False, i=idx: self._toggle_fold(i))
+                cl.addWidget(fold)
+            grid.addWidget(cardw, 0, 1)
             self.body_lay.addWidget(wrap)
-            self._card_frames.append(cardw)
+            self._cards.append({"wrap": wrap, "rows": rows, "blay": blay,
+                                "fold": fold, "expanded": not (fold is not None),
+                                "total": len(items)})
         self.body_lay.addStretch(1)
+        for i in range(len(self._cards)):
+            self._sync_fold(i)
 
-    def _badge(self) -> QLabel:
-        return QLabel("当前版本")   # 样式由 set_theme 统一刷新
+    def _cat_counts(self, items: list) -> str:
+        c = {"新增": 0, "优化": 0, "修复": 0, "其他": 0, "调整": 0}
+        for it in items:
+            cat, _ = self._classify(it)
+            c[cat] = c.get(cat, 0) + 1
+        parts = [f"{k}{v}" for k, v in (("新增", c["新增"]), ("优化", c["优化"] + c["调整"]),
+                                        ("修复", c["修复"]), ("其他", c["其他"])) if v]
+        return " · ".join(parts)
 
-    def _item(self, line: str) -> QLabel:
-        lb = QLabel(f"● {line}")   # 样式由 set_theme 统一刷新
-        lb.setWordWrap(True)       # V4.13.4：长条目自动换行，纵向滚动阅读
-        return lb
+    def _item_row(self, line: str) -> QWidget:
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(8)
+        cat, obj = self._classify(line)
+        tag = QLabel(cat)
+        tag.setObjectName(obj)
+        tag.setFixedWidth(34)
+        tag.setAlignment(Qt.AlignCenter)
+        txt = QLabel(line)
+        txt.setObjectName("cl_item")
+        txt.setWordWrap(True)
+        txt.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        h.addWidget(tag, 0, Qt.AlignTop)
+        h.addWidget(txt, 1)
+        return w
+
+    # ---------------- 折叠 / 搜索 / 定位 / 复制 ----------------
+    def _toggle_fold(self, i: int):
+        c = self._cards[i]
+        c["expanded"] = not c["expanded"]
+        self._sync_fold(i)
+
+    def _sync_fold(self, i: int):
+        c = self._cards[i]
+        exp = c["expanded"] or c["fold"] is None
+        for j, (w, _low) in enumerate(c["rows"]):
+            if exp:
+                w.setVisible(not w.property("hidden_by_search"))
+            else:
+                w.setVisible(j < self._FOLD_KEEP and not w.property("hidden_by_search"))
+        if c["fold"] is not None:
+            rest = max(0, c["total"] - self._FOLD_KEEP)
+            c["fold"].setText("收起 ▴" if exp else f"展开全部 {c['total']} 条（还有 {rest} 条）")
+
+    def _toggle_fold_all(self):
+        self._all_collapsed = not self._all_collapsed
+        for i in range(len(self._cards)):
+            self._cards[i]["expanded"] = not self._all_collapsed
+            self._sync_fold(i)
+        self.fold_all_btn.setText("全部展开" if self._all_collapsed else "全部收起")
+
+    def _apply_filter(self):
+        kw = self.cl_search.text().strip().lower()
+        hits = 0
+        for i, c in enumerate(self._cards):
+            any_show = False
+            for w, low in c["rows"]:
+                show = (not kw) or kw in low
+                w.setProperty("hidden_by_search", not show)
+                any_show = any_show or show
+            c["wrap"].setVisible(any_show)
+            if any_show:
+                hits += 1
+                if kw:
+                    c["expanded"] = True
+            self._sync_fold(i)
+        self.match_lbl.setText(f"匹配 {hits} 个版本" if kw else "")
+
+    def _jump_to(self, i: int):
+        if i < 0 or i >= len(self._cards):
+            return
+        c = self._cards[i]
+        c["expanded"] = True
+        self._sync_fold(i)
+        QTimer.singleShot(0, lambda: self.area.verticalScrollBar().setValue(
+            max(0, c["wrap"].y() - 8)))
 
     def _copy_all(self):
         lines = []
@@ -149,51 +288,28 @@ class ChangelogDialog(QDialog):
             lines.append(f"{ver} ({date})")
             lines.extend(f"  · {i}" for i in items)
         QGuiApplication.clipboard().setText("\n".join(lines))
-        self.copy_btn.setText("已复制")
+        self.copy_btn.setText("已复制 ✓")
 
-    # ---------------- 主题 ----------------
+    def _copy_version(self, ver: str, date: str, items: list):
+        lines = [f"{ver} ({date})"] + [f"  · {i}" for i in items]
+        QGuiApplication.clipboard().setText("\n".join(lines))
+        self.sub.setText(f"已复制 {ver} 的全部内容")
+
+    # ---------------- 主题 / 按键 ----------------
     def set_theme(self, theme: str):
-        """仅刷新配色令牌，不重建卡片（滚动位置保留）。"""
+        """配色已全部收进 build_qss 的 objectName 令牌，主题切换由应用级
+        样式表统一重刷，这里只需记录主题名（供重建/弹层文案用）。"""
         self._theme = theme
-        p = palette(theme)
-        self.setStyleSheet(f"QDialog#changelog {{ background: {p['BG']}; }}")
-        for i, (ver, date, items) in enumerate(core.CHANGELOG):
-            first = i == 0
-            self._dots[i].setStyleSheet(
-                f"background: {p['PRIMARY'] if first else p['TEXT_3']}; border-radius: 6px;")
-            if i < len(self._lines):
-                self._lines[i].setStyleSheet(f"background: {p['DIVIDER']};")
-            self._card_frames[i].setStyleSheet(
-                f"QFrame#clcard {{ background: {p['CARD']}; border: 1px solid {p['BORDER']}; "
-                f"border-radius: 10px; }}")
-            self._ver_labels[i].setStyleSheet(
-                f"font-size: 17px; font-weight: 700; color: {p['PRIMARY']};")
-            self._date_labels[i].setStyleSheet(
-                f"color: {p['TEXT_2']}; font-size: 12px;")
-        for lb in self._item_labels:
-            line = lb.text()[2:]
-            color = p["PRIMARY"]
-            for pre, c in (("修复", p["WARNING"]), ("优化", p["SUCCESS"]),
-                           ("新增", p["SUCCESS"])):
-                if line.startswith(pre):
-                    color = c
-                    break
-            lb.setStyleSheet(
-                f"color: {p['TEXT']}; font-size: 13px; padding-left: 6px;")
-            # 着色点单独画：直接重设整行（● 与文字同色系主色，正文保持 TEXT）
-            lb.setText(f"● {line}")
-        # 徽标（当前版本）
-        for lb in self.body.findChildren(QLabel):
-            if lb.text() == "当前版本":
-                lb.setStyleSheet(
-                    f"background: {p['PRIMARY']}; color: #FFFFFF; font-size: 11px; "
-                    f"font-weight: 600; border-radius: 4px; padding: 2px 8px;")
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape:
+            if self.cl_search.hasFocus():
+                self.cl_search.clearFocus()
+                return
             self.close()
             return
         super().keyPressEvent(e)
+
 
 def confirm(parent, title: str, text: str, ok_text: str = "确定", cancel_text: str = "取消",
             danger: bool = False, theme: str = "light") -> bool:

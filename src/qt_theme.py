@@ -229,6 +229,11 @@ def build_qss(p: dict) -> str:
     f = FONT_UI
     _chev = _arrow_png(p["TEXT_2"]).replace("\\", "/")
     _chev_h = _arrow_png(p["PRIMARY"]).replace("\\", "/")
+    _dark = p["NAME"] == "dark"
+    # 深色主题下 soft 徽标文字提亮（PRIMARY/SUCCESS/WARNING 直接放深色 soft 底上偏闷）
+    soft_txt = (p["PRIMARY_SOFT"], "#8FB4FF" if _dark else p["PRIMARY"],
+                p["SUCCESS_SOFT"], "#63D08D" if _dark else p["SUCCESS"],
+                p["WARNING_SOFT"], "#F5B971" if _dark else p["WARNING"])
     return f"""
 /* ===== 基础 ===== */
 QWidget {{ font-family: "{f}"; font-size: {FONT_BASE}px; color: {p['TEXT']}; }}
@@ -250,7 +255,8 @@ QLabel#sec_chevron {{ color: {p['TEXT_2']}; font-size: {FONT_BASE}px; background
 QLabel#sec_badge {{ color: {p['PRIMARY']}; background: {p['PRIMARY_SOFT']}; font-size: {FONT_XS}px; font-weight: 600; border-radius: 9px; padding: 1px 8px; border: none; }}
 QLabel#device_name {{ color: {p['TEXT']}; font-size: {FONT_BASE}px; font-weight: 600; }}
 QLabel#device_meta {{ color: {p['TEXT_2']}; font-size: {FONT_XS}px; }}
-QLabel#qr_surface {{ background: #FFFFFF; border-radius: {R_MD}px; }}
+QLabel#qr_surface {{ background: #FFFFFF; border-radius: {R_MD}px; }}
+
 QFrame#dropzone {{ background: {p['CARD']}; border: 1.5px dashed {p['BORDER']}; border-radius: {R_LG}px; }}
 QFrame#qrcard {{ background: {p['CARD']}; border: 1px solid {p['BORDER']}; border-radius: {R_LG}px; }}
 QFrame#mebar {{ background: {p['CARD']}; border: 1px solid {p['BORDER']}; border-radius: {R_MD}px; }}
@@ -260,7 +266,8 @@ QFrame#reqcard {{ background: {p['CARD']}; border: 1px solid {p['PRIMARY']}; bor
 QFrame#reqcard[accent="warn"] {{ border-color: {p['WARNING']}; }}
 QLabel#warning {{ color: {p['WARNING']}; }}
 QLabel#dev_mark {{ color: {p['TEXT_2']}; }}
-QFrame#devrow[selected="true"] QLabel#dev_mark {{ color: {p['PRIMARY']}; }}
+QFrame#devrow[selected="true"] QLabel#dev_mark {{ color: {p['PRIMARY']}; }}
+
 QLabel#device_name[offline="true"] {{ color: {p['TEXT_2']}; }}
 QLineEdit#msg_date {{ background: {p['INPUT']}; color: {p['TEXT']}; border: 1px solid {p['BORDER_STRONG']}; border-radius: 9px; padding: 6px 12px; min-height: 20px; }}
 QLineEdit#msg_date:hover {{ border-color: {p['PRIMARY']}; }}
@@ -452,6 +459,65 @@ QLabel#pill_info {{ background: {p['PRIMARY_SOFT']}; color: {p['PRIMARY']}; bord
     padding: 1px 7px; font-size: 11px; }}
 QLabel#pill_muted {{ background: {p['HOVER']}; color: {p['TEXT_2']}; border-radius: 4px;
     padding: 1px 7px; font-size: 11px; }}
+
+/* ===== V4.14 信息徽标 chip / 统计胶囊 / 设备卡片 ===== */
+QLabel#chip_muted {{ background: {p['HOVER']}; color: {p['TEXT_2']}; border-radius: 4px;
+    padding: 1px 7px; font-size: {FONT_XS}px; }}
+QLabel#chip_info {{ background: {soft_txt[0]}; color: {soft_txt[1]}; border-radius: 4px;
+    padding: 1px 7px; font-size: {FONT_XS}px; font-weight: 600; }}
+QLabel#chip_ok {{ background: {soft_txt[2]}; color: {soft_txt[3]}; border-radius: 4px;
+    padding: 1px 7px; font-size: {FONT_XS}px; font-weight: 600; }}
+QLabel#chip_warn {{ background: {soft_txt[4]}; color: {soft_txt[5]}; border-radius: 4px;
+    padding: 1px 7px; font-size: {FONT_XS}px; font-weight: 600; }}
+QLabel#chip_danger {{ background: {p['DANGER_SOFT']}; color: {p['DANGER']}; border-radius: 4px;
+    padding: 1px 7px; font-size: {FONT_XS}px; font-weight: 600; }}
+QFrame#statchip {{ background: {p['CARD']}; border: 1px solid {p['BORDER']};
+    border-radius: 14px; }}
+QFrame#statchip:hover {{ border-color: {p['PRIMARY']}; background: {p['PRIMARY_SOFT']}; }}
+QLabel#statchip_text {{ color: {p['TEXT_2']}; font-size: {FONT_SM}px; background: transparent;
+    border: none; }}
+QLabel#statchip_num {{ color: {p['TEXT']}; font-size: {FONT_SM}px; font-weight: 700;
+    background: transparent; border: none; }}
+QLabel#statchip_dot_info {{ color: {p['PRIMARY']}; font-size: 9px; background: transparent; border: none; }}
+QLabel#statchip_dot_ok {{ color: {p['SUCCESS']}; font-size: 9px; background: transparent; border: none; }}
+QLabel#statchip_dot_warn {{ color: {p['WARNING']}; font-size: 9px; background: transparent; border: none; }}
+QLabel#statchip_dot_muted {{ color: {p['TEXT_3']}; font-size: 9px; background: transparent; border: none; }}
+QFrame#devcard {{ background: {p['CARD']}; border: 1px solid {p['BORDER']};
+    border-radius: {R_LG}px; }}
+QFrame#devcard:hover {{ border-color: {p['PRIMARY']}; }}
+QFrame#devcard_off {{ background: {p['CARD_ALT']}; border: 1px dashed {p['BORDER_STRONG']};
+    border-radius: {R_LG}px; }}
+QLabel#dev_title {{ color: {p['TEXT']}; font-size: {FONT_BASE}px; font-weight: 600; }}
+QLabel#dev_title[offline="true"] {{ color: {p['TEXT_2']}; }}
+QLabel#dev_meta {{ color: {p['TEXT_2']}; font-size: {FONT_XS}px; }}
+QLabel#dev_ip {{ color: {p['TEXT_2']}; font-size: {FONT_XS}px;
+    font-family: "{FONT_MONO}"; }}
+
+/* ===== V4.14 更新日志（版本档案卡片） ===== */
+QLabel#cl_dot {{ background: {'#6A7078' if _dark else p['TEXT_DISABLED']}; border-radius: 6px; }}
+QLabel#cl_dot_cur {{ background: {p['PRIMARY']}; border-radius: 6px; }}
+QFrame#cl_line {{ background: {'#3A3F46' if _dark else p['DIVIDER']}; border: none; }}
+QFrame#cl_card {{ background: {p['CARD']}; border: 1px solid {p['BORDER']};
+    border-radius: {R_MD}px; }}
+QFrame#cl_card[cur="true"] {{ border: 1.5px solid {p['PRIMARY']}; }}
+QLabel#cl_ver {{ font-size: 17px; font-weight: 700; color: {p['TEXT']}; }}
+QLabel#cl_date {{ font-size: {FONT_XS}px; color: {'#9AA1AA' if _dark else p['TEXT_3']}; }}
+QLabel#cl_cur {{ background: {p['PRIMARY_SOFT']}; color: {soft_txt[1]}; font-size: {FONT_XS}px;
+    font-weight: 700; border-radius: 4px; padding: 2px 8px; }}
+QLabel#cl_item {{ color: {p['TEXT']}; font-size: {FONT_BASE}px; }}
+QLabel#cl_tag_add {{ background: {soft_txt[2]}; color: {soft_txt[3]}; border-radius: 4px;
+    padding: 1px 6px; font-size: {FONT_XS}px; font-weight: 600; }}
+QLabel#cl_tag_opt {{ background: {soft_txt[0]}; color: {soft_txt[1]}; border-radius: 4px;
+    padding: 1px 6px; font-size: {FONT_XS}px; font-weight: 600; }}
+QLabel#cl_tag_fix {{ background: {p['WARNING_SOFT']}; color: {soft_txt[5]}; border-radius: 4px;
+    padding: 1px 6px; font-size: {FONT_XS}px; font-weight: 600; }}
+QLabel#cl_tag_other {{ background: {p['HOVER']}; color: {p['TEXT_2']}; border-radius: 4px;
+    padding: 1px 6px; font-size: {FONT_XS}px; }}
+QPushButton#cl_fold {{ background: transparent; border: none; color: {soft_txt[1]};
+    font-size: {FONT_SM}px; padding: 2px 4px; text-align: left; }}
+QPushButton#cl_fold:hover {{ color: {p['PRIMARY']}; background: {p['PRIMARY_SOFT']};
+    border-radius: 6px; }}
+QLabel#cl_count {{ color: {'#9AA1AA' if _dark else p['TEXT_3']}; font-size: {FONT_XS}px; }}
 """
 
 

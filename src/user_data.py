@@ -19,6 +19,12 @@ FILES = (
 
 
 def data_dir():
+    # V4.14：开发/测试隔离开关——设置 JDROP_DATA_DIR 后全部数据读写落到该目录。
+    # 背景：UI 截图工装若只改模块常量（lan_core.MESSAGES_PATH 等）无法覆盖
+    # core/constants.py 在导入期已绑定的路径，曾把演示数据写进真实用户数据。
+    override = os.environ.get("JDROP_DATA_DIR")
+    if override:
+        return Path(override)
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "XiaoJiong" / "LANDrop"
     home = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
