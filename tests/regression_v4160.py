@@ -35,8 +35,8 @@ check("R01 APP_VERSION >= V4.16",
       core.APP_VERSION)
 check("R02 CHANGELOG 含 V4.16 条目", "V4.16" in [e[0] for e in core.CHANGELOG], core.CHANGELOG[0][0])
 check("R03 版本链文件已切 >= 4.16.0.0",
-      ('5.0.0.0' in Path(str(Path(__file__).resolve().parents[1] / "src/single_instance.py")).read_text(encoding="utf-8-sig"))
-      or ('4.16.0.0' in Path(str(Path(__file__).resolve().parents[1] / "src/single_instance.py")).read_text(encoding="utf-8-sig")))
+      any(v in Path(str(Path(__file__).resolve().parents[1] / "src/single_instance.py")).read_text(encoding="utf-8-sig")
+          for v in ("5.0.1.0", "5.0.0.0", "4.16.0.0")))
 
 # ============ B. 记录页两级导航结构 ============
 th.init_fonts(app)
@@ -52,7 +52,7 @@ check("R04 二级页签不再含 messages", "messages" not in dict(tp.TABS), tp.
 check("R05 一级页签为 文件/消息", [k for k, _ in tp.PRIMARY] == ["files", "messages"], tp.PRIMARY)
 check("R06 初始模式=files", tp._mode == "files")
 check("R07 文件模式下二级页签可见、筛选条隐藏",
-      not tp.seg.isHidden() and tp.filter_bar.isHidden())
+      not tp.chip_row.isHidden() and tp.filter_bar.isHidden())
 
 # 一级页签计数存在
 tp.refresh()
@@ -74,7 +74,7 @@ app.processEvents()
 check("R10 无消息时空态可见（stack=3 未被覆盖）", tp.stack.currentIndex() == 3,
       f"idx={tp.stack.currentIndex()}")
 check("R11 消息模式二级页签隐藏、筛选条可见",
-      tp.seg.isHidden() and not tp.filter_bar.isHidden())
+      tp.chip_row.isHidden() and not tp.filter_bar.isHidden())
 
 # 注入两条文字消息 → 应渲染时间线（stack=2），且消息数>0
 be.messages.store["conversations"] = {
@@ -102,7 +102,7 @@ check("R14 切到消息页即标记已读",
 # 切回文件模式
 tp.switch_primary("files")
 app.processEvents()
-check("R15 切回文件模式二级页签再现", not tp.seg.isHidden() and tp.filter_bar.isHidden())
+check("R15 切回文件模式二级页签再现", not tp.chip_row.isHidden() and tp.filter_bar.isHidden())
 
 # ============ D. 发送记录按 ts_epoch 排序 ============
 save_json_atomic(SENT_RECORDS_PATH, [

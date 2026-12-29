@@ -296,24 +296,25 @@ class TaskModel(QAbstractListModel):
 
 
 class TaskDelegate(QStyledItemDelegate):
-    """行内操作按钮（打开 / 目录 / 暂停 / 取消 / 重试）由 Delegate 自绘并处理点击，
-    点击通过 Signal 回传 row 与 action。"""
-    ROW_H = 84
-    ROW_H_ACTIVE = 116  # V4.9.4：传输中行加高，进度条独占一行，不再压副标题
-    action = Signal(object, str)
-    toggle = Signal(object)  # V4.9.3 勾选切换
+    """V5.0.1 记录行全新设计：左侧「类型图标磁贴」（按收/发/失败/传输着色），
+    中间标题 + 元信息 + 备注/失败原因，右上状态胶囊、右下操作按钮；传输中行带进度条。
+    悬停整行高亮，未读在磁贴角标显示。行内按钮点击经 action Signal 回传，勾选经 toggle。
+    绘制几何与命中测试严格共用同一套 rect，杜绝点不中/误触。"""
 
-    # 按钮区域定义：每个按钮宽 76，高 28，右侧内边距 16，间距 6
-    BTN_W, BTN_H, BTN_GAP = 76, 28, 6
-    CHECK_X = 14  # 勾选框圆心 x（相对行左）
+    ROW_H = 88
+    ROW_H_ACTIVE = 122
+    action = Signal(object, str)
+    toggle = Signal(object)
+
+    PAD = 16
+    TILE = 46
+    CHK = 24          # 勾选槽宽
+    GAP = 14          # 磁贴与文字间距
+    BTN_W, BTN_H, BTN_GAP = 74, 30, 8
+
     checkable = True  # 由页面按 tab 切换
 
-    def sizeHint(self, opt, idx):
-        r = idx.data(Qt.UserRole) if idx.isValid() else None
-        if r and r.get("kind") == "active":
-            return QSize(600, self.ROW_H_ACTIVE)
-        return QSize(600, self.ROW_H)
-
+    # ---------- 按钮集合 ----------
     def _buttons_for(self, r) -> list:
         kind = r.get("kind")
         if kind == "active":
@@ -324,7 +325,6 @@ class TaskDelegate(QStyledItemDelegate):
                 btns.append(("cancel", "取消"))
             return btns
         if kind in ("received", "sent"):
-            # V4.9.2：三选项——打开文件 / 打开文件夹 / 删除记录（移除复制路径/标为已读）
             btns = []
             if r.get("path") and not r.get("missing"):
                 btns.append(("open", "打开文件"))
@@ -335,25 +335,49 @@ class TaskDelegate(QStyledItemDelegate):
             return [("retry", "重试")] if r.get("direction") == "send" and r.get("status") == "失败" else []
         return []
 
-    def _hit_button(self, r, pos, rect):
+    # ---------- 共用几何 ----------
+    def _check_rect(self, rect):
+        return QRectF(rect.left() + self.PAD - 2, rect.center().y() - 11, 24, 24)
+
+    def _tile_rect(self, r, rect):
+        x = rect.left() + self.PAD + (self.CHK if self.checkable else 0)
+        y = rect.top() + (self.PAD if r.get("kind") == "active" else (rect.height() - self.TILE) // 2)
+        return QRectF(x, y, self.TILE, self.TILE)
+
+    def _btn_rects(self, r, rect):
         btns = self._buttons_for(r)
         if not btns:
-            return None
-        x = rect.right() - 16
-        for key, _ in reversed(btns):
-            x -= self.BTN_W
-            # V4.9.5：热区与绘制几何统一（旧实现绘制 +10px 而热区不偏移，
-            # 点按钮下半部无反应、点上方空白却误触删除/重试）
-            if QRectF(x, rect.center().y() - self.BTN_H / 2 + 10,
-                      self.BTN_W, self.BTN_H).contains(pos):
+            return []
+        n = len(btns)
+        total = n * self.BTN_W + (n - 1) * self.BTN_GAP
+        x0 = rect.right() - self.PAD - total
+        cy = rect.bottom() - self.PAD - self.BTN_H if r.get("kind") != "active" \
+            else rect.center().y() - self.BTN_H // 2
+        out = []
+        for i, (key, label) in enumerate(btns):
+            out.append((key, label, QRectF(x0 + i * (self.BTN_W + self.BTN_GAP), cy,
+                                            self.BTN_W, self.BTN_H)))
+        return out
+
+    def _text_x(self, r, rect):
+        return self._tile_rect(r, rect).right() + self.GAP
+
+    def _text_w(self, r, rect):
+        btns = self._btn_rects(r, rect)
+        reserve = (rect.right() - self.PAD - btns[0][2].left()) if btns else 150
+        return max(140, int(rect.right() - self.PAD - reserve - self._text_x(r, rect)))
+
+    # ---------- 命中测试 ----------
+    def _hit_button(self, r, pos, rect):
+        for key, _label, br in self._btn_rects(r, rect):
+            if br.contains(pos):
                 return key
-            x -= self.BTN_GAP
         return None
 
     def _hit_check(self, r, pos, rect):
         if not (self.checkable and r.get("kind") in ("received", "sent", "failed")):
             return False
-        return QRectF(rect.left() + 2, rect.center().y() - 11, 24, 22).contains(pos)
+        return self._check_rect(rect).contains(pos)
 
     def editorEvent(self, event, model, opt, idx):
         r = idx.data(Qt.UserRole)
@@ -367,7 +391,6 @@ class TaskDelegate(QStyledItemDelegate):
             if key:
                 self.action.emit(r, key)
                 return True
-            # 整行左键：打开（仅历史类）
             if r.get("kind") in ("received", "sent") and r.get("path") and not r.get("missing"):
                 self.action.emit(r, "open")
                 return True
@@ -376,11 +399,26 @@ class TaskDelegate(QStyledItemDelegate):
                 self.action.emit(r, "open")
                 return True
         elif event.type() == QEvent.MouseButtonPress and event.button() == Qt.RightButton:
-            key = self._hit_button(r, event.position(), opt.rect)
-            if key is None:
+            if self._hit_button(r, event.position(), opt.rect) is None:
                 self.action.emit(r, "menu")
                 return True
         return False
+
+    def sizeHint(self, opt, idx):
+        r = idx.data(Qt.UserRole) if idx.isValid() else None
+        return QSize(600, self.ROW_H_ACTIVE if (r and r.get("kind") == "active") else self.ROW_H)
+
+    def _tile_colors(self, r, p):
+        kind = r.get("kind")
+        if kind == "received":
+            return p["SUCCESS_SOFT"], p["SUCCESS"], "download"
+        if kind == "sent":
+            return p["PRIMARY_SOFT"], p["PRIMARY"], "upload"
+        if kind == "failed":
+            return p["DANGER_SOFT"], p["DANGER"], "alert"
+        # active
+        ic = "upload" if r.get("direction") == "send" else "download"
+        return p["PRIMARY_SOFT"], p["PRIMARY"], ic
 
     def paint(self, q, opt, idx):
         r = idx.data(Qt.UserRole)
@@ -390,134 +428,136 @@ class TaskDelegate(QStyledItemDelegate):
         dpr = _dpr(opt)
         q.save()
         q.setRenderHint(QPainter.Antialiasing, True)
-        rect = opt.rect.adjusted(0, 4, 0, -4)
-        q.setBrush(QBrush(QColor(p["CARD"])))
-        q.setPen(QPen(QColor(p["BORDER"]), 1))
-        q.drawRoundedRect(QRectF(rect), 10, 10)
-        # V4.9.3 勾选框（仅历史类：received/sent/failed）
+        rect = opt.rect.adjusted(2, 4, -2, -4)
+        hover = bool(opt.state & QStyle.State_MouseOver)
         sel_on = bool(r.get("_sel"))
+        # 卡片
+        q.setBrush(QBrush(QColor(p["HOVER"] if hover else p["CARD"])))
+        q.setPen(QPen(QColor(p["BORDER_STRONG"] if sel_on else p["BORDER"]), 1))
+        q.drawRoundedRect(QRectF(rect), 12, 12)
+
+        # 勾选框
         if self.checkable and r.get("kind") in ("received", "sent", "failed"):
-            cx, cy = rect.left() + 14, rect.center().y()
+            cr = self._check_rect(rect)
+            ccx, ccy = cr.center().x(), cr.center().y()
             if sel_on:
                 q.setBrush(QBrush(QColor(p["PRIMARY"])))
                 q.setPen(Qt.NoPen)
-                q.drawEllipse(QPointF(cx, cy), 7, 7)
+                q.drawEllipse(QPointF(ccx, ccy), 9, 9)
                 q.setPen(QPen(QColor(p["TEXT_ON_PRIMARY"]), 2))
-                q.drawLine(QPointF(cx - 3.5, cy), QPointF(cx - 1, cy + 2.5))
-                q.drawLine(QPointF(cx - 1, cy + 2.5), QPointF(cx + 3.5, cy - 2.5))
+                q.drawLine(QPointF(ccx - 4, ccy), QPointF(ccx - 1, ccy + 3))
+                q.drawLine(QPointF(ccx - 1, ccy + 3), QPointF(ccx + 4, ccy - 3))
             else:
                 q.setBrush(Qt.NoBrush)
-                q.setPen(QPen(QColor(p["BORDER_STRONG"]), 1.5))
-                q.drawEllipse(QPointF(cx, cy), 7, 7)
-            rect = rect.adjusted(22, 0, 0, 0)  # 内容右移让出勾选框
-        # 图标
-        ic_name = qt_icons.file_icon_name(r.get("title", "")) if r.get("kind") != "active" else (
-            "upload" if r.get("direction") == "send" else "download")
-        ic = qt_icons.icon_pixmap(ic_name, p["PRIMARY"] if r.get("kind") == "active" else p["TEXT_2"], 20, dpr)
-        ix, iy = rect.left() + 16, rect.top() + 16
-        q.drawPixmap(ix, iy, ic)
-        # 标题
-        tx = ix + 20 + 10
+                q.setPen(QPen(QColor(p["BORDER_STRONG"]), 1.6))
+                q.drawEllipse(QPointF(ccx, ccy), 9, 9)
+
+        # 磁贴
+        tr = self._tile_rect(r, rect)
+        bg, fg, ic_name = self._tile_colors(r, p)
+        if r.get("kind") != "active":
+            ic_name = qt_icons.file_icon_name(r.get("title", "")) or ic_name
+        q.setBrush(QBrush(QColor(bg)))
+        q.setPen(Qt.NoPen)
+        q.drawRoundedRect(tr, 12, 12)
+        ic = qt_icons.icon_pixmap(ic_name, fg, 22, dpr)
+        q.drawPixmap(QRectF(tr.center().x() - 11, tr.center().y() - 11, 22, 22),
+                     ic, QRectF(0, 0, ic.width(), ic.height()))
+        # 未读点（磁贴右上）
+        if r.get("unread"):
+            q.setBrush(QBrush(QColor(p["BADGE"])))
+            q.setPen(QPen(QColor(p["CARD"]), 2))
+            q.drawEllipse(QPointF(tr.right() - 3, tr.top() + 3), 5, 5)
+
+        # 文本列
+        tx = self._text_x(r, rect)
+        text_w = self._text_w(r, rect)
+        ty = rect.top() + 14
         f_t = ft_font(FONT_BODY, W_SEMI)
         q.setFont(f_t)
         q.setPen(QPen(QColor(p["TEXT"] if not r.get("missing") else p["TEXT_3"])))
         title = r.get("title", "") + ("（文件已缺失）" if r.get("missing") else "")
-        # V4.15：标题/副标题宽度随窗口自适应（此前固定 420/520，宽窗口右侧大片空白）
-        btns = self._buttons_for(r)
-        reserve = 16 + (len(btns) * self.BTN_W + max(0, len(btns) - 1) * self.BTN_GAP) if btns else 150
-        text_w = max(160, int(rect.right() - tx - reserve))
-        q.drawText(QRectF(tx, rect.top() + 14, text_w, 20), Qt.AlignLeft | Qt.AlignVCenter,
+        q.drawText(QRectF(tx, ty, text_w, 22), Qt.AlignLeft | Qt.AlignVCenter,
                    elide(title, text_w, f_t))
-        # 未读点
-        if r.get("unread"):
-            q.setBrush(QBrush(QColor(p["BADGE"])))
-            q.setPen(Qt.NoPen)
-            q.drawEllipse(QPointF(tx - 6, rect.top() + 24), 3, 3)
-        # 副标题（结构化：优先用字段拼装，缺字段回退 subtitle 原文）
+        # 元信息
         f_s = ft_font(FONT_AUX)
         q.setFont(f_s)
-        q.setPen(QPen(QColor(p["TEXT_3"])))
-        sub = r.get("subtitle", "")
-        lead = ("来自 " + r["peer_name"]) if r.get("peer_name") and r.get("kind") == "received" \
-            else (("发给 " + r["peer_name"]) if r.get("peer_name") and r.get("kind") == "sent" else r.get("peer_name", ""))
+        q.setPen(QPen(QColor(p["TEXT_2"])))
+        lead = r.get("peer_name", "")
+        if lead and r.get("kind") == "received":
+            lead = "来自 " + lead
+        elif lead and r.get("kind") == "sent":
+            lead = "发给 " + lead
         parts = [x for x in (lead, r.get("size_text"), r.get("time_text")) if x]
-        if parts:
-            sub = "  ·  ".join(parts) + ("  ·  " + r.get("note_text", "") if r.get("note_text") else "")
-        full_w = max(160, int(rect.right() - tx - 18))
-        q.drawText(QRectF(tx, rect.top() + 36, full_w, 18), Qt.AlignLeft | Qt.AlignVCenter,
-                   elide(sub, full_w, f_s))
-        # 失败原因独立成行（V4.15：终态与原因一眼可读）
-        reason = str(r.get("fail_reason") or "")
-        if reason and r.get("kind") == "failed":
-            f_r = ft_font(FONT_CAPTION)
-            q.setFont(f_r)
-            q.setPen(QPen(QColor(p["DANGER"])))
-            q.drawText(QRectF(tx, rect.top() + 55, full_w, 16),
-                       Qt.AlignLeft | Qt.AlignVCenter,
-                       elide("失败原因：" + reason, full_w, f_r))
-        # 进度条（active）——V4.9.4：独占第三行，右侧显示百分比与速度
+        sub = "  ·  ".join(parts) if parts else r.get("subtitle", "")
+        q.drawText(QRectF(tx, ty + 24, text_w, 18), Qt.AlignLeft | Qt.AlignVCenter,
+                   elide(sub, text_w, f_s))
+
+        # 状态胶囊（右上）
+        st = r.get("status", "")
+        if st:
+            pill = qt_theme.status_pill(st, p)
+            color = {"pill_ok": p["SUCCESS"], "pill_err": p["DANGER"],
+                     "pill_warn": p["WARNING"], "pill_info": p["PRIMARY"]}.get(pill, p["TEXT_2"])
+            bgp = {"pill_ok": p["SUCCESS_SOFT"], "pill_err": p["DANGER_SOFT"],
+                   "pill_warn": p["WARNING_SOFT"], "pill_info": p["PRIMARY_SOFT"]}.get(pill, p["HOVER"])
+            f_st = ft_font(FONT_CAPTION)
+            q.setFont(f_st)
+            fm = QFontMetrics(f_st)
+            pw = fm.horizontalAdvance(st) + 16
+            px = rect.right() - self.PAD - pw
+            q.setBrush(QBrush(QColor(bgp)))
+            q.setPen(Qt.NoPen)
+            q.drawRoundedRect(QRectF(px, rect.top() + 14, pw, 22), 6, 6)
+            q.setPen(QPen(QColor(color)))
+            q.drawText(QRectF(px, rect.top() + 14, pw, 22), Qt.AlignCenter, st)
+
+        # 备注 / 失败原因（第三行）
+        third = ""
+        if r.get("kind") == "failed" and r.get("fail_reason"):
+            third = "失败原因：" + str(r["fail_reason"])
+        elif r.get("note_text"):
+            third = "备注：" + str(r["note_text"])
+        if third:
+            f_n = ft_font(FONT_CAPTION)
+            q.setFont(f_n)
+            q.setPen(QPen(QColor(p["DANGER"] if r.get("kind") == "failed" else p["TEXT_3"])))
+            q.drawText(QRectF(tx, ty + 44, text_w, 16), Qt.AlignLeft | Qt.AlignVCenter,
+                       elide(third, text_w, f_n))
+
+        # 进度条（active）
         if r.get("kind") == "active":
-            is_active_row = True
             pct = max(0, min(100, int(r.get("progress") or 0)))
-            bar_w = min(360, max(160, int(rect.width() * 0.45)))
-            bar_rect = QRectF(tx, rect.top() + 62, bar_w, 6)
+            bar_y = rect.bottom() - self.PAD - 6
+            bar_w = max(160, int(rect.width() * 0.5))
+            br = QRectF(tx, bar_y, bar_w, 6)
             q.setBrush(QBrush(QColor(p["HOVER"])))
             q.setPen(Qt.NoPen)
-            q.drawRoundedRect(bar_rect, 3, 3)
+            q.drawRoundedRect(br, 3, 3)
             if pct > 0:
                 q.setBrush(QBrush(QColor(p["PRIMARY"])))
-                q.drawRoundedRect(QRectF(bar_rect.x(), bar_rect.y(), bar_rect.width() * pct / 100, 6), 3, 3)
+                q.drawRoundedRect(QRectF(br.x(), br.y(), br.width() * pct / 100, 6), 3, 3)
             f_p = ft_font(FONT_AUX)
             q.setFont(f_p)
             q.setPen(QPen(QColor(p["TEXT_2"])))
+            lbl = f"{pct}%"
             speed = r.get("speed")
             eta = r.get("eta")
-            lbl = f"{pct}%"
             if speed:
                 lbl += f" · {human_size(speed)}/s"
             if eta and isinstance(eta, (int, float)) and eta > 0:
                 lbl += f" · 剩余 {int(eta // 60)}:{int(eta % 60):02d}"
-            q.drawText(QRectF(bar_rect.right() + 10, rect.top() + 54, 220, 22),
-                       Qt.AlignLeft | Qt.AlignVCenter, lbl)
-        # 状态 pill
-        st = r.get("status", "")
-        if st:
-            pill = qt_theme.status_pill(st, p)
-            color = {"pill_ok": p["SUCCESS"], "pill_err": p["DANGER"], "pill_warn": p["WARNING"],
-                     "pill_info": p["PRIMARY"]}.get(pill, p["TEXT_2"])
-            bg = {"pill_ok": p["SUCCESS_SOFT"], "pill_err": p["DANGER_SOFT"],
-                  "pill_warn": p["WARNING_SOFT"], "pill_info": p["PRIMARY_SOFT"]}.get(pill, p["HOVER"])
-            f_st = ft_font(FONT_CAPTION)
-            q.setFont(f_st)
-            fm = QFontMetrics(f_st)
-            w = fm.horizontalAdvance(st) + 14
-            # V4.9.4：有操作按钮时 pill 让到按钮左侧，不再被按钮压住
-            btns_left = rect.right() - 16 - (len(btns) * self.BTN_W + (len(btns) - 1) * self.BTN_GAP) \
-                if btns else rect.right() - 16
-            px = min(rect.right() - 16 - w, btns_left - 10 - w)
-            q.setBrush(QBrush(QColor(bg)))
-            q.setPen(Qt.NoPen)
-            q.drawRoundedRect(QRectF(px, rect.top() + 14, w, 20), 4, 4)
-            q.setPen(QPen(QColor(color)))
-            q.drawText(QRectF(px, rect.top() + 14, w, 20), Qt.AlignCenter, st)
+            q.drawText(QRectF(tx, bar_y - 20, text_w, 18), Qt.AlignLeft | Qt.AlignVCenter, lbl)
+
         # 操作按钮
-        if btns:
-            x = rect.right() - 16
-            f_b = ft_font(FONT_CAPTION)
-            q.setFont(f_b)
-            for key, label in reversed(btns):
-                x -= self.BTN_W
-                br = QRectF(x, rect.center().y() - self.BTN_H / 2 + 10, self.BTN_W, self.BTN_H)
-                primary = key in ("open", "retry")
-                hover = getattr(self, "_hover_key", None) == (idx.row(), key)
-                q.setBrush(QBrush(QColor(
-                    (p["PRIMARY_HOVER"] if hover else p["PRIMARY"]) if primary else
-                    (p["HOVER"] if hover else p["CARD"]))))
-                q.setPen(Qt.NoPen if primary else QPen(QColor(p["BORDER_STRONG"]), 1))
-                q.drawRoundedRect(br, 6, 6)
-                q.setPen(QPen(QColor(p["TEXT_ON_PRIMARY"] if primary else p["TEXT"])))
-                q.drawText(br, Qt.AlignCenter, label)
-                x -= self.BTN_GAP
+        for key, label, br in self._btn_rects(r, rect):
+            primary = key in ("open", "retry")
+            q.setBrush(QBrush(QColor(p["PRIMARY"] if primary else p["CARD"])))
+            q.setPen(Qt.NoPen if primary else QPen(QColor(p["BORDER_STRONG"]), 1))
+            q.drawRoundedRect(br, 8, 8)
+            q.setFont(ft_font(FONT_CAPTION, W_MEDIUM))
+            q.setPen(QPen(QColor(p["TEXT_ON_PRIMARY"] if primary else p["TEXT"])))
+            q.drawText(br, Qt.AlignCenter, label)
         q.restore()
 
 
@@ -531,7 +571,7 @@ def task_view(parent=None) -> QListView:
     v.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
     v.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
     v.setFrameShape(QListView.NoFrame)
-    v.setSpacing(2)
+    v.setSpacing(4)
     v._theme_name = "light"
     return v
 

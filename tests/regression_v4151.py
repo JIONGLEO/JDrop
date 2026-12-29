@@ -214,7 +214,7 @@ check("B1-4 新增包体验证钩子", "verify_package(temp)" in pk and "def ver
 check("B1-5 验证覆盖 core/net 与 __init__", 'src/core/__init__.py' in pk and
       'src/net/__init__.py' in pk)
 
-zpath = ROOT / "dist" / "JDrop_V5.0.0.0_macOS_arm64.zip"
+zpath = ROOT / "dist" / "JDrop_V5.0.1.0_macOS_arm64.zip"
 if zpath.exists():
     import zipfile
     z = zipfile.ZipFile(zpath)

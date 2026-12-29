@@ -157,7 +157,17 @@ class HomePage(QWidget):
         root.setContentsMargins(PAGE_PAD_H, PAGE_PAD_V, PAGE_PAD_H, PAGE_PAD_V)
         root.setSpacing(SP_4)
         root.addWidget(self._build_left(), 1)
-        root.addWidget(self._build_right())
+        # V5.0.1：右侧「手机扫码连接」卡片整体套入滚动区——此前窗口偏矮时，卡片底部
+        # 的地址 / 接入码 / 按钮被裁成半行（用户反馈"二维码显示不全"）。滚动后任何高度都完整可见。
+        self._right_scroll = QScrollArea()
+        self._right_scroll.setObjectName("qrScroll")
+        self._right_scroll.setWidgetResizable(True)
+        self._right_scroll.setFrameShape(QFrame.NoFrame)
+        self._right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._right_scroll.viewport().setAutoFillBackground(False)
+        self._right_scroll.setFixedWidth(252)
+        self._right_scroll.setWidget(self._build_right())
+        root.addWidget(self._right_scroll)
 
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
@@ -312,7 +322,7 @@ class HomePage(QWidget):
     def _build_right(self) -> QWidget:
         card = QFrame()
         card.setObjectName("qrcard")
-        card.setFixedWidth(238)
+        card.setMinimumWidth(238)   # V5.0.1：改固定宽为最小宽，随滚动视口自适应填满，右侧不再留缝
         lay = QVBoxLayout(card)
         lay.setContentsMargins(16, 14, 16, 12)
         lay.setSpacing(8)

@@ -437,6 +437,11 @@ QPushButton[kind="tab"] {{ background: transparent; border: none; border-radius:
     padding: 6px 16px; color: {p['TEXT_2']}; }}
 QPushButton[kind="tab"]:hover {{ background: {p['HOVER']}; }}
 QPushButton[kind="tab"]:checked {{ background: {p['PRIMARY_SOFT']}; color: {p['PRIMARY']}; font-weight: 600; }}
+QPushButton[kind="chip"] {{ background: transparent; border: 1px solid {p['BORDER_STRONG']};
+    border-radius: 15px; padding: 5px 14px; color: {p['TEXT_2']}; font-weight: 500; }}
+QPushButton[kind="chip"]:hover {{ background: {p['HOVER']}; color: {p['TEXT']}; }}
+QPushButton[kind="chip"]:checked {{ background: {p['PRIMARY']}; border-color: {p['PRIMARY']};
+    color: {p['TEXT_ON_PRIMARY']}; font-weight: 600; }}
 QPushButton#icon_btn {{ background: transparent; border: none; border-radius: 8px; padding: 4px; }}
 QPushButton#icon_btn:hover {{ background: {p['HOVER']}; }}
 QPushButton#icon_btn:pressed {{ background: {p['PRESS']}; }}

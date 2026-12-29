@@ -18,7 +18,8 @@ from PySide6.QtGui import (QGuiApplication, QCursor, QTextDocument, QColor,
                            QPainter, QFont, QPen)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QMenu,
                                QStackedWidget, QSizePolicy, QListWidget, QListWidgetItem,
-                               QStyledItemDelegate, QComboBox, QLineEdit, QAbstractItemView)
+                               QStyledItemDelegate, QComboBox, QLineEdit, QAbstractItemView,
+                               QPushButton)
 
 import qt_theme
 from qt_theme import (palette, PAGE_PAD_H, PAGE_PAD_V, SP_3, FONT_BODY,
@@ -369,11 +370,27 @@ class TransferPage(QWidget):
         # V4.10-beta2：第二行筛选（设备搜索 / 方向 / 日期 / 打开目录过挤时，
         # 消息页签的筛选条独立成行，避免顶栏截断）——首行保留搜索与操作
         # 分段
-        self.seg = Segmented(self.TABS, "active")
-        self.seg.changed.connect(self.switch)
+        # V5.0.1：文件二级筛选由分段控件改为「胶囊筛选条」——更现代、更醒目，
+        # 选中态实心品牌色，未选态描边胶囊，与微信/现代工具的筛选交互一致。
+        self._file_tab = "active"
+        self.chips: dict = {}
+        self.chip_row = QWidget()
+        cr = QHBoxLayout(self.chip_row)
+        cr.setContentsMargins(0, 0, 0, 0)
+        cr.setSpacing(8)
+        for key, label in self.TABS:
+            b = QPushButton(label)
+            b.setProperty("kind", "chip")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, k=key: self._select_file_tab(k))
+            cr.addWidget(b)
+            self.chips[key] = b
+        cr.addStretch(1)
+        self.chips["active"].setChecked(True)
         seg_row = QHBoxLayout()
         seg_row.setSpacing(12)
-        seg_row.addWidget(self.seg, 0, Qt.AlignLeft)
+        seg_row.addWidget(self.chip_row, 0, Qt.AlignLeft)
         seg_row.addWidget(self.filter_bar, 1)
         lay.addLayout(seg_row)
         lay.addWidget(hline())
@@ -437,8 +454,7 @@ class TransferPage(QWidget):
         self._theme = theme
         self.view._theme_name = theme
         self.msg_delegate._theme_name = theme   # V4.9.7：气泡随主题
-        self.seg.set_theme(theme)
-        self.primary.set_theme(theme)   # V4.16：一级导航随主题
+        self.primary.set_theme(theme)   # V4.16：一级导航随主题（二级已改胶囊，走全局 QSS）
         self.search.set_theme(theme)
         self.empty.set_theme(theme)
         p = palette(theme)
@@ -452,21 +468,27 @@ class TransferPage(QWidget):
         self.view.viewport().update()
         self.refresh()
 
-    def switch(self, key: str):
-        # V4.16：二级页签（仅文件模式下的 正在传输/已接收/已发送/失败任务）
+    def _select_file_tab(self, key: str):
+        """V5.0.1：胶囊筛选条切换文件子视图（正在传输/已接收/已发送/失败任务）。"""
+        self._file_tab = key
         self._sel.clear()
+        for k, b in self.chips.items():
+            b.setChecked(k == key)
         self.refresh()
         try:
             self.win._refresh_badges()
         except Exception:
             pass
 
+    def switch(self, key: str):
+        self._select_file_tab(key)   # 兼容旧入口名
+
     def switch_primary(self, mode: str):
         """V4.16：一级导航切换「文件 / 消息」——彻底分离数据文件与文字消息。"""
         self._mode = mode
         self._sel.clear()
         is_files = mode == "files"
-        self.seg.setVisible(is_files)
+        self.chip_row.setVisible(is_files)
         self.filter_bar.setVisible(not is_files)
         self.refresh()
         try:
@@ -719,11 +741,11 @@ class TransferPage(QWidget):
             self.sel_bar.hide()
             self._update_primary_counts()
             return
-        # 文件模式：二级页签 + 传输列表
-        key = self.seg.current()
+        # 文件模式：胶囊筛选条 + 传输列表
+        key = self._file_tab
         counts = {"active": len(self._active_rows()), "received": len(build_received_rows()),
                   "sent": len(build_sent_rows()), "failed": len(self._failed_rows())}
-        for k, b in self.seg._btns.items():
+        for k, b in self.chips.items():
             b.setText(self._tab_label(k, counts.get(k, 0)))
         self._update_primary_counts(counts)
         rows = {"active": self._active_rows, "received": build_received_rows,
@@ -846,8 +868,6 @@ class TransferPage(QWidget):
         self.clear_filter_btn.setVisible(filtering)
         if tl:
             self.msg_list.scrollToBottom()      # 时间线旧→新，底部即最新
-        if "messages" in self.seg._btns:
-            self.seg._btns["messages"].setText("消息")
 
     # ---------------- V4.14 消息时间线 ----------------
     def _timeline_rows(self, rows: list) -> list:
@@ -1049,7 +1069,7 @@ class TransferPage(QWidget):
         mm = QMenu(self)
         if not idx.isValid():
             # 空白处右键：批量操作
-            if self.seg.current() in ("received", "sent", "failed") and self._current_rows():
+            if self._file_tab in ("received", "sent", "failed") and self._current_rows():
                 mm.addAction("全选 / 取消全选", self.select_all)
                 if self._sel:
                     mm.addAction(f"删除所选（{len(self._sel)}）", self.batch_delete)
