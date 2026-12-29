@@ -1438,7 +1438,7 @@ MOBILE_HTML = r"""<!doctype html>
 :root{--bg:#E8EEF6;--card:#fff;--pri:#3370FF;--text:#172033;--muted:#64748B;--border:#D3DCE9;--ok:#15803D;--warn:#B45309;--danger:#DC2626}
 @media(prefers-color-scheme:dark){:root{--bg:#10141C;--card:#1A2130;--text:#E6EAF2;--muted:#8B95A7;--border:#2A3346}}
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
-body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);min-height:100vh;padding:env(safe-area-inset-top) 16px calc(env(safe-area-inset-bottom) + 24px)}
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);min-height:100vh;padding:env(safe-area-inset-top) 16px calc(env(safe-area-inset-bottom) + 96px)}
 .wrap{max-width:560px;margin:0 auto}
 header{padding:20px 4px 12px}
 header h1{font-size:20px;display:flex;align-items:center;gap:8px}
@@ -1482,6 +1482,14 @@ input[type=text]{width:100%;font:inherit;padding:12px;border:1px solid var(--bor
 .dev .nm{flex:1;min-width:0;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);font-weight:500}
 .dev .ck{width:22px;height:22px;border-radius:50%;border:2px solid var(--muted);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:#fff}
 .dev.sel .ck{background:var(--pri);border-color:var(--pri)}
+/* V4.16：固定发送栏——把「选文件→选设备→发送」三步收敛成一条常驻底栏 */
+.sendbar{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--border);padding:12px 16px calc(env(safe-area-inset-bottom) + 12px);display:flex;gap:12px;align-items:center;box-shadow:0 -2px 14px rgba(0,0,0,.08);z-index:50}
+.sendbar.hidden{display:none}
+.sb-txt{flex:1;min-width:0;font-size:14px;color:var(--text);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sb-txt b{color:var(--pri)}
+.sb-txt .off{color:var(--warn);font-weight:400;font-size:12px}
+.sendbar button{flex-shrink:0;padding:12px 24px;font-size:15px}
+.step{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:var(--pri);color:#fff;font-size:13px;font-weight:700;margin-right:6px;vertical-align:middle}
 </style>
 </head>
 <body>
@@ -1508,49 +1516,57 @@ input[type=text]{width:100%;font:inherit;padding:12px;border:1px solid var(--bor
 <!-- 工作台 -->
 <div id="app" class="hidden">
   <div class="card">
-    <h2>发送文件 <span class="tag" id="policy"></span></h2>
-    <p class="muted">支持多选与拍照；大文件自动分块传输，中断后回到本页可断点续传。</p>
+    <h2><span class="step">1</span>选择要发送的文件 <span class="tag" id="policy"></span></h2>
+    <p class="muted">支持多选、拍照/录像；大文件自动分块，中断后回到本页可断点续传。</p>
     <div style="height:10px"></div>
     <div class="row">
-      <button id="pickvideo" style="flex:1">选择视频</button>
-      <button id="pick" style="flex:1">选择其他文件</button>
+      <button id="pick" style="flex:1">＋ 选择文件</button>
+      <button id="pickcam" class="ghost" style="flex:1">📷 拍照 / 录像</button>
     </div>
-    <div class="row" style="margin-top:8px">
-      <button id="pickcam" class="ghost" style="flex:1">拍照</button>
-      <label for="fileinput" class="alt" style="flex:1;text-align:center;border:1px solid var(--border);border-radius:12px;padding:12px 18px;color:var(--pri);font-size:15px">系统选择器添加</label>
-    </div>
-    <input type="file" id="videoinput" accept="video/*" multiple class="pickfile">
     <input type="file" id="fileinput" multiple class="pickfile">
-    <input type="file" id="caminput" accept="image/*" capture="environment" class="pickfile">
+    <input type="file" id="caminput" accept="image/*,video/*" capture="environment" class="pickfile">
     <div class="stage" id="stage" style="display:none">
       <div class="hd"><span id="stagecount">待发送 0 个</span><span id="stageremove" style="cursor:pointer">清空</span></div>
       <div id="stagelist"></div>
-      <button id="stageconfirm" style="width:100%;margin-top:10px" disabled>确认发送</button>
-      <p class="muted" style="margin-top:6px">确认后才开始上传；逐个传输以保证大文件稳定与断点续传。</p>
     </div>
-    <div style="height:12px"></div>
-    <h2 style="font-size:14px;margin-bottom:2px">选择接收设备 <span class="muted" id="selcount"></span></h2>
+  </div>
+
+  <div class="card">
+    <h2><span class="step">2</span>选择接收设备 <span class="muted" id="selcount"></span></h2>
     <div id="devs"><p class="muted">设备列表加载中…</p></div>
+  </div>
+
+  <div class="card" id="upcard" style="display:none">
+    <h2>传输进度</h2>
     <div id="uploads"></div>
   </div>
+
   <div class="card">
-    <h2>发文字 / 链接 <span class="tag">次级入口</span></h2>
+    <h2>电脑发来的文件</h2>
+    <div id="downloads"><p class="muted">暂无文件。在电脑端「手机互传」窗口选择文件推送给本设备。</p></div>
+  </div>
+
+  <div class="card">
+    <h2 style="font-size:14px">发文字 / 链接 <span class="tag">次级入口</span></h2>
     <div class="row">
       <input type="text" id="msgtext" placeholder="短文本或链接，发给已选设备" autocomplete="off">
       <button id="msgsend" class="ghost" style="flex-shrink:0">发送</button>
     </div>
     <div id="inbox" style="margin-top:8px"></div>
   </div>
-  <div class="card">
-    <h2>电脑发来的文件</h2>
-    <div id="downloads"><p class="muted">暂无文件。在电脑端「手机互传」窗口选择文件推送给本设备。</p></div>
-  </div>
+
   <div class="card">
     <div class="row" style="justify-content:space-between">
       <span class="muted" id="sessinfo"></span>
       <button class="ghost" id="leave" style="padding:8px 14px;font-size:13px">断开连接</button>
     </div>
   </div>
+</div>
+
+<!-- V4.16：固定发送栏（第 3 步，选够文件与设备后常驻底部） -->
+<div id="sendbar" class="sendbar hidden">
+  <div class="sb-txt" id="sbtxt"></div>
+  <button id="stageconfirm" disabled>发送</button>
 </div>
 
 <p class="notice">🔒 数据仅在局域网内直传，不经过云端，无第三方统计。<br>
@@ -1587,7 +1603,7 @@ row.innerHTML='<span class="ck">'+(SEL.has(d.id)?'✓':'')+'</span><span class="
 row.querySelector('.nm').textContent=d.name;
 row.onclick=()=>{if(!d.online){toast('「'+d.name+'」离线，不能选为目标');return;}if(SEL.has(d.id))SEL.delete(d.id);else SEL.add(d.id);renderDevs();};
 box.append(row);}
-$('selcount').textContent='已选 '+SEL.size+' 台';}
+$('selcount').textContent='已选 '+SEL.size+' 台';updateSendBar();}
 function devName(id){const d=DEVS.find(x=>x.id===id);return d?d.name:id.slice(0,6);}
 async function pollTransfer(u,tid){const t0=Date.now();const tick=async()=>{if(!UPS[u.uid])return;if(Date.now()-t0>24*3600*1000){u.msg='投递仍在后台进行，结果稍后在电脑记录中查看';upRow(u);saveUps();return;}try{const d=await api('/api/m/transfer/status?transfer_id='+encodeURIComponent(tid));
 const ent=Object.entries(d.targets||{});const term=ent.filter(([k,v])=>['完成','失败','拒绝','取消'].includes(v.state));
@@ -1596,7 +1612,7 @@ if(term.length===ent.length&&ent.length){const bad=term.filter(([k,v])=>v.state!
 upRow(u);}catch(e){if(/不存在|404|失效/.test(e.message||'')){u.state='error';u.msg='任务已过期或被清理';upRow(u);saveUps();return;}}setTimeout(tick,2000);};tick();}// ---- 上传队列（含断点续传）----
 const UPS={};
 function saveUps(){const o={};for(const k in UPS){const u=UPS[k];if(u.file)o[k]={uid:u.uid,name:u.name,size:u.size,state:u.state};}sessionStorage.setItem('jdrop_ups',JSON.stringify(o));}
-function upRow(u){let row=$('up_'+u.uid);if(!row){row=document.createElement('div');row.className='upitem';row.id='up_'+u.uid;row.innerHTML='<div class="row"><span class="nm" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px"></span><span class="tag"></span></div><div class="bar"><i></i></div><div class="muted st" style="margin-top:4px"></div>';$('uploads').prepend(row);}row.querySelector('.nm').textContent=u.name;const tag=row.querySelector('.tag');tag.textContent=u.state==='done'?'已完成':u.state==='partial'?'部分失败':u.state==='routed'?'投递中':u.state==='pending'?'等待电脑确认':u.state==='denied'?'已拒绝':u.state==='error'?'失败':fmt(u.size);tag.className='tag '+(u.state==='done'?'ok':u.state==='pending'||u.state==='routed'?'warn':u.state==='denied'||u.state==='error'||u.state==='partial'?'err':'');row.querySelector('.bar i').style.width=(u.size?Math.min(100,(u.offset||0)*100/u.size):0)+'%';row.querySelector('.st').textContent=u.msg||'';return row;}
+function upRow(u){let row=$('up_'+u.uid);if(!row){row=document.createElement('div');row.className='upitem';row.id='up_'+u.uid;row.innerHTML='<div class="row"><span class="nm" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px"></span><span class="tag"></span></div><div class="bar"><i></i></div><div class="muted st" style="margin-top:4px"></div>';$('uploads').prepend(row);}row.querySelector('.nm').textContent=u.name;const tag=row.querySelector('.tag');tag.textContent=u.state==='done'?'已完成':u.state==='partial'?'部分失败':u.state==='routed'?'投递中':u.state==='pending'?'等待电脑确认':u.state==='denied'?'已拒绝':u.state==='error'?'失败':fmt(u.size);tag.className='tag '+(u.state==='done'?'ok':u.state==='pending'||u.state==='routed'?'warn':u.state==='denied'||u.state==='error'||u.state==='partial'?'err':'');row.querySelector('.bar i').style.width=(u.size?Math.min(100,(u.offset||0)*100/u.size):0)+'%';row.querySelector('.st').textContent=u.msg||'';const uc=$('upcard');if(uc)uc.style.display=Object.keys(UPS).length?'':'none';return row;}
 async function startUpload(file,existingUid){if(!SEL.size){toast('请先选择接收设备');return;}const uid=existingUid||null;let d=null;if(uid){try{d=await api('/api/m/upload/status?upload_id='+uid);d.upload_id=uid;d.size=file.size;d.name=file.name;d.chunk_size=S.chunk;}catch(e){delete UPS[uid];d=null;}}if(!d){try{d=await api('/api/m/upload/init',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:file.name,size:file.size,targets:Array.from(SEL)})});}catch(e){toast(file.name+'：'+e.message);return;}}const u=UPS[d.upload_id]={uid:d.upload_id,file,name:file.name,size:file.size,offset:d.offset||0,state:d.state||'receiving',msg:''};upRow(u);saveUps();if(u.state==='pending'){pollPending(u);return;}runUpload(u);}
 async function pollPending(u){upRow(u);const tick=async()=>{if(!UPS[u.uid])return;try{const d=await api('/api/m/upload/status?upload_id='+u.uid);u.offset=d.offset;if(d.state==='receiving'){u.state='receiving';u.msg='电脑已同意，开始传输';upRow(u);runUpload(u);return;}if(d.state==='denied'){u.state='denied';u.msg='电脑端已拒绝接收';upRow(u);saveUps();return;}u.msg='等待电脑端确认…';upRow(u);}catch(e){u.state='error';u.msg=e.message;upRow(u);return;}setTimeout(tick,2500);};tick();}
 async function runUpload(u){u.state='receiving';while(u.offset<u.size){const end=Math.min(u.offset+S.chunk,u.size);const blob=u.file.slice(u.offset,end);try{const r=await fetch('/api/m/upload/chunk?upload_id='+u.uid+'&offset='+u.offset,{method:'POST',headers:{'X-M-Token':S.token,'Content-Type':'application/octet-stream'},body:blob});const d=await r.json();if(!r.ok){if(r.status===409){u.state='pending';u.msg='等待电脑端确认…';upRow(u);setTimeout(()=>pollPending(u),1500);return;}throw new Error(d.msg||'分片失败');}u.offset=d.data.offset;u.msg='传输中 '+fmt(u.offset)+' / '+fmt(u.size);upRow(u);}catch(e){u.state='error';u.msg='中断：'+e.message+'（回到本页可续传）';upRow(u);saveUps();const retry=async()=>{await new Promise(r=>setTimeout(r,3000));if(!UPS[u.uid]||u.state!=='error')return;try{const d=await api('/api/m/upload/status?upload_id='+u.uid);if(d.state==='receiving'){u.offset=d.offset;u.state='receiving';u.msg='已重连，续传中';runUpload(u);return;}if(d.state==='pending'){u.state='pending';pollPending(u);return;}}catch(e2){}retry();};retry();return;}}
@@ -1606,20 +1622,20 @@ else{u.state='done';u.msg='已保存到电脑接收目录';upRow(u);saveUps();to
 refreshInfo();}catch(e){u.state='error';u.msg=e.message;upRow(u);}}
 function restoreUploads(){try{const o=JSON.parse(sessionStorage.getItem('jdrop_ups')||'{}');const pend=Object.values(o).filter(x=>x.state!=='done'&&x.state!=='denied'&&x.state!=='routed'&&x.state!=='partial');if(pend.length)toast('有 '+pend.length+' 个未完成任务：重新选择同一文件即可断点续传');for(const p of pend){const u=UPS[p.uid]={uid:p.uid,file:null,name:p.name,size:p.size,offset:0,state:'error',msg:'中断任务：重新选择同一文件续传'};upRow(u);}}catch(e){}}
 $('pick').onclick=()=>$('fileinput').click();
-$('pickvideo').onclick=()=>$('videoinput').click();
 $('pickcam').onclick=()=>$('caminput').click();
 const UPQ=[];let upRunning=false;const sleepMs=ms=>new Promise(r=>setTimeout(r,ms));
 /* V4.15.1：先入「待发送清单」，用户点确认后才入队上传 */
 const STAGE=[];
 function fmtSize(n){if(n>=1073741824)return (n/1073741824).toFixed(2)+' GB';if(n>=1048576)return (n/1048576).toFixed(1)+' MB';if(n>=1024)return (n/1024).toFixed(0)+' KB';return n+' B';}
-function renderStage(){const box=$('stage'),list=$('stagelist');if(!STAGE.length){box.style.display='none';list.innerHTML='';$('stageconfirm').disabled=true;$('stagecount').textContent='待发送 0 个';return;}box.style.display='';let total=0;list.innerHTML='';for(let i=0;i<STAGE.length;i++){const it=STAGE[i];total+=it.file.size;const d=document.createElement('div');d.className='it';const b=document.createElement('b');b.textContent=it.file.name;const sz=document.createElement('span');sz.textContent=fmtSize(it.file.size);const rm=document.createElement('i');rm.textContent='移除';rm.onclick=(()=>{const idx=i;return()=>{STAGE.splice(idx,1);renderStage();};})();d.append(b,sz,rm);list.append(d);}$('stagecount').textContent='待发送 '+STAGE.length+' 个 · '+fmtSize(total);$('stageconfirm').textContent='确认发送 '+STAGE.length+' 个文件';$('stageconfirm').disabled=!STAGE.length;}
+function renderStage(){const box=$('stage'),list=$('stagelist');if(!STAGE.length){box.style.display='none';list.innerHTML='';updateSendBar();return;}box.style.display='';let total=0;list.innerHTML='';for(let i=0;i<STAGE.length;i++){const it=STAGE[i];total+=it.file.size;const d=document.createElement('div');d.className='it';const b=document.createElement('b');b.textContent=it.file.name;const sz=document.createElement('span');sz.textContent=fmtSize(it.file.size);const rm=document.createElement('i');rm.textContent='移除';rm.onclick=(()=>{const idx=i;return()=>{STAGE.splice(idx,1);renderStage();};})();d.append(b,sz,rm);list.append(d);}$('stagecount').textContent='待发送 '+STAGE.length+' 个 · '+fmtSize(total);updateSendBar();}
+/* V4.16：固定发送栏——实时汇总「N 个文件 · M 台设备」，缺条件即禁用并提示 */
+function updateSendBar(){const bar=$('sendbar'),btn=$('stageconfirm'),txt=$('sbtxt');if(!bar||!btn||!txt)return;if(!STAGE.length){bar.classList.add('hidden');btn.disabled=true;return;}bar.classList.remove('hidden');const nd=SEL.size;let off=false;for(const id of SEL){const dv=DEVS.find(x=>x.id===id);if(dv&&!dv.online){off=true;break;}}let t='<b>'+STAGE.length+'</b> 个文件 · <b>'+nd+'</b> 台设备';if(!nd)t+=' <span class="off">请先选接收设备</span>';else if(off)t+=' <span class="off">含离线设备</span>';txt.innerHTML=t;btn.textContent='发送 '+STAGE.length;btn.disabled=!nd;}
 function stageFiles(list,kind){const arr=Array.from(list||[]);let skip=0;for(const f of arr){if(!f.size){skip++;continue;}if(STAGE.some(x=>x.file===f))continue;STAGE.push({file:f,kind:kind||'file'});}if(skip)toast(skip+' 个文件大小为 0（可能 iCloud/云盘未下载），已跳过；请先下载到本机再发送');renderStage();}
 function handleFiles(list){stageFiles(list,'file');}
 function waitUp(uid){return new Promise(res=>{const t=()=>{const u=UPS[uid];if(!u||u.state==='done'||u.state==='error'||u.state==='denied'||u.state==='partial'){res();return;}setTimeout(t,400);};t();});}
-async function pumpUp(){if(upRunning)return;upRunning=true;try{while(UPQ.length){const f=UPQ.shift();const dup=Object.values(UPS).find(u=>u.name===f.name&&u.size===f.size&&(u.state==='receiving'||u.state==='pending'||u.state==='error'));const before=new Set(Object.keys(UPS));await startUpload(f,dup?dup.uid:null);let uid=dup;for(const k of Object.keys(UPS)){if(!before.has(k)){uid=k;break;}}if(uid&&UPS[uid])await waitUp(uid);await sleepMs(400);}}finally{upRunning=false;}}
+async function pumpUp(){if(upRunning)return;upRunning=true;try{while(UPQ.length){const f=UPQ.shift();const dup=Object.values(UPS).find(u=>u.name===f.name&&u.size===f.size&&(u.state==='receiving'||u.state==='pending'||u.state==='error'));const before=new Set(Object.keys(UPS));await startUpload(f,dup?dup.uid:null);let uid=dup?dup.uid:null;for(const k of Object.keys(UPS)){if(!before.has(k)){uid=k;break;}}if(uid&&UPS[uid])await waitUp(uid);await sleepMs(400);}}finally{upRunning=false;}}
 $('fileinput').onchange=e=>{const fs=Array.from(e.target.files||[]);e.target.value='';stageFiles(fs,'file');};
 $('caminput').onchange=e=>{const fs=Array.from(e.target.files||[]);e.target.value='';stageFiles(fs,'photo');};
-$('videoinput').onchange=e=>{const fs=Array.from(e.target.files||[]);e.target.value='';stageFiles(fs,'video');};
 $('stageremove').onclick=()=>{if(!STAGE.length)return;STAGE.length=0;renderStage();toast('已清空待发送清单');};
 $('stageconfirm').onclick=()=>{if(!SEL.size){toast('请先选择接收设备');return;}if(!STAGE.length){toast('请先选择文件');return;}const n=STAGE.length;for(const it of STAGE){UPQ.push(it.file);}STAGE.length=0;renderStage();toast('已加入上传队列：'+n+' 个文件');pumpUp();};
 $('pairbtn').onclick=()=>{const c=$('code').value.trim();if(!c){toast('请输入接入码');return;}pair(c);};

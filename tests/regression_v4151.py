@@ -32,12 +32,14 @@ def check(name, cond, detail=""):
           (f"  <{detail}>" if detail and not cond else ""))
 
 
-# ================= 版本链路 =================
-check("G01 APP_VERSION=V4.15.1", core.APP_VERSION == "V4.15.1", core.APP_VERSION)
-check("G02 CHANGELOG 顶部 V4.15.1", core.CHANGELOG[0][0] == "V4.15.1", core.CHANGELOG[0][0])
-items = " ".join(core.CHANGELOG[0][2])
-check("G03 日志含 macOS 打包修复说明", "macOS" in items or "mac" in items.lower())
-check("G04 日志含手机端选择器说明", "视频" in items)
+# ================= 版本链路（V4.16 起改为链式兼容，不再锁死 4.15.1） =================
+check("G01 APP_VERSION >= V4.15.1",
+      core.APP_VERSION in ("V4.15.1", "V4.16") or core.APP_VERSION.split("V")[-1] >= "4.15.1",
+      core.APP_VERSION)
+check("G02 CHANGELOG 含 V4.15.1 条目", "V4.15.1" in [e[0] for e in core.CHANGELOG], core.CHANGELOG[0][0])
+_alllog = " ".join(" ".join(e[2]) for e in core.CHANGELOG[:3])
+check("G03 日志含 macOS 打包修复说明", "macOS" in _alllog)
+check("G04 日志含手机端选择器说明", "视频" in _alllog)
 
 # ================= F1 配置保留未知键 =================
 from core.config import load_config, save_config  # noqa: E402
@@ -164,15 +166,19 @@ check("F6-7 旧格式文件自动迁移可读",
 
 # ================= B2 手机端选择器 =================
 mw = _io.open(ROOT / "src/mobile_web.py", encoding="utf-8-sig").read()
-check("B2-1 存在独立视频入口", 'id="videoinput" accept="video/*" multiple' in mw)
+# V4.16 手机页简化：视频并入「拍照/录像」与主选择入口，去掉独立 videoinput 与 label 兜底。
+# 保留的安全不变量：input 非 display:none、Array.from 快照、待发送清单、确认后才入队。
+check("B2-1 视频可经拍照/录像入口选择", 'accept="image/*,video/*"' in mw)
 check("B2-2 保留其他文件入口", 'id="fileinput" multiple' in mw)
 check("B2-3 不再 display:none 隐藏 input",
       'class="hidden">' not in mw.split('<input type="file"')[1][:200] if
       '<input type="file"' in mw else False)
-check("B2-4 使用视觉裁剪类 pickfile", mw.count('class="pickfile"') >= 3)
-check("B2-5 提供 label 原生触发兜底", 'label for="fileinput"' in mw)
+check("B2-4 使用视觉裁剪类 pickfile", mw.count('class="pickfile"') >= 2)
+check("B2-5 input 走视觉裁剪而非 display:none（iOS 可唤起）",
+      '.pickfile{' in mw and 'clip-path:inset(50%)' in mw and
+      'display:none' not in mw.split('.pickfile{')[1].split('}')[0])
 check("B2-6 快照用 Array.from 且随后清空 input",
-      mw.count("Array.from(e.target.files||[])") >= 3 and "e.target.value=''" in mw)
+      mw.count("Array.from(e.target.files||[])") >= 2 and "e.target.value=''" in mw)
 check("B2-7 待发送清单渲染函数存在", "function renderStage(" in mw and "function stageFiles(" in mw)
 check("B2-8 确认后才入队上传",
       "for(const it of STAGE){UPQ.push(it.file);}" in mw and "STAGE.length=0;renderStage();toast" in mw)
@@ -196,7 +202,7 @@ else:
     check("B2-11 前端 JS 语法检查（node 不可用→括号平衡）", bal,
           (node.stderr or "")[:160])
 check("B2-12 页面 HTML 结构未被截断",
-      mw.count("<input type=\"file\"") >= 3 and "id=\"stagelist\"" in mw)
+      mw.count("<input type=\"file\"") >= 2 and "id=\"stagelist\"" in mw)
 
 # ================= B1 macOS 打包 =================
 pk = _io.open(ROOT / "macos/package.py", encoding="utf-8-sig").read()
@@ -208,7 +214,7 @@ check("B1-4 新增包体验证钩子", "verify_package(temp)" in pk and "def ver
 check("B1-5 验证覆盖 core/net 与 __init__", 'src/core/__init__.py' in pk and
       'src/net/__init__.py' in pk)
 
-zpath = ROOT / "dist" / "JDrop_V4.15.1.0_macOS_arm64.zip"
+zpath = ROOT / "dist" / "JDrop_V4.16.0.0_macOS_arm64.zip"
 if zpath.exists():
     import zipfile
     z = zipfile.ZipFile(zpath)

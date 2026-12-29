@@ -600,5 +600,6 @@ def build_sent_rows() -> list:
             "time_text": r.get("time", ""), "note_text": note,
             "fail_reason": reason,
         })
-    rows.sort(key=lambda x: x["time"], reverse=True)
+    rows.sort(key=lambda x: (x.get("ts_epoch") or 0, str(x.get("time") or "")),
+              reverse=True)
     return rows[:500]

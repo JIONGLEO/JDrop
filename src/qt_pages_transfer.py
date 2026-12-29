@@ -290,9 +290,13 @@ class _MsgDelegate(QStyledItemDelegate):
         return False
 
 class TransferPage(QWidget):
-    # V4.9.6：消息统一进记录页（对话弹窗删除，一切以传输为主）
+    # V4.16：记录页重构为「文件 / 消息」两级导航——数据文件与文字消息分属两个
+    # 一级页签，各自清晰可见；文件页签下再分正在传输/已接收/已发送/失败任务。
+    # （旧版把「消息」与四个传输页签平铺在同一行，切到消息时空态被覆盖成一片空白，
+    #   用户分不清文件记录和消息的关系。）
     TABS = [("active", "正在传输"), ("received", "已接收"), ("sent", "已发送"),
-            ("failed", "失败任务"), ("messages", "消息")]
+            ("failed", "失败任务")]
+    PRIMARY = [("files", "文件"), ("messages", "消息")]
 
     def __init__(self, win):
         super().__init__()
@@ -325,6 +329,15 @@ class TransferPage(QWidget):
         self.open_dir_btn.clicked.connect(lambda: self.open_path(self.be.cfg["share_dir"]))
         head.addWidget(self.open_dir_btn)
         lay.addLayout(head)
+        # V4.16：一级导航「文件 / 消息」——把数据文件与文字消息彻底分开
+        self._mode = "files"
+        self.primary = Segmented(self.PRIMARY, "files")
+        self.primary.changed.connect(self.switch_primary)
+        prim_row = QHBoxLayout()
+        prim_row.setSpacing(12)
+        prim_row.addWidget(self.primary, 0, Qt.AlignLeft)
+        prim_row.addStretch(1)
+        lay.addLayout(prim_row)
         # V4.14：筛选工具栏统一成行——设备 / 方向 / 日期 / 清除 + 结果计数
         self.msg_dir_combo = Combo()
         self.msg_dir_combo.addItems(["全部方向", "收到的", "发出的"])
@@ -425,6 +438,7 @@ class TransferPage(QWidget):
         self.view._theme_name = theme
         self.msg_delegate._theme_name = theme   # V4.9.7：气泡随主题
         self.seg.set_theme(theme)
+        self.primary.set_theme(theme)   # V4.16：一级导航随主题
         self.search.set_theme(theme)
         self.empty.set_theme(theme)
         p = palette(theme)
@@ -439,12 +453,22 @@ class TransferPage(QWidget):
         self.refresh()
 
     def switch(self, key: str):
+        # V4.16：二级页签（仅文件模式下的 正在传输/已接收/已发送/失败任务）
         self._sel.clear()
-        # V4.10：方向/日期筛选仅消息页签显示（筛选条独立成行）
-        is_msg = key == "messages"
-        self.filter_bar.setVisible(is_msg)
         self.refresh()
-        # V4.9.8：切页签立即同步角标（旧实现等下一个事件，最长滞后数秒）
+        try:
+            self.win._refresh_badges()
+        except Exception:
+            pass
+
+    def switch_primary(self, mode: str):
+        """V4.16：一级导航切换「文件 / 消息」——彻底分离数据文件与文字消息。"""
+        self._mode = mode
+        self._sel.clear()
+        is_files = mode == "files"
+        self.seg.setVisible(is_files)
+        self.filter_bar.setVisible(not is_files)
+        self.refresh()
         try:
             self.win._refresh_badges()
         except Exception:
@@ -690,27 +714,18 @@ class TransferPage(QWidget):
         return rows[:500]
 
     def refresh(self):
-        key = self.seg.current()
-        if key == "messages":
-            # V4.9.7：切入消息页签即全部已读（对话弹窗删除后的唯一入口，
-            # mark_read 顺带向对方回送已读回执），角标同步清零
-            # V4.9.8：先抓未读集合渲染蓝点，再清零
-            store = self.be.messages.store.get("conversations", {})
-            unread_pids = {pid for pid, conv in store.items() if conv.get("unread")}
-            for pid in unread_pids:
-                try:
-                    self.be.messages.mark_read(pid)
-                except Exception:
-                    pass
-            self._render_messages(unread_pids)
-            self.stack.setCurrentIndex(2)
+        if self._mode == "messages":
+            self._refresh_messages()
             self.sel_bar.hide()
+            self._update_primary_counts()
             return
+        # 文件模式：二级页签 + 传输列表
+        key = self.seg.current()
         counts = {"active": len(self._active_rows()), "received": len(build_received_rows()),
                   "sent": len(build_sent_rows()), "failed": len(self._failed_rows())}
-        # V4.9.7a：消息页签不再显示历史总数（39 会被误当清不掉的角标）
         for k, b in self.seg._btns.items():
-            b.setText(self._tab_label(k, counts.get(k, 0)) if k != "messages" else "消息")
+            b.setText(self._tab_label(k, counts.get(k, 0)))
+        self._update_primary_counts(counts)
         rows = {"active": self._active_rows, "received": build_received_rows,
                 "sent": build_sent_rows, "failed": self._failed_rows}[key]()
         kw = self.search.text().strip().lower()
@@ -754,6 +769,33 @@ class TransferPage(QWidget):
             self.empty._sub = {"active": "从传输首页选择文件即可开始", "received": "同事发送文件后会出现在这里",
                                "sent": "你发送的文件会记录在这里", "failed": "一切顺利"}[key]
             self.empty.update()
+
+    def _refresh_messages(self):
+        """V4.16：消息模式渲染。切入即全部已读（mark_read 顺带回送已读回执），
+        但先抓未读集合渲染蓝点，再清零；空态由 _render_messages 决定，不再被覆盖。"""
+        store = self.be.messages.store.get("conversations", {})
+        unread_pids = {pid for pid, conv in store.items() if conv.get("unread")}
+        for pid in unread_pids:
+            try:
+                self.be.messages.mark_read(pid)
+            except Exception:
+                pass
+        self._render_messages(unread_pids)
+
+    def _update_primary_counts(self, counts: dict | None = None):
+        """V4.16：一级页签计数——文件=四类记录总数，消息=文字消息总数，
+        让「数据文件」与「消息」两侧都一眼可见各自体量。"""
+        if counts is None:
+            counts = {"active": len(self._active_rows()), "received": len(build_received_rows()),
+                      "sent": len(build_sent_rows()), "failed": len(self._failed_rows())}
+        file_total = sum(counts.values())
+        try:
+            msg_total = sum(len(c.get("messages", []))
+                            for c in self.be.messages.store.get("conversations", {}).values())
+        except Exception:
+            msg_total = 0
+        self.primary._btns["files"].setText(f"文件 {file_total}" if file_total else "文件")
+        self.primary._btns["messages"].setText(f"消息 {msg_total}" if msg_total else "消息")
 
     def _render_messages(self, unread_pids: set | None = None):
         rows = self._message_rows(unread_pids)

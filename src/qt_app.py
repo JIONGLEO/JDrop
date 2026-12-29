@@ -223,10 +223,11 @@ class MainWindow(QMainWindow):
     def _on_refresh(self, keys: set):
         if "messages" in keys:
             # V4.9.6：消息统一在记录页；记录页可见时刷新消息页签，并同步角标
-            self._refresh_badges()
-            if self.stack.currentIndex() == 1 and \
-                    self.transfer_page.seg.current() == "messages":
+            # V4.16：一级导航以 _mode 判定（消息不再是二级页签）；且必须先刷新
+            # （刷新会把新到的消息标记为已读）再算角标，否则停留在消息页时角标滞后
+            if self.stack.currentIndex() == 1 and self.transfer_page._mode == "messages":
                 self.transfer_page.refresh()
+            self._refresh_badges()
         if keys & {"transfer", "receive"}:
             if self.stack.currentIndex() == 1:
                 self.transfer_page.refresh()
