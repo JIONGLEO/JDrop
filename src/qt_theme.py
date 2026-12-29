@@ -618,6 +618,13 @@ QLabel#dev_title[offline="true"] {{ color: {p['TEXT_2']}; }}
 QLabel#dev_meta {{ color: {p['TEXT_2']}; font-size: {FONT_CAPTION}px; }}
 QLabel#dev_ip {{ color: {p['TEXT_2']}; font-size: {FONT_CAPTION}px;
     font-family: "{FONT_MONO}"; letter-spacing: 0.3px; }}
+/* V5.0.2 设备页扁平列表行（区别于首页选中行与旧卡片） */
+QFrame#devlistrow {{ background: {p['CARD']}; border: none; border-left: 3px solid {p['BORDER']};
+    border-radius: 10px; }}
+QFrame#devlistrow[online="true"] {{ border-left: 3px solid {p['SUCCESS']}; }}
+QFrame#devlistrow:hover {{ background: {p['HOVER']}; }}
+QLabel#dev_online {{ color: {p['SUCCESS']}; font-size: {FONT_CAPTION}px; font-weight: {W_SEMI}; }}
+QLabel#dev_offline {{ color: {p['TEXT_3']}; font-size: {FONT_CAPTION}px; }}
 
 /* ===== V4.14 更新日志（版本档案卡片） ===== */
 QLabel#cl_dot {{ background: {'#6A7078' if _dark else p['TEXT_DISABLED']}; border-radius: 6px; }}

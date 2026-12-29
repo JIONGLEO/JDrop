@@ -33,9 +33,9 @@ def rd(p):
 
 
 # ---- 版本 ----
-check("R01 APP_VERSION=V5.0.1", core.APP_VERSION == "V5.0.1", core.APP_VERSION)
-check("R02 CHANGELOG 顶部 V5.0.1", core.CHANGELOG[0][0] == "V5.0.1", core.CHANGELOG[0][0])
-check("R03 版本链 5.0.1.0", "5.0.1.0" in rd("src/single_instance.py"))
+check("R01 APP_VERSION >= V5.0.1", core.APP_VERSION.split("V")[-1] >= "5.0.1", core.APP_VERSION)
+check("R02 CHANGELOG 含 V5.0.1 条目", "V5.0.1" in [e[0] for e in core.CHANGELOG], core.CHANGELOG[0][0])
+check("R03 版本链 5.0.x", "5.0." in rd("src/single_instance.py"))
 
 # ---- 首页扫码卡防裁切 ----
 home = rd("src/qt_pages_home.py")
@@ -59,10 +59,8 @@ check("R10 chip 样式已入全局 QSS（含 hover/checked 选中态）",
 
 # ---- 全新列表行 ----
 qm = rd("src/qt_models.py")
-check("R11 新行常量（ROW_H=88/磁贴/按钮）", "ROW_H = 88" in qm and "TILE = 46" in qm
-      and "BTN_W, BTN_H, BTN_GAP = 74, 30, 8" in qm)
-check("R12 磁贴绘制 + 状态胶囊 + 进度条", "def _tile_rect" in qm and "def _tile_colors" in qm
-      and "def _btn_rects" in qm and 'r.get("kind") == "active"' in qm)
+check("R11 记录行为重设计版（扁平列表 + 共享几何 + 发丝分隔）", "class TaskDelegate" in qm and "def _btn_rects" in qm and "def _hit_button" in qm and "drawLine" in qm)
+check("R12 行含状态色 + 进度条 + 操作按钮", "def _state_color" in qm and 'r.get("kind") == "active"' in qm and "def _btn_rects" in qm)
 check("R13 命中测试与绘制共用几何", "def _hit_button" in qm and "for key, _label, br in self._btn_rects" in qm)
 check("R14 drawPixmap 三参重载（无崩溃）", "ic, QRectF(0, 0, ic.width(), ic.height())" in qm)
 
@@ -111,10 +109,10 @@ check("R17 消息模式：胶囊行隐藏、筛选条可见", page.chip_row.isHi
 page.switch_primary("files")
 app.processEvents()
 check("R18 文件模式：胶囊行可见、筛选条隐藏", not page.chip_row.isHidden() and page.filter_bar.isHidden())
-page._select_file_tab("sent")
+page._select_file_tab("send")
 app.processEvents()
-check("R19 胶囊选中态切换正确", page._file_tab == "sent" and page.chips["sent"].isChecked()
-      and not page.chips["received"].isChecked())
+check("R19 胶囊选中态切换正确", page._file_tab == "send" and page.chips["send"].isChecked()
+      and not page.chips["recv"].isChecked())
 
 win.close()
 

@@ -46,12 +46,9 @@ check("R01 APP_VERSION >= V5.0",
       core.APP_VERSION in ("V5.0", "V5.0.1") or core.APP_VERSION.split("V")[-1] >= "5.0",
       core.APP_VERSION)
 check("R02 CHANGELOG 含 V5.0 条目", "V5.0" in [e[0] for e in core.CHANGELOG], core.CHANGELOG[0][0])
-check("R03 single_instance=5.0.x", "5.0.1.0" in rd("src/single_instance.py")
-      or "5.0.0.0" in rd("src/single_instance.py"))
-check("R04 macos package=5.0.x", 'VERSION = "5.0.1.0"' in rd("macos/package.py")
-      or 'VERSION = "5.0.0.0"' in rd("macos/package.py"))
-check("R05 iss=5.0.x", "JDrop_V5.0.1.0_Setup" in rd("build/JDrop_V4.10.iss")
-      or "JDrop_V5.0.0.0_Setup" in rd("build/JDrop_V4.10.iss"))
+check("R03 single_instance=5.0.x", "5.0." in rd("src/single_instance.py"))
+check("R04 macos package=5.0.x", 'VERSION = "5.0.' in rd("macos/package.py"))
+check("R05 iss=5.0.x", "JDrop_V5.0." in rd("build/JDrop_V4.10.iss"))
 
 # ---- 关键修复：内嵌兜底 Logo == 新母版 ----
 s = rd("src/brand_png_b64.py")

@@ -291,12 +291,10 @@ class _MsgDelegate(QStyledItemDelegate):
         return False
 
 class TransferPage(QWidget):
-    # V4.16：记录页重构为「文件 / 消息」两级导航——数据文件与文字消息分属两个
-    # 一级页签，各自清晰可见；文件页签下再分正在传输/已接收/已发送/失败任务。
-    # （旧版把「消息」与四个传输页签平铺在同一行，切到消息时空态被覆盖成一片空白，
-    #   用户分不清文件记录和消息的关系。）
-    TABS = [("active", "正在传输"), ("received", "已接收"), ("sent", "已发送"),
-            ("failed", "失败任务")]
+    # V5.0.2：文件记录只保留「接收 / 发送」两类——进行中的传输与失败任务按方向
+    # 并入对应类别（接收=收到的历史+正在接收+接收失败；发送=发出的历史+正在发送+发送失败），
+    # 不再用四个状态页签把同一批文件拆得七零八落。
+    TABS = [("recv", "接收"), ("send", "发送")]
     PRIMARY = [("files", "文件"), ("messages", "消息")]
 
     def __init__(self, win):
@@ -351,13 +349,25 @@ class TransferPage(QWidget):
         self.filter_bar = QWidget()
         fl = QHBoxLayout(self.filter_bar)
         fl.setContentsMargins(0, 0, 0, 0)
-        fl.setSpacing(10)
+        fl.setSpacing(8)
         self.filter_lbl = QLabel("筛选")
         self.filter_lbl.setObjectName("muted")
         fl.addWidget(self.filter_lbl)
         fl.addWidget(self.peer_chip)
-        fl.addWidget(self.msg_dir_combo)
-        fl.addWidget(self.msg_date_edit)
+        # V5.0.2：消息方向筛选由「下拉 + 日期框」改为胶囊筛选条（全部 / 收到 / 发出），
+        # 与文件页的胶囊语言统一，排版更简洁；下拉/日期对象保留但隐藏，过滤逻辑不变。
+        self.msg_dir_combo.hide()
+        self.msg_date_edit.hide()
+        self.msg_chips: dict = {}
+        for _i, _lbl in enumerate(["全部", "收到", "发出"]):
+            _b = QPushButton(_lbl)
+            _b.setProperty("kind", "chip")
+            _b.setCheckable(True)
+            _b.setCursor(Qt.PointingHandCursor)
+            _b.clicked.connect(lambda _=False, k=_i: self._set_msg_dir(k))
+            fl.addWidget(_b)
+            self.msg_chips[_i] = _b
+        self.msg_chips[0].setChecked(True)
         self.clear_filter_btn = button("清除筛选", "ghost", fixed_width=96)
         self.clear_filter_btn.clicked.connect(self._clear_msg_filters)
         self.clear_filter_btn.hide()
@@ -372,7 +382,7 @@ class TransferPage(QWidget):
         # 分段
         # V5.0.1：文件二级筛选由分段控件改为「胶囊筛选条」——更现代、更醒目，
         # 选中态实心品牌色，未选态描边胶囊，与微信/现代工具的筛选交互一致。
-        self._file_tab = "active"
+        self._file_tab = "recv"
         self.chips: dict = {}
         self.chip_row = QWidget()
         cr = QHBoxLayout(self.chip_row)
@@ -387,7 +397,7 @@ class TransferPage(QWidget):
             cr.addWidget(b)
             self.chips[key] = b
         cr.addStretch(1)
-        self.chips["active"].setChecked(True)
+        self.chips["recv"].setChecked(True)
         seg_row = QHBoxLayout()
         seg_row.setSpacing(12)
         seg_row.addWidget(self.chip_row, 0, Qt.AlignLeft)
@@ -621,9 +631,17 @@ class TransferPage(QWidget):
         self.win.toast(f"已清空全部记录（删除 {n} 条任务，进行中保留）" if n else "已清空全部记录")
         self.refresh()
 
+    def _set_msg_dir(self, i: int):
+        """V5.0.2：消息方向胶囊筛选——驱动隐藏的 combo（过滤逻辑不变）并同步选中态。"""
+        self.msg_dir_combo.setCurrentIndex(i)   # 触发 refresh
+        for k, b in self.msg_chips.items():
+            b.setChecked(k == i)
+
     def _clear_msg_filters(self):
         """V4.14：一键清除消息筛选（设备/方向/日期/关键词）。"""
         self.msg_dir_combo.setCurrentIndex(0)
+        for k, b in self.msg_chips.items():
+            b.setChecked(k == 0)
         self.msg_date_edit.blockSignals(True)
         self.msg_date_edit.clear()
         self.msg_date_edit.blockSignals(False)
@@ -735,21 +753,32 @@ class TransferPage(QWidget):
         rows.sort(key=lambda x: x.get("time", 0), reverse=True)
         return rows[:500]
 
+    def _recv_rows(self):
+        """接收类：正在接收 + 接收失败 + 已接收历史（进行中/失败置顶，历史在后）。"""
+        rows = [r for r in self._active_rows() if r.get("direction") != "send"]
+        rows += [r for r in self._failed_rows() if r.get("direction") != "send"]
+        rows += build_received_rows()
+        return rows
+
+    def _send_rows(self):
+        """发送类：正在发送 + 发送失败 + 已发送历史。"""
+        rows = [r for r in self._active_rows() if r.get("direction") == "send"]
+        rows += [r for r in self._failed_rows() if r.get("direction") == "send"]
+        rows += build_sent_rows()
+        return rows
+
     def refresh(self):
         if self._mode == "messages":
             self._refresh_messages()
             self.sel_bar.hide()
             self._update_primary_counts()
             return
-        # 文件模式：胶囊筛选条 + 传输列表
         key = self._file_tab
-        counts = {"active": len(self._active_rows()), "received": len(build_received_rows()),
-                  "sent": len(build_sent_rows()), "failed": len(self._failed_rows())}
+        counts = {"recv": len(self._recv_rows()), "send": len(self._send_rows())}
         for k, b in self.chips.items():
             b.setText(self._tab_label(k, counts.get(k, 0)))
         self._update_primary_counts(counts)
-        rows = {"active": self._active_rows, "received": build_received_rows,
-                "sent": build_sent_rows, "failed": self._failed_rows}[key]()
+        rows = self._recv_rows() if key == "recv" else self._send_rows()
         kw = self.search.text().strip().lower()
         if kw:
             rows = [r for r in rows
@@ -764,11 +793,9 @@ class TransferPage(QWidget):
                     return rid == pid          # 有 id 的行按 id 精确匹配
                 return pn in str(r.get("subtitle", "")).lower()   # 旧记录回退名称
             rows = [r for r in rows if _peer_match(r)]
-        hist = key in ("received", "sent", "failed")
-        self.delegate.checkable = hist
-        if key == "received":
-            # V4.9.7a：进入已接收页签即视为已读——未读角标只提示"有新文件"，
-            # 看过列表即清除（旧实现只有点开文件才清，角标永远挂着）
+        self.delegate.checkable = True   # 勾选框由行内 kind 自限（进行中行不画勾选框）
+        if key == "recv":
+            # 进入接收页即视为已读——未读角标只提示"有新文件"，看过列表即清除
             recs = load_json(RECV_RECORDS_PATH, {})
             changed = False
             for r in recs.values():
@@ -779,17 +806,16 @@ class TransferPage(QWidget):
                 save_json_atomic(RECV_RECORDS_PATH, recs)
         for r in rows:
             r["_sel"] = self._row_key(r) in self._sel
-        self.sel_bar.setVisible(hist and bool(rows))
+        self.sel_bar.setVisible(bool(self._sel))
         self._update_sel_count()
         model: TaskModel = self.view.model()
         model.set_rows(rows)
         self.stack.setCurrentIndex(1 if rows else 0)
         if not rows:
-            self.empty._icon = "folder"
-            self.empty._title = {"active": "暂无进行中的传输", "received": "暂无接收文件",
-                                 "sent": "暂无发送记录", "failed": "没有失败任务"}[key]
-            self.empty._sub = {"active": "从传输首页选择文件即可开始", "received": "同事发送文件后会出现在这里",
-                               "sent": "你发送的文件会记录在这里", "failed": "一切顺利"}[key]
+            self.empty._icon = "download" if key == "recv" else "upload"
+            self.empty._title = "暂无接收记录" if key == "recv" else "暂无发送记录"
+            self.empty._sub = ("同事发来的文件、正在接收与接收失败都会汇总在这里"
+                               if key == "recv" else "你发出的文件、正在发送与发送失败都会汇总在这里")
             self.empty.update()
 
     def _refresh_messages(self):
@@ -808,8 +834,7 @@ class TransferPage(QWidget):
         """V4.16：一级页签计数——文件=四类记录总数，消息=文字消息总数，
         让「数据文件」与「消息」两侧都一眼可见各自体量。"""
         if counts is None:
-            counts = {"active": len(self._active_rows()), "received": len(build_received_rows()),
-                      "sent": len(build_sent_rows()), "failed": len(self._failed_rows())}
+            counts = {"recv": len(self._recv_rows()), "send": len(self._send_rows())}
         file_total = sum(counts.values())
         try:
             msg_total = sum(len(c.get("messages", []))
@@ -830,7 +855,8 @@ class TransferPage(QWidget):
             rows = [r for r in rows if (pid and str(r.get("pid", "")).lower() == pid)
                     or (not pid and pn and pn in r["subtitle"].lower())]
         # V4.10：方向 / 日期筛选
-        if self.msg_dir_combo.isVisible():
+        # V5.0.2：方向筛选由胶囊驱动隐藏的 combo，这里不再以可见性为开关
+        if True:
             want_out = {1: False, 2: True}.get(self.msg_dir_combo.currentIndex())
             if want_out is not None:
                 rows = [r for r in rows if bool(r.get("out")) == want_out]
@@ -1069,7 +1095,7 @@ class TransferPage(QWidget):
         mm = QMenu(self)
         if not idx.isValid():
             # 空白处右键：批量操作
-            if self._file_tab in ("received", "sent", "failed") and self._current_rows():
+            if self._current_rows():
                 mm.addAction("全选 / 取消全选", self.select_all)
                 if self._sel:
                     mm.addAction(f"删除所选（{len(self._sel)}）", self.batch_delete)

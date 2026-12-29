@@ -205,6 +205,11 @@ class HomePage(QWidget):
         me_info.addWidget(self.me_top_net)
         mb.addLayout(me_info, 1)
         lay.addWidget(self.me_bar)
+        # V5.0.2：首页改为左右结构——左「发送」右「选择接收设备」，不再上下堆叠
+        cols = QHBoxLayout()
+        cols.setSpacing(16)
+        send_col = QVBoxLayout()
+        send_col.setSpacing(8)
         head = QHBoxLayout()
         t = QLabel("发送文件")
         t.setObjectName("h1")
@@ -215,7 +220,7 @@ class HomePage(QWidget):
         self.me_name = QLabel(self.be.host_name)
         self.me_name.setObjectName("muted")
         head.addWidget(self.me_name)
-        lay.addLayout(head)
+        send_col.addLayout(head)
 
         # 拖放区
         self.drop = QFrame()
@@ -244,24 +249,27 @@ class HomePage(QWidget):
         self.drop.dragEnterEvent = lambda e: e.acceptProposedAction() if e.mimeData().hasUrls() else None
         self.drop.dropEvent = lambda e: self.add_dropped(
             [u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile()])
-        lay.addWidget(self.drop)
+        send_col.addWidget(self.drop)
         self.pending_lbl = QLabel("")
         self.pending_lbl.setObjectName("muted")
         self.pending_lbl.setWordWrap(True)
         self.pending_lbl.setCursor(Qt.PointingHandCursor)
         self.pending_lbl.mousePressEvent = lambda e: self._clear_pending()
-        lay.addWidget(self.pending_lbl)
+        send_col.addWidget(self.pending_lbl)
         # V4.9.6：文件可携带文字备注（随传输送达，双方记录页显示）
         self.note_input = QLineEdit()
         self.note_input.setPlaceholderText("备注（随文件发送，可选，最多 200 字）")
         self.note_input.setMaxLength(200)
         self.note_input.setEnabled(False)   # V4.9.7：有待发文件才可用
-        lay.addWidget(self.note_input)
+        send_col.addWidget(self.note_input)
 
-        # 设备选择
+        cols.addLayout(send_col, 1)
+        sel_col = QVBoxLayout()
+        sel_col.setSpacing(8)
+        # 设备选择（右列）
         h = QLabel("选择接收设备")
         h.setObjectName("h2")
-        lay.addWidget(h)
+        sel_col.addWidget(h)
         self.dev_area = QScrollArea()
         self.dev_area.viewport().setAutoFillBackground(False)  # V4.9.1 深色防白块
         self.dev_area.setWidgetResizable(True)
@@ -274,7 +282,7 @@ class HomePage(QWidget):
         self.dev_lay.addStretch(1)
         self.dev_area.setWidget(self.dev_host)
         self.dev_host.setAutoFillBackground(False)  # V4.9.2 深色防白块
-        lay.addWidget(self.dev_area, 1)
+        sel_col.addWidget(self.dev_area, 1)
 
         from qt_widgets import FlowLayout as _Flow
         act = _Flow(hspace=8, vspace=6, min_item_w=80, uniform=False)
@@ -292,7 +300,9 @@ class HomePage(QWidget):
         self.send_btn = button("发送文件", "primary", icon="send", fixed_width=116)
         self.send_btn.clicked.connect(self._send)
         act.addWidget(self.send_btn)
-        lay.addLayout(act)
+        sel_col.addLayout(act)
+        cols.addLayout(sel_col, 1)
+        lay.addLayout(cols, 1)
         lay.addWidget(hline())
 
         # 接收请求（首页审批）
@@ -355,15 +365,8 @@ class HomePage(QWidget):
         self.lan_warn.setWordWrap(True)
         self.lan_warn.hide()
         ql.addWidget(self.lan_warn)
-        r1 = QHBoxLayout()
-        self.copy_btn = button("复制地址", "soft", icon="copy", fixed_width=100)
-        self.copy_btn.clicked.connect(self._copy_url)
-        r1.addWidget(self.copy_btn)
-        self.refresh_btn = button("刷新", "soft", icon="refresh", fixed_width=88)
-        self.refresh_btn.clicked.connect(self._new_code)
-        r1.addWidget(self.refresh_btn)
-        ql.addLayout(r1)
-        # V4.13.4：自定义 4 位数字接入码
+        # V5.0.2：精简——去掉「复制地址 / 刷新」按钮，扫码即可；接入码自动轮换、过期自动重生成
+        # V4.13.4：自定义 4 位数字接入码（保留）
         r1b = QHBoxLayout()
         self.custom_code = QLineEdit()
         self.custom_code.setPlaceholderText("自定义接入码")
@@ -412,9 +415,7 @@ class HomePage(QWidget):
         self.addr_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.addr_combo.currentIndexChanged.connect(self._addr_changed)
         lay.addWidget(self.addr_combo)
-        self.manage_btn = button("管理已接入设备", "ghost", icon="phone", fixed_width=150)
-        self.manage_btn.clicked.connect(self.win.open_mobile_dialog)
-        lay.addWidget(self.manage_btn, 0, Qt.AlignHCenter)
+        # V5.0.2：去掉「管理已接入设备」按钮——设备管理在「设备」页，首页只保留扫码
         notice = QLabel("⚠️ HTTP 明文传输：接入码是授权不是加密，仅可信局域网使用。")
         notice.setObjectName("muted")
         notice.setWordWrap(True)

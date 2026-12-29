@@ -707,14 +707,14 @@ def main() -> int:
                     win.switch(k)
                     app.processEvents()
                     win.grab().save(str(outdir / f"selftest_{fname}.png"))
-                # V4.14：消息时间线实拍（记录页默认在传输页签，切到消息再截）
+                # V5.0.2：记录页已改为「文件/消息」一级 + 接收/发送二级胶囊，切消息走 primary
                 try:
                     tp = win.transfer_page
                     win.switch("records")
-                    tp.seg._btns["messages"].click()
+                    tp.switch_primary("messages")
                     app.processEvents(); app.processEvents()
                     win.grab().save(str(outdir / "selftest_p_records_messages.png"))
-                    tp.seg._btns["active"].click()
+                    tp.switch_primary("files")
                 except Exception as e:
                     diag["records_msg_err"] = repr(e)[:200]
                 # V4.11.0-beta1：真实 EXE 里抓取“扫码地址”下拉，用带长网卡名的
