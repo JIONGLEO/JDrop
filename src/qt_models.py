@@ -149,9 +149,15 @@ class ConversationDelegate(QStyledItemDelegate):
         f_t = ft_font(FONT_CAPTION)
         q.setFont(f_t)
         q.setPen(QPen(QColor(p["TEXT_3"])))
-        ts = fmt_time(float(r.get("ts") or 0))
+        try:
+            ts = fmt_time(float(r.get("ts") or 0))
+        except (TypeError, ValueError):
+            ts = ""
         q.drawText(QRectF(right_x, rect.top() + 14, right_w - 4, 16), Qt.AlignRight | Qt.AlignVCenter, ts)
-        unread = int(r.get("unread") or 0)
+        try:
+            unread = int(r.get("unread") or 0)
+        except (TypeError, ValueError):
+            unread = 0
         if unread > 0:
             txt = str(unread) if unread < 100 else "99+"
             f_b = ft_font(FONT_CAPTION)

@@ -290,6 +290,23 @@ class _MsgDelegate(QStyledItemDelegate):
             return True
         return False
 
+def _as_num(v, default=0.0):
+    """安全转数字：兼容台账/任务里把 size/时间戳存成字符串（甚至 ISO 串）的情况。
+    无法解析则回退 default，避免 time.localtime(str) 之类抛
+    "'str' object cannot be interpreted as an integer" 拖垮记录页。"""
+    if isinstance(v, bool):
+        return default
+    if isinstance(v, (int, float)):
+        return v
+    try:
+        s = str(v).strip()
+        if not s:
+            return default
+        return float(s)
+    except (TypeError, ValueError):
+        return default
+
+
 class TransferPage(QWidget):
     # V5.0.2：文件记录只保留「接收 / 发送」两类——进行中的传输与失败任务按方向
     # 并入对应类别（接收=收到的历史+正在接收+接收失败；发送=发出的历史+正在发送+发送失败），
@@ -673,16 +690,16 @@ class TransferPage(QWidget):
         # V4.9.5：复用后端 ACTIVE_STATES——旧实现漏了"等待接收"/"等待重连"，
         # 等待审批的任务在记录页四个页签全部隐身
         tasks = [t for t in self.be.tasks.all_tasks()
-                 if t["status"] in ACTIVE_STATES]
+                 if t.get("status", "") in ACTIVE_STATES]
         tasks += list(self.be.incoming_views.values())
         rows = []
         for t in tasks:
             files = t.get("files", [])
-            total = sum(f.get("size", 0) for f in files) or 1
-            done = sum(f.get("done_bytes", 0) for f in files)
+            total = sum(_as_num(f.get("size")) for f in files) or 1
+            done = sum(_as_num(f.get("done_bytes")) for f in files)
             direction = "发送给" if t.get("direction") == "send" else "接收自"
             names = "、".join(f.get("name", "") for f in files[:2]) + (f" 等 {len(files)} 个" if len(files) > 2 else "")
-            speeds = [f.get("speed") or 0 for f in files]
+            speeds = [_as_num(f.get("speed")) for f in files]
             speed = max(speeds) if speeds else 0
             remain = total - done
             eta = (remain / speed) if speed > 0 else None
@@ -701,8 +718,10 @@ class TransferPage(QWidget):
     def _failed_rows(self):
         rows = []
         for t in self.be.tasks.all_tasks():
-            if t["status"] in ("失败", "已拒绝", "已取消"):
+            st = t.get("status", "")
+            if st in ("失败", "已拒绝", "已取消"):
                 files = t.get("files", [])
+                _ts = _as_num(t.get("updated") or t.get("created") or 0)
                 rows.append({
                     "kind": "failed", "task_id": t.get("task_id", ""), "direction": t.get("direction", "send"),
                     "peer": t.get("target_id", ""),   # V4.9.7：peer 过滤按 id
@@ -710,14 +729,13 @@ class TransferPage(QWidget):
                     "subtitle": f"发送给 {t.get('target_name', '')} · {len(files)} 个文件",
                     # V4.15：结构化字段 + 失败原因（终态可读）
                     "peer_name": t.get("target_name", ""),
-                    "size_text": human_size(sum(f.get("size", 0) for f in files)),
+                    "size_text": human_size(sum(_as_num(f.get("size")) for f in files)),
                     "time_text": time.strftime(
                         "%m-%d %H:%M",
-                        time.localtime(t.get("updated", t.get("created", 0)))
-                    )
-                    if t.get("updated", t.get("created", 0)) else "",
+                        time.localtime(_ts)
+                    ) if _ts > 0 else "",
                     "fail_reason": t.get("message", "") or "",
-                    "status": t["status"], "raw": t,
+                    "status": st, "raw": t,
                 })
         return rows
 

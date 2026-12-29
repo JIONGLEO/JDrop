@@ -25,8 +25,8 @@ from pathlib import Path
 # V4.15.1 F7：本模块为历史内置安装器，已被 build/JDrop_V4.10.spec 排除、不参与正式交付；
 # 这里把版本标签与默认目录对齐现实（原先 VERSION_LABEL="V4.9"、默认目录写死 E:\JDropanzhuang 均已过时），
 # 仅保留给便携版自安装/测试使用。
-VERSION = "5.0.3.0"
-VERSION_LABEL = "V5.0.3"
+VERSION = "5.0.4.0"
+VERSION_LABEL = "V5.0.4"
 DEFAULT_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Programs", "JDrop")
 PRODUCT = "JDrop"

@@ -36,7 +36,7 @@ check("R01 APP_VERSION >= V4.16",
 check("R02 CHANGELOG 含 V4.16 条目", "V4.16" in [e[0] for e in core.CHANGELOG], core.CHANGELOG[0][0])
 check("R03 版本链文件已切 >= 4.16.0.0",
       any(v in Path(str(Path(__file__).resolve().parents[1] / "src/single_instance.py")).read_text(encoding="utf-8-sig")
-          for v in ("5.0.3.0", "5.0.2.0", "5.0.1.0", "5.0.0.0", "4.16.0.0")))
+          for v in ("5.0.4.0", "5.0.3.0", "5.0.2.0", "5.0.1.0", "5.0.0.0", "4.16.0.0")))
 
 # ============ B. 记录页两级导航结构 ============
 th.init_fonts(app)
