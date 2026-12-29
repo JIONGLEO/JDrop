@@ -768,55 +768,73 @@ class TransferPage(QWidget):
         return rows
 
     def refresh(self):
-        if self._mode == "messages":
+        # V5.0.3 关键修复：先按当前模式同步可见性与「安全索引」，再构建数据。
+        # 旧实现里 switch_primary 已把文件胶囊设为可见，但若随后 refresh 在构建
+        # 文件行时抛异常（真实数据缺字段/记录损坏），就会停在上一屏的消息列表——
+        # 表现为「点了接收/发送却显示聊天记录」。现在：文件模式先落到空态(0)，
+        # 构建失败也只会显示空态/错误态，绝不会残留消息时间线(2)。
+        is_files = self._mode == "files"
+        self.chip_row.setVisible(is_files)
+        self.filter_bar.setVisible(not is_files)
+        if not is_files:
             self._refresh_messages()
             self.sel_bar.hide()
             self._update_primary_counts()
             return
-        key = self._file_tab
-        counts = {"recv": len(self._recv_rows()), "send": len(self._send_rows())}
-        for k, b in self.chips.items():
-            b.setText(self._tab_label(k, counts.get(k, 0)))
-        self._update_primary_counts(counts)
-        rows = self._recv_rows() if key == "recv" else self._send_rows()
-        kw = self.search.text().strip().lower()
-        if kw:
-            rows = [r for r in rows
-                    if kw in str(r.get("title", "")).lower()
-                    or kw in str(r.get("subtitle", "")).lower()]
-        if self._peer_id or self._peer_name:
-            pid = (self._peer_id or "").lower()
-            pn = (self._peer_name or "").lower()
-            def _peer_match(r):
-                rid = str(r.get("peer") or r.get("pid") or "").lower()
-                if pid and rid:
-                    return rid == pid          # 有 id 的行按 id 精确匹配
-                return pn in str(r.get("subtitle", "")).lower()   # 旧记录回退名称
-            rows = [r for r in rows if _peer_match(r)]
-        self.delegate.checkable = True   # 勾选框由行内 kind 自限（进行中行不画勾选框）
-        if key == "recv":
-            # 进入接收页即视为已读——未读角标只提示"有新文件"，看过列表即清除
-            recs = load_json(RECV_RECORDS_PATH, {})
-            changed = False
-            for r in recs.values():
-                if r.get("unread"):
-                    r["unread"] = False
-                    changed = True
-            if changed:
-                save_json_atomic(RECV_RECORDS_PATH, recs)
-        for r in rows:
-            r["_sel"] = self._row_key(r) in self._sel
-        self.sel_bar.setVisible(bool(self._sel))
-        self._update_sel_count()
-        model: TaskModel = self.view.model()
-        model.set_rows(rows)
-        self.stack.setCurrentIndex(1 if rows else 0)
-        if not rows:
-            self.empty._icon = "download" if key == "recv" else "upload"
-            self.empty._title = "暂无接收记录" if key == "recv" else "暂无发送记录"
-            self.empty._sub = ("同事发来的文件、正在接收与接收失败都会汇总在这里"
-                               if key == "recv" else "你发出的文件、正在发送与发送失败都会汇总在这里")
+        self.stack.setCurrentIndex(0)      # 安全默认：文件模式先显示空态
+        self.sel_bar.hide()
+        try:
+            key = self._file_tab
+            counts = {"recv": len(self._recv_rows()), "send": len(self._send_rows())}
+            for k, b in self.chips.items():
+                b.setText(self._tab_label(k, counts.get(k, 0)))
+            self._update_primary_counts(counts)
+            rows = self._recv_rows() if key == "recv" else self._send_rows()
+            kw = self.search.text().strip().lower()
+            if kw:
+                rows = [r for r in rows
+                        if kw in str(r.get("title", "")).lower()
+                        or kw in str(r.get("subtitle", "")).lower()]
+            if self._peer_id or self._peer_name:
+                pid = (self._peer_id or "").lower()
+                pn = (self._peer_name or "").lower()
+                def _peer_match(r):
+                    rid = str(r.get("peer") or r.get("pid") or "").lower()
+                    if pid and rid:
+                        return rid == pid          # 有 id 的行按 id 精确匹配
+                    return pn in str(r.get("subtitle", "")).lower()   # 旧记录回退名称
+                rows = [r for r in rows if _peer_match(r)]
+            self.delegate.checkable = True   # 勾选框由行内 kind 自限（进行中行不画勾选框）
+            if key == "recv":
+                # 进入接收页即视为已读——未读角标只提示"有新文件"，看过列表即清除
+                recs = load_json(RECV_RECORDS_PATH, {})
+                changed = False
+                for r in recs.values():
+                    if isinstance(r, dict) and r.get("unread"):
+                        r["unread"] = False
+                        changed = True
+                if changed:
+                    save_json_atomic(RECV_RECORDS_PATH, recs)
+            for r in rows:
+                r["_sel"] = self._row_key(r) in self._sel
+            model: TaskModel = self.view.model()
+            model.set_rows(rows)
+            self.stack.setCurrentIndex(1 if rows else 0)
+            self.sel_bar.setVisible(bool(self._sel))
+            self._update_sel_count()
+            if not rows:
+                self.empty._icon = "download" if key == "recv" else "upload"
+                self.empty._title = "暂无接收记录" if key == "recv" else "暂无发送记录"
+                self.empty._sub = ("同事发来的文件、正在接收与接收失败都会汇总在这里"
+                                   if key == "recv" else "你发出的文件、正在发送与发送失败都会汇总在这里")
+                self.empty.update()
+        except Exception as e:
+            # 兜底：任何构建异常都落到空态并显示原因，绝不把界面留在消息列表
+            self.empty._icon = "warning"
+            self.empty._title = "记录加载失败"
+            self.empty._sub = (str(e)[:80] or e.__class__.__name__)
             self.empty.update()
+            self.stack.setCurrentIndex(0)
 
     def _refresh_messages(self):
         """V4.16：消息模式渲染。切入即全部已读（mark_read 顺带回送已读回执），

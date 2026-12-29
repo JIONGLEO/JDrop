@@ -528,17 +528,17 @@ class SenderEngine:
         接收端已有 .part 偏移，重发经 X-Resume 断点续传；取消随时中断。
         V4.9.8：成功即恢复「传输中」（4.9.7 卡在「等待重连」的显示失真修复）。"""
         reason = ""
-        for attempt in range(3):
+        for attempt in range(4):   # V5.0.3：瞬态重试 3→4 次，弱网/WiFi 抖动更稳
             ok, reason, transient = self._send_one_ex(task, f, speed_win, conn_holder)
             if ok:
                 self.tasks.update(task["task_id"], status="传输中")
                 return True, "ok"
-            if not transient or attempt == 2:
+            if not transient or attempt == 3:
                 return False, reason
             if self._is_cancelled(task["task_id"]):
                 return False, "已取消"
             self.tasks.update(task["task_id"], status=STATUS_RECONNECT)
-            delay = 1.0 * (2 ** attempt)
+            delay = min(4.0, 1.0 * (2 ** attempt))   # 退避封顶 4s，避免长断连时干等
             deadline = time.monotonic() + delay
             while time.monotonic() < deadline:
                 if self._is_cancelled(task["task_id"]):

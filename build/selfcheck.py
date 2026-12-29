@@ -13,7 +13,7 @@ from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
 DIST = BASE / "dist"
-VERSION = sys.argv[1] if len(sys.argv) > 1 else "5.0.2.0"
+VERSION = sys.argv[1] if len(sys.argv) > 1 else "5.0.3.0"
 FAIL = []
 
 

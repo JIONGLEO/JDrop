@@ -591,12 +591,25 @@ def member_view(parent=None) -> QListView:
 # ---------------------------------------------------------------------------
 # 行数据构造辅助
 # ---------------------------------------------------------------------------
+def _safe_size(v) -> int:
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def build_received_rows() -> list:
     rows = []
-    for rid, r in load_json(RECV_RECORDS_PATH, {}).items():
+    data = load_json(RECV_RECORDS_PATH, {})
+    if not isinstance(data, dict):
+        data = {}
+    for rid, r in data.items():
+        if not isinstance(r, dict):
+            continue
         path = r.get("path", "")
         missing = (not path) or (not Path(path).exists())
-        sub = f"来自 {r.get('from', '')} · {r.get('time', '')} · {human_size(r.get('size', 0))}"
+        size = _safe_size(r.get("size", 0))
+        sub = f"来自 {r.get('from', '')} · {r.get('time', '')} · {human_size(size)}"
         note = str(r.get("note", "") or "").strip()
         if note:
             sub += f" · 备注：{note}"   # V4.9.6：随文件携带的文字备注
@@ -606,8 +619,8 @@ def build_received_rows() -> list:
             "subtitle": sub,
             "status": "", "path": path, "missing": missing,
             "unread": bool(r.get("unread")), "time": r.get("time", ""),
-            "ts_epoch": int(r.get("ts_epoch") or 0),
-            "peer_name": r.get("from", ""), "size_text": human_size(r.get("size", 0)),
+            "ts_epoch": _safe_size(r.get("ts_epoch")),
+            "peer_name": r.get("from", ""), "size_text": human_size(size),
             "time_text": r.get("time", ""), "note_text": note,
         })
     rows.sort(key=lambda x: (x.get("ts_epoch") or 0, str(x.get("time") or "")),
@@ -617,13 +630,19 @@ def build_received_rows() -> list:
 
 def build_sent_rows() -> list:
     rows = []
-    for i, r in enumerate(load_json(SENT_RECORDS_PATH, [])):
+    data = load_json(SENT_RECORDS_PATH, [])
+    if not isinstance(data, list):
+        data = []
+    for i, r in enumerate(data):
+        if not isinstance(r, dict):
+            continue
         # V4.9.3：sent 记录为 list 无稳定 id，用索引定位（单次渲染内一致，删除按内容匹配）
         st = r.get("status", "")
         # V4.9.4：失败/取消的发送也在台账里可见（带原因），不再只有"已送达"
         pill = {"发送失败": "失败", "已取消": "已取消"}.get(st, "")
         reason = r.get("fail_reason", "")
-        sub = f"发给 {r.get('target_name', '')} · {r.get('time', '')} · {human_size(r.get('size', 0))}"
+        size = _safe_size(r.get("size", 0))
+        sub = f"发给 {r.get('target_name', '')} · {r.get('time', '')} · {human_size(size)}"
         note = str(r.get("note", "") or "").strip()
         if note:
             sub += f" · 备注：{note}"   # V4.9.6：随文件携带的文字备注
@@ -634,8 +653,8 @@ def build_sent_rows() -> list:
             "raw": r, "title": r.get("name", ""), "subtitle": sub,
             "peer": r.get("target_id", ""),   # V4.9.7：peer 过滤按 id
             "status": pill, "path": "", "time": r.get("time", ""),
-            "ts_epoch": int(r.get("ts_epoch") or 0),
-            "peer_name": r.get("target_name", ""), "size_text": human_size(r.get("size", 0)),
+            "ts_epoch": _safe_size(r.get("ts_epoch")),
+            "peer_name": r.get("target_name", ""), "size_text": human_size(size),
             "time_text": r.get("time", ""), "note_text": note,
             "fail_reason": reason,
         })

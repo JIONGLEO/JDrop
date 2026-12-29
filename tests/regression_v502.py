@@ -33,9 +33,9 @@ def rd(p):
 
 
 # ---- 版本 ----
-check("R01 APP_VERSION=V5.0.2", core.APP_VERSION == "V5.0.2", core.APP_VERSION)
-check("R02 CHANGELOG 顶部 V5.0.2", core.CHANGELOG[0][0] == "V5.0.2", core.CHANGELOG[0][0])
-check("R03 版本链 5.0.2.0", "5.0.2.0" in rd("src/single_instance.py"))
+check("R01 APP_VERSION >= V5.0.2", core.APP_VERSION.split("V")[-1] >= "5.0.2", core.APP_VERSION)
+check("R02 CHANGELOG 含 V5.0.2", "V5.0.2" in [e[0] for e in core.CHANGELOG], core.CHANGELOG[0][0])
+check("R03 版本链 5.0.x", "5.0." in rd("src/single_instance.py"))
 
 # ---- 设备页：分页 + 扁平列表行 ----
 dv = rd("src/qt_pages_devices.py")
