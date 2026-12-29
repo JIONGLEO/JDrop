@@ -312,7 +312,7 @@ class TransferPage(QWidget):
     # 并入对应类别（接收=收到的历史+正在接收+接收失败；发送=发出的历史+正在发送+发送失败），
     # 不再用四个状态页签把同一批文件拆得七零八落。
     TABS = [("recv", "接收"), ("send", "发送")]
-    PRIMARY = [("files", "文件"), ("messages", "消息")]
+    PRIMARY = [("files", "文件传输"), ("messages", "文字消息")]
 
     def __init__(self, win):
         super().__init__()
@@ -325,16 +325,18 @@ class TransferPage(QWidget):
         # 顶栏
         head = QHBoxLayout()
         head.setSpacing(12)
-        t = QLabel("记录")
+        t = QLabel("传输记录")
         t.setObjectName("h1")
         head.addWidget(t)
         head.addStretch(1)
-        self.search = SearchBox("搜索记录")
+        self._queries = {}
+        self.search = SearchBox("搜索文件")
+        self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(lambda _: self.refresh())
         # V4.10-beta2：改弹性最小宽（fixed 220 在窄窗口挤压方向/日期控件）
         self.search.setMinimumWidth(180)
         self.search.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        head.addWidget(self.search, 1)
+        
         # V4.9.2：设备过滤芯片（移入统一筛选条；V4.14）
         self._peer_name = None
         self._peer_id = None   # V4.9.7：peer 过滤 id 基准
@@ -352,8 +354,14 @@ class TransferPage(QWidget):
         prim_row = QHBoxLayout()
         prim_row.setSpacing(12)
         prim_row.addWidget(self.primary, 0, Qt.AlignLeft)
-        prim_row.addStretch(1)
-        lay.addLayout(prim_row)
+        prim_row.addWidget(self.search, 1)
+        panel = QFrame()
+        panel.setObjectName("studio")
+        toolbar = QVBoxLayout(panel)
+        toolbar.setContentsMargins(16, 12, 16, 12)
+        toolbar.setSpacing(10)
+        toolbar.addLayout(prim_row)
+        lay.addWidget(panel)
         # V4.14：筛选工具栏统一成行——设备 / 方向 / 日期 / 清除 + 结果计数
         self.msg_dir_combo = Combo()
         self.msg_dir_combo.addItems(["全部方向", "收到的", "发出的"])
@@ -370,7 +378,7 @@ class TransferPage(QWidget):
         self.filter_lbl = QLabel("筛选")
         self.filter_lbl.setObjectName("muted")
         fl.addWidget(self.filter_lbl)
-        fl.addWidget(self.peer_chip)
+        head.insertWidget(1, self.peer_chip)
         # V5.0.2：消息方向筛选由「下拉 + 日期框」改为胶囊筛选条（全部 / 收到 / 发出），
         # 与文件页的胶囊语言统一，排版更简洁；下拉/日期对象保留但隐藏，过滤逻辑不变。
         self.msg_dir_combo.hide()
@@ -419,8 +427,15 @@ class TransferPage(QWidget):
         seg_row.setSpacing(12)
         seg_row.addWidget(self.chip_row, 0, Qt.AlignLeft)
         seg_row.addWidget(self.filter_bar, 1)
-        lay.addLayout(seg_row)
-        lay.addWidget(hline())
+        self.state_filter = Combo()
+        self.state_filter.addItems(["全部状态", "进行中", "失败", "已完成", "已取消"])
+        self.state_filter.currentIndexChanged.connect(lambda _: self.refresh())
+        cr.addSpacing(16)
+        cr.addWidget(self.state_filter)
+        self.matches = QLabel()
+        self.matches.setObjectName("muted")
+        cr.addWidget(self.matches)
+        toolbar.addLayout(seg_row)
         # 主体
         self.stack = QStackedWidget()
         self.empty = EmptyState("folder", "暂无进行中的传输", "从传输首页选择文件即可开始")
@@ -512,6 +527,13 @@ class TransferPage(QWidget):
 
     def switch_primary(self, mode: str):
         """V4.16：一级导航切换「文件 / 消息」——彻底分离数据文件与文字消息。"""
+        self._queries[self._mode] = self.search.text()
+        self.search.blockSignals(True)
+        self.search.setText(self._queries.get(mode, ""))
+        self.search.blockSignals(False)
+        self.search.setPlaceholderText("搜索文件" if mode == "files" else "搜索文字消息")
+        self.open_dir_btn.setVisible(mode == "files")
+        self.primary.set_current(mode)
         self._mode = mode
         self._sel.clear()
         is_files = mode == "files"
@@ -771,17 +793,17 @@ class TransferPage(QWidget):
         rows.sort(key=lambda x: x.get("time", 0), reverse=True)
         return rows[:500]
 
-    def _recv_rows(self):
+    def _recv_rows(self, tasks=None):
         """接收类：正在接收 + 接收失败 + 已接收历史（进行中/失败置顶，历史在后）。"""
-        rows = [r for r in self._active_rows() if r.get("direction") != "send"]
-        rows += [r for r in self._failed_rows() if r.get("direction") != "send"]
+        rows = [r for r in (tasks[0] if tasks is not None else self._active_rows()) if r.get("direction") != "send"]
+        rows += [r for r in (tasks[1] if tasks is not None else self._failed_rows()) if r.get("direction") != "send"]
         rows += build_received_rows()
         return rows
 
-    def _send_rows(self):
+    def _send_rows(self, tasks=None):
         """发送类：正在发送 + 发送失败 + 已发送历史。"""
-        rows = [r for r in self._active_rows() if r.get("direction") == "send"]
-        rows += [r for r in self._failed_rows() if r.get("direction") == "send"]
+        rows = [r for r in (tasks[0] if tasks is not None else self._active_rows()) if r.get("direction") == "send"]
+        rows += [r for r in (tasks[1] if tasks is not None else self._failed_rows()) if r.get("direction") == "send"]
         rows += build_sent_rows()
         return rows
 
@@ -803,11 +825,22 @@ class TransferPage(QWidget):
         self.sel_bar.hide()
         try:
             key = self._file_tab
-            counts = {"recv": len(self._recv_rows()), "send": len(self._send_rows())}
+            tasks = self._active_rows(), self._failed_rows()
+            groups = {"recv": self._recv_rows(tasks), "send": self._send_rows(tasks)}
+            counts = {k: len(v) for k, v in groups.items()}
             for k, b in self.chips.items():
                 b.setText(self._tab_label(k, counts.get(k, 0)))
             self._update_primary_counts(counts)
-            rows = self._recv_rows() if key == "recv" else self._send_rows()
+            rows = groups[key]
+            def state(r):
+                if r.get("status") in ("已取消", "取消"):
+                    return 4
+                if r.get("kind") == "failed" or r.get("status") in ("失败", "发送失败"):
+                    return 2
+                return 1 if r.get("kind") == "active" else 3
+            selected = self.state_filter.currentIndex()
+            if selected:
+                rows = [r for r in rows if state(r) == selected]
             kw = self.search.text().strip().lower()
             if kw:
                 rows = [r for r in rows
@@ -822,6 +855,7 @@ class TransferPage(QWidget):
                         return rid == pid          # 有 id 的行按 id 精确匹配
                     return pn in str(r.get("subtitle", "")).lower()   # 旧记录回退名称
                 rows = [r for r in rows if _peer_match(r)]
+            self.matches.setText(f"显示 {len(rows)} 项")
             self.delegate.checkable = True   # 勾选框由行内 kind 自限（进行中行不画勾选框）
             if key == "recv":
                 # 进入接收页即视为已读——未读角标只提示"有新文件"，看过列表即清除
@@ -870,15 +904,17 @@ class TransferPage(QWidget):
         """V4.16：一级页签计数——文件=四类记录总数，消息=文字消息总数，
         让「数据文件」与「消息」两侧都一眼可见各自体量。"""
         if counts is None:
-            counts = {"recv": len(self._recv_rows()), "send": len(self._send_rows())}
+            tasks = self._active_rows(), self._failed_rows()
+            groups = {"recv": self._recv_rows(tasks), "send": self._send_rows(tasks)}
+            counts = {k: len(v) for k, v in groups.items()}
         file_total = sum(counts.values())
         try:
             msg_total = sum(len(c.get("messages", []))
                             for c in self.be.messages.store.get("conversations", {}).values())
         except Exception:
             msg_total = 0
-        self.primary._btns["files"].setText(f"文件 {file_total}" if file_total else "文件")
-        self.primary._btns["messages"].setText(f"消息 {msg_total}" if msg_total else "消息")
+        self.primary._btns["files"].setText(f"文件传输 {file_total}" if file_total else "文件传输")
+        self.primary._btns["messages"].setText(f"文字消息 {msg_total}" if msg_total else "文字消息")
 
     def _render_messages(self, unread_pids: set | None = None):
         rows = self._message_rows(unread_pids)

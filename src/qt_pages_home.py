@@ -180,6 +180,16 @@ class HomePage(QWidget):
         self._load_addresses()
 
     # ------------------------------------------------------------------
+    def _toggle_qr(self):
+        show = self._right_scroll.isHidden()
+        self._right_scroll.setVisible(show)
+        self.qr_toggle.setText("收起扫码" if show else "手机扫码")
+
+    def _undo_item(self):
+        if self.pending:
+            self.pending.pop()
+            self._render_pending()
+
     def _build_left(self) -> QWidget:
         host = QWidget()
         lay = QVBoxLayout(host)
@@ -204,6 +214,9 @@ class HomePage(QWidget):
         self.me_top_net.setObjectName("muted")
         me_info.addWidget(self.me_top_net)
         mb.addLayout(me_info, 1)
+        self.qr_toggle = button("收起扫码", "soft", fixed_width=100)
+        self.qr_toggle.clicked.connect(self._toggle_qr)
+        mb.addWidget(self.qr_toggle)
         lay.addWidget(self.me_bar)
         # V5.0.2：首页改为左右结构——左「发送」右「选择接收设备」，不再上下堆叠
         cols = QHBoxLayout()
@@ -211,7 +224,7 @@ class HomePage(QWidget):
         send_col = QVBoxLayout()
         send_col.setSpacing(8)
         head = QHBoxLayout()
-        t = QLabel("发送文件")
+        t = QLabel("01   添加内容")
         t.setObjectName("h1")
         head.addWidget(t)
         head.addStretch(1)
@@ -219,7 +232,11 @@ class HomePage(QWidget):
         head.addWidget(self.me_pill)
         self.me_name = QLabel(self.be.host_name)
         self.me_name.setObjectName("muted")
-        head.addWidget(self.me_name)
+        self.me_name.hide()
+        self.undo_item = button("移除末项", "ghost", fixed_width=92)
+        self.undo_item.clicked.connect(self._undo_item)
+        self.undo_item.hide()
+        head.addWidget(self.undo_item)
         send_col.addLayout(head)
 
         # 拖放区
@@ -231,9 +248,14 @@ class HomePage(QWidget):
         dl = QVBoxLayout(self.drop)
         dl.setContentsMargins(16, 12, 16, 12)
         dl.setSpacing(6)
-        self.drop_title = QLabel("拖入文件到这里，或点击选择")
+        self.drop_title = QLabel("拖放文件或文件夹")
         self.drop_title.setAlignment(Qt.AlignCenter)
         self.drop_title.setObjectName("h2")
+        from qt_icons import icon_pixmap
+        emblem = QLabel()
+        emblem.setPixmap(icon_pixmap("parcel", "#169C91", 44, self.devicePixelRatioF()))
+        dl.addStretch(1)
+        dl.addWidget(emblem, 0, Qt.AlignCenter)
         dl.addWidget(self.drop_title)
         row = QHBoxLayout()
         row.addStretch(1)
@@ -245,11 +267,12 @@ class HomePage(QWidget):
         row.addWidget(self.pick_dir_btn)
         row.addStretch(1)
         dl.addLayout(row)
+        dl.addStretch(1)
         self.drop.mousePressEvent = lambda e: self._pick_files() if e.button() == Qt.LeftButton else None
         self.drop.dragEnterEvent = lambda e: e.acceptProposedAction() if e.mimeData().hasUrls() else None
         self.drop.dropEvent = lambda e: self.add_dropped(
             [u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile()])
-        send_col.addWidget(self.drop)
+        send_col.addWidget(self.drop, 1)
         self.pending_lbl = QLabel("")
         self.pending_lbl.setObjectName("muted")
         self.pending_lbl.setWordWrap(True)
@@ -263,11 +286,11 @@ class HomePage(QWidget):
         self.note_input.setEnabled(False)   # V4.9.7：有待发文件才可用
         send_col.addWidget(self.note_input)
 
-        cols.addLayout(send_col, 1)
+        
         sel_col = QVBoxLayout()
         sel_col.setSpacing(8)
         # 设备选择（右列）
-        h = QLabel("选择接收设备")
+        h = QLabel("02   选择接收设备")
         h.setObjectName("h2")
         sel_col.addWidget(h)
         self.dev_area = QScrollArea()
@@ -301,7 +324,12 @@ class HomePage(QWidget):
         self.send_btn.clicked.connect(self._send)
         act.addWidget(self.send_btn)
         sel_col.addLayout(act)
-        cols.addLayout(sel_col, 1)
+        for section in (send_col, sel_col):
+            panel = QFrame()
+            panel.setObjectName("studio")
+            section.setContentsMargins(14, 14, 14, 14)
+            panel.setLayout(section)
+            cols.addWidget(panel, 1)
         lay.addLayout(cols, 1)
         lay.addWidget(hline())
 
@@ -347,7 +375,8 @@ class HomePage(QWidget):
         ql.setSpacing(6)
         self.qr_label = QLabel()
         self.qr_label.setAlignment(Qt.AlignCenter)
-        self.qr_label.setFixedSize(224, 224)
+        self.qr_label.setFixedSize(214, 214)
+        self.qr_label.setScaledContents(True)
         self.qr_label.setObjectName("qr_surface")   # 扫码需纯白底，故意不随主题（qt_theme 白名单）
         ql.addWidget(self.qr_label, 0, Qt.AlignHCenter)
         self.url_label = QLabel()
@@ -472,10 +501,11 @@ class HomePage(QWidget):
 
     def _render_pending(self):
         # V4.9.7：备注框仅在有待发文件时可用（避免误以为能单独发备注）
+        self.undo_item.setVisible(bool(self.pending))
         self.note_input.setEnabled(bool(self.pending))
         if not self.pending:
             self.pending_lbl.setText("")
-            self.drop_title.setText("拖入文件到这里，或点击选择")
+            self.drop_title.setText("拖放文件或文件夹")
             return
         total = 0
         for f in self.pending:
@@ -898,9 +928,11 @@ class HomePage(QWidget):
             if not refs:
                 continue
             files = t.get("files", [])
-            total = sum(f.get("size", 0) for f in files) or 1
-            done = sum(f.get("done_bytes", 0) for f in files)
-            v = int(done * 100 / total)
+            from qt_pages_transfer import _as_num
+            files = [f for f in (files or []) if isinstance(f, dict)]
+            total = sum(max(0, _as_num(f.get("size"))) for f in files) or 1
+            done = sum(max(0, _as_num(f.get("done_bytes"))) for f in files)
+            v = int(min(1, done / total) * 100)
             refs[0].setValue(v)
             refs[1].setText(f"{v}%")
 
@@ -951,7 +983,7 @@ class HomePage(QWidget):
         url = self._url()
         if url != self._qr_url:
             self._qr_url = url
-            pm = qr_pixmap(url, 220)
+            pm = qr_pixmap(url, 214)
             if pm.isNull():
                 self.qr_label.setText("二维码生成失败\n请手动输入下方地址")
             else:

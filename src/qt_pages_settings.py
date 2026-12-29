@@ -33,7 +33,7 @@ import lan_core as core
 
 
 GROUPS = ["个人资料", "接收与传输", "本机信息",
-          "网络诊断与修复", "消息与通知", "外观与常规", "关于软件"]
+          "自检与优化", "消息与通知", "外观与常规", "关于软件"]
 GROUP_ICONS = ["user", "download", "pc", "shield", "bell", "brush", "info"]
 
 
@@ -70,14 +70,21 @@ class SettingsPage(QWidget):
         # 左侧分组
         rail = QFrame()
         rail.setObjectName("sidebar")
-        rail.setFixedWidth(220)
+        rail.setFixedWidth(196)
         rl = QVBoxLayout(rail)
         rl.setContentsMargins(SP_3, SP_4, SP_3, SP_3)
         rl.setSpacing(SP_1)
         t = QLabel("设置")
         t.setObjectName("h2")
         rl.addWidget(t)
-        rl.addSpacing(8)
+        self.find_setting = QLineEdit()
+        self.find_setting.setPlaceholderText("查找设置")
+        self.find_setting.setClearButtonEnabled(True)
+        self.find_setting.textChanged.connect(self._filter_groups)
+        rl.addWidget(self.find_setting)
+        self.no_setting = QLabel("没有匹配项")
+        self.no_setting.hide()
+        rl.addWidget(self.no_setting)
         self.group_btns: list = []
         for i, (g, ic) in enumerate(zip(GROUPS, GROUP_ICONS)):
             b = QToolButton()
@@ -128,7 +135,22 @@ class SettingsPage(QWidget):
             b.setIconSize(QSize(18, 18))
         self._update_picker()
 
+    def _filter_groups(self, text):
+        hints = ["头像 昵称 颜色", "目录 上限 归档 信任 手机", "硬件 系统",
+                 "诊断 修复 网络 空间 磁盘", "静音 提示音 托盘", "主题 启动 深色", "更新 版本"]
+        hits = []
+        for i, b in enumerate(self.group_btns):
+            match = text.strip() in GROUPS[i] + hints[i]
+            b.setVisible(match)
+            if match:
+                hits.append(i)
+        self.no_setting.setVisible(not hits)
+        if hits and self.stack.currentIndex() not in hits:
+            self.switch(hits[0])
+
     def switch(self, idx: int):
+        if self.group_btns[idx].isHidden() and self.find_setting.text():
+            self.find_setting.clear()
         self.stack.setCurrentIndex(idx)
         p = palette(self._theme)
         for i, b in enumerate(self.group_btns):
@@ -280,7 +302,7 @@ class SettingsPage(QWidget):
         r = SettingRow("接收目录", "文件默认保存位置")
         self.share_edit = QLineEdit(self.be.cfg.get("share_dir", ""))
         self.share_edit.setFixedHeight(32)
-        self.share_edit.setMinimumWidth(320)
+        self.share_edit.setMinimumWidth(160)
         r.add(self.share_edit)
         browse = button("浏览", "default", fixed_width=64)
         browse.clicked.connect(self.pick_share_dir)
@@ -432,14 +454,104 @@ class SettingsPage(QWidget):
     # ==================================================================
     # 网络诊断
     # ==================================================================
+    disk_result = Signal(str, float, str)
+
+    def _probe_disk(self):
+        import threading, tempfile, shutil
+        path = str(self.be.cfg["share_dir"])
+        if hasattr(self, "_free"):
+            del self._free
+        self.disk_apply.setEnabled(False)
+        self.disk_check.setEnabled(False)
+        self.disk_status.setText("正在测试接收目录…")
+        def run():
+            try:
+                with tempfile.NamedTemporaryFile(dir=path) as f:
+                    f.write(b"JDrop" * 8192)
+                    f.seek(0)
+                    if f.read() != b"JDrop" * 8192:
+                        raise IOError("写入与读取内容不一致")
+                free = shutil.disk_usage(path).free / 2**30
+                self.disk_result.emit(path, free, "")
+            except Exception as exc:
+                self.disk_result.emit(path, 0., str(exc))
+        threading.Thread(target=run, daemon=True).start()
+
+    def _disk_done(self, path, free, error):
+        self.disk_check.setEnabled(True)
+        self.disk_apply.setEnabled(False)
+        if error or path != str(self.be.cfg["share_dir"]):
+            self.disk_status.setText(error or "目录已变更，请重新检测")
+            return
+        self._tested_path = path
+        self._free = free
+        self._recommend()
+
+    def _recommend(self):
+        if not hasattr(self, "_free") or not self.disk_check.isEnabled():
+            return
+        cap = min(100., int((self._free - self.reserve.value()) * 10) / 10)
+        self.disk_status.setToolTip(self._tested_path)
+        self.disk_status.setText(f"读写通过  ·  可用 {self._free:.2f} GB  ·  " +
+            (f"建议上限 {cap:.1f} GB" if cap >= .1 else "空间不足，请清理或降低预留"))
+        self.disk_apply.setEnabled(cap >= .1)
+        if cap >= .1:
+            self.limit.setMaximum(cap)
+            self.limit.setValue(min(self.max_spin.value(), cap))
+
+    def _apply_disk(self):
+        if self._tested_path != str(self.be.cfg["share_dir"]):
+            self._probe_disk()
+            return
+        changes = dict(single_file_max_gb=self.limit.value(), reserve_gb=self.reserve.value())
+        if not save_config({**self.be.cfg, **changes}):
+            self.win.toast("配置写入失败")
+            return
+        self.be.cfg.update(changes)
+        self.max_spin.setValue(self.limit.value())
+        self.win.toast("已保存单文件上限和预留偏好")
+
     def _build_diagnostic(self):
         l = self._page()
+        c, cl = card("接收空间", "按当前可用空间减去预留量计算上限，最高 100 GB。不会锁定磁盘空间。")
+        l.addWidget(c)
+        self.disk_status = QLabel("检测已保存的接收目录，测试文件会自动删除")
+        self.disk_status.setWordWrap(True)
+        self.disk_status.setTextFormat(Qt.PlainText)
+        cl.addWidget(self.disk_status)
+        controls = QHBoxLayout()
+        self.reserve = QDoubleSpinBox()
+        self.reserve.setRange(0, 9999)
+        try:
+            self.reserve.setValue(float(self.be.cfg.get("reserve_gb", 5)))
+        except (TypeError, ValueError, OverflowError):
+            self.reserve.setValue(5)
+        self.reserve.valueChanged.connect(self._recommend)
+        self.limit = QDoubleSpinBox()
+        self.limit.setRange(.1, 100)
+        self.limit.setValue(self.max_spin.value())
+        for title, spin in [("预留", self.reserve), ("单文件上限", self.limit)]:
+            controls.addWidget(QLabel(title))
+            spin.setSuffix(" GB")
+            controls.addWidget(spin)
+        self.disk_check = button("检测空间", "soft", fixed_width=96)
+        self.disk_check.clicked.connect(self._probe_disk)
+        self.disk_result.connect(self._disk_done)
+        self.disk_apply = button("应用设置", "primary", fixed_width=96)
+        self.disk_apply.setEnabled(False)
+        self.disk_apply.clicked.connect(self._apply_disk)
+        cl.addLayout(controls)
+        controls = QHBoxLayout()
+        controls.addStretch(1)
+        controls.addWidget(self.disk_check)
+        controls.addWidget(self.disk_apply)
+        cl.addLayout(controls)
         c, cl = card("网络诊断与修复", "检测网卡、UDP 广播、TCP 监听、防火墙规则；诊断不修改系统设置")
         l.addWidget(c)
         row = QHBoxLayout()
         row.addStretch(1)
-        self.detect_btn = button("开始检测", "primary", fixed_width=100)
-        self.detect_btn.clicked.connect(lambda: (self.be.diagnose(False), self.update_diagnostic()))
+        self.detect_btn = button("全面自检", "primary", fixed_width=100)
+        self.detect_btn.clicked.connect(lambda: (self.disk_check.click(), self.be.diagnose(False), self.update_diagnostic()))
         self.repair_btn = button("一键修复", "default", fixed_width=100)
         self.repair_btn.clicked.connect(lambda: (self.be.diagnose(True), self.update_diagnostic()))
         row.addWidget(self.detect_btn)
@@ -494,7 +606,7 @@ class SettingsPage(QWidget):
         if not items:
             # 未检测时不是一句「尚未检测」，而是列出将要检测的项目，
             # 让用户在点按钮前就知道覆盖范围（避免空壳页面）
-            hint = QLabel("点击下方「开始检测」检查以下项目（诊断不会修改任何系统设置）：")
+            hint = QLabel("点击上方「全面自检」检查以下项目（诊断不会修改任何系统设置）：")
             hint.setObjectName("muted")
             hint.setWordWrap(True)
             self.diag_lay.addWidget(hint)

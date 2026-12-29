@@ -472,10 +472,10 @@ class NavButton(QToolButton):
         self._icon = icon
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        self.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.setText(label)
         self.setIconSize(QSize(22, 22))
-        self.setFixedSize(60, 56)
+        self.setFixedSize(100, 40)
         self._badge = 0
         self._theme = "light"
 

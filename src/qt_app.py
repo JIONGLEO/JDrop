@@ -50,7 +50,7 @@ class MainWindow(QMainWindow):
         self.p = palette(self.theme_name)
         self.setWindowTitle(APP_FULL_NAME)   # V4.8.3：JDrop · 局域网传输助手
         self.setWindowIcon(QIcon(app_logo_pixmap(64, self.devicePixelRatioF())))
-        self.resize(1120, 760)
+        self.resize(1200, 810)
         self.setMinimumSize(920, 600)
         self.setAcceptDrops(True)
         self._changelog = None
@@ -83,22 +83,25 @@ class MainWindow(QMainWindow):
     def _build_ui(self):
         root = QWidget()
         root.setObjectName("root")
-        lay = QHBoxLayout(root)
+        lay = QVBoxLayout(root)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         # 导轨
         rail = QFrame()
         rail.setObjectName("navrail")
-        rail.setFixedWidth(76)
-        rl = QVBoxLayout(rail)
-        rl.setContentsMargins(8, 16, 8, 12)
+        rail.setFixedHeight(64)
+        rl = QHBoxLayout(rail)
+        rl.setContentsMargins(22, 8, 22, 8)
         rl.setSpacing(6)
         logo = QLabel()
         logo.setAlignment(Qt.AlignCenter)
         logo.setFixedHeight(48)
         self._logo = logo
         rl.addWidget(logo)
-        rl.addSpacing(12)
+        brand = QLabel("JDrop")
+        brand.setObjectName("h1")
+        rl.addWidget(brand)
+        rl.addSpacing(28)
         self.nav_btns: dict = {}
         for key, label, icon in self.NAV:
             b = NavButton(icon, label)
@@ -110,6 +113,9 @@ class MainWindow(QMainWindow):
         self.avatar_me = NavButton("settings", "设置")
         self.avatar_me.set_theme(self.theme_name)   # V4.9.9：初始化图标（旧实现漏设）
         self.avatar_me.clicked.connect(self._open_settings)
+        health = button("自检与优化", "soft", icon="shield", fixed_width=128)
+        health.clicked.connect(lambda: (self.switch("settings"), self.settings_page.switch(3)))
+        rl.addWidget(health)
         rl.addWidget(self.avatar_me)
         lay.addWidget(rail)
         # 页面（V4.9.8：传输 / 记录（含消息页签）/ 设备 / 设置；
@@ -131,7 +137,6 @@ class MainWindow(QMainWindow):
 
     def _open_settings(self):
         self.switch("settings")
-        self.settings_page.switch(0)
 
     # ------------------------------------------------------------------
     def switch(self, key: str):

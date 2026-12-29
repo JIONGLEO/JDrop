@@ -519,7 +519,7 @@ class TaskDelegate(QStyledItemDelegate):
 
         # 状态文字（右上，非实心胶囊，改轻量着色文字）
         st = r.get("status", "")
-        if st and not is_active:
+        if st and not is_active and not self._buttons_for(r):
             f_st = ft_font(FONT_CAPTION, W_MEDIUM)
             q.setFont(f_st)
             q.setPen(QPen(QColor(sc)))

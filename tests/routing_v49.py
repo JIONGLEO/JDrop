@@ -184,8 +184,10 @@ def main():
         check("Y 看到另外三台（对称）", bool(ok))
 
         # ---- 路径1：网页X → 网页Y（跨网关）----
-        blob = os.urandom(6 * 1024 * 1024 + 777)
+        blob = os.urandom(int(os.getenv("JDROP_BENCH_MB","6")) * 1024 * 1024 + 777)
+        begin = time.perf_counter()
         fin = upload(a, x["token"], "跨网关.bin", blob, targets=[y["device_id"]])
+        uploaded = time.perf_counter()
         tid = fin.get("transfer_id", "")
         check("X→Y 上传网关返回 transfer_id", fin.get("routed") and bool(tid))
         ok = wait(lambda: any(f["name"] == "跨网关.bin" for f in
@@ -199,7 +201,11 @@ def main():
                                          ensure_ascii=False)[:900])
         files = b.http("GET", "/api/m/files", token=y["token"])[1]["data"]["files"]
         fid = next(f["id"] for f in files if f["name"] == "跨网关.bin")
+        ready = time.perf_counter()
         st, got = b.dl(fid, y["token"])
+        end = time.perf_counter()
+        size = len(blob)/2**20
+        print(f"MiB={size:.3f} upload={size/(uploaded-begin):.2f} download={size/(end-ready):.2f} total={end-begin:.3f}s effective={size/(end-begin):.2f} MiB/s")
         check("Y 下载 SHA256 一致", st == 200 and sha(got) == sha(blob))
         ok = wait(lambda: (a.cmd("transfer", tid=tid)["data"] or {}).get("state") == "完成")
         check("领取确认回传发起网关=完成", bool(ok))

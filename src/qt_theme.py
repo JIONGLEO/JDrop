@@ -2,7 +2,7 @@
 """qt_theme —— V4.8.0 统一 QSS 样式系统。
 
 视觉参考：微信 PC / 飞书。原则：极简、成熟、流畅、实用。
-- 中性灰底 + 单一强调色（蓝 #007AFF 延续品牌）；
+- 中性灰底 + 单一强调色（蓝 #006D66 延续品牌）；
 - 无玻璃、无大面积渐变、无复杂阴影；仅 1px 边框 + 扁平填充；
 - 浅色 / 深色两套令牌，所有控件样式由 build_qss 统一生成；
 - 高 DPI：所有尺寸以 px 定义，由 Qt 的 devicePixelRatio 自动缩放。
@@ -168,10 +168,10 @@ SPACING_SCALE = (SP_1, SP_2, SP_3, SP_4, SP_5, SP_6, SP_7)
 LIGHT = dict(
     NAME="light",
     # 层级
-    BG="#F7F8FA",            # 窗口底
-    SIDEBAR="#F2F3F5",       # 导轨 / 会话列表底
+    BG="#EFF4F6",            # 窗口底
+    SIDEBAR="#F9FCFC",       # 导轨 / 会话列表底
     SIDEBAR_ACTIVE="#E6E8EB",# 会话列表悬停
-    CHAT_BG="#F5F6F7",       # 聊天区底
+    CHAT_BG="#EDF4F4",       # 聊天区底
     CARD="#FFFFFF",          # 卡片 / 面板
     CARD_ALT="#FAFBFC",      # 表格奇偶行
     INPUT="#FFFFFF",         # 输入框底
@@ -183,12 +183,12 @@ LIGHT = dict(
     TEXT_3="#5A6673",   # V4.15：辅助文字同样保证 4.5:1 以上
     TEXT_DISABLED="#BBBFC4",
     TEXT_ON_PRIMARY="#FFFFFF",
-    # 强调（V5.0 全新品牌主色 #007AFF）
-    PRIMARY="#007AFF",
-    PRIMARY_HOVER="#3390FF",
-    PRIMARY_PRESS="#0062CC",
-    PRIMARY_SOFT="#E6F1FF",
-    BUBBLE_OUT="#D6EBFF",    # 发送气泡（品牌浅蓝）
+    # 强调（V5.0 全新品牌主色 #006D66）
+    PRIMARY="#006D66",
+    PRIMARY_HOVER="#008079",
+    PRIMARY_PRESS="#005651",
+    PRIMARY_SOFT="#DDF4EF",
+    BUBBLE_OUT="#C6F1E5",    # 发送气泡（品牌浅蓝）
     BUBBLE_OUT_TEXT="#1F2329",
     BUBBLE_IN="#FFFFFF",
     # 状态
@@ -211,11 +211,11 @@ LIGHT = dict(
 
 DARK = dict(
     NAME="dark",
-    BG="#1B1D21",
-    SIDEBAR="#202226",
+    BG="#101B21",
+    SIDEBAR="#142229",
     SIDEBAR_ACTIVE="#2A2D32",
-    CHAT_BG="#1B1D21",
-    CARD="#25282D",
+    CHAT_BG="#101B21",
+    CARD="#192C32",
     CARD_ALT="#2A2D32",
     INPUT="#2A2D32",
     HOVER="#30343A",
@@ -225,11 +225,11 @@ DARK = dict(
     TEXT_3="#98A2AF",
     TEXT_DISABLED="#4F545B",
     TEXT_ON_PRIMARY="#FFFFFF",
-    PRIMARY="#0A84FF",
+    PRIMARY="#117B74",
     PRIMARY_HOVER="#409CFF",
-    PRIMARY_PRESS="#0062CC",
-    PRIMARY_SOFT="#16324F",
-    BUBBLE_OUT="#0A3D66",
+    PRIMARY_PRESS="#005651",
+    PRIMARY_SOFT="#193E40",
+    BUBBLE_OUT="#154F4B",
     BUBBLE_OUT_TEXT="#E6E8EB",
     BUBBLE_IN="#2A2D32",
     SUCCESS="#3CC06E",
@@ -368,7 +368,7 @@ QLabel#device_name {{ color: {p['TEXT']}; font-size: {FONT_BODY}px; font-weight:
 QLabel#device_meta {{ color: {p['TEXT_2']}; font-size: {FONT_CAPTION}px; }}
 QLabel#qr_surface {{ background: #FFFFFF; border-radius: {R_MD}px; }}
 
-QFrame#dropzone {{ background: {p['CARD']}; border: 1.5px dashed {p['BORDER']}; border-radius: {R_LG}px; }}
+QFrame#dropzone {{ background: {p['PRIMARY_SOFT']}; border: 1px dashed {p['PRIMARY']}; border-radius: {R_LG}px; }}
 QFrame#qrcard {{ background: {p['CARD']}; border: 1px solid {p['BORDER']}; border-radius: {R_LG}px; }}
 QFrame#mebar {{ background: {p['CARD']}; border: 1px solid {p['BORDER']}; border-radius: {R_MD}px; }}
 QFrame#devrow {{ background: {p['CARD']}; border: 1.5px solid {p['BORDER']}; border-radius: {R_MD}px; }}
@@ -394,7 +394,9 @@ QToolTip {{ background: {p['CARD']}; color: {p['TEXT']}; border: 1px solid {p['B
     padding: 6px 10px; border-radius: 6px; }}
 
 /* ===== 左侧导航导轨 ===== */
-QFrame#navrail {{ background: {p['SIDEBAR']}; border-right: 1px solid {p['DIVIDER']}; }}
+QFrame#studio {{ background: {p['CARD']}; border: 1px solid {p['DIVIDER']}; border-radius: 16px; }}
+QFrame#navrail QToolButton#nav:checked {{ background: {p['PRIMARY_SOFT']}; border: none; }}
+QFrame#navrail {{ background: {p['CARD']}; border-bottom: 1px solid {p['DIVIDER']}; }}
 QToolButton#nav {{ background: transparent; border: none; border-radius: {R_MD}px;
     color: {p['TEXT_2']}; padding: 8px 2px 6px 2px; font-size: {FONT_XS}px; }}
 QToolButton#nav:hover {{ background: {p['HOVER']}; color: {p['TEXT']}; }}

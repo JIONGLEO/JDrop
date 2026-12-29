@@ -2,7 +2,7 @@
 ; 单一分发产物：双击 → 选目录 → 安装 → 自动启动；覆盖安装保留用户数据。
 #define MyAppName "JDrop"
 #define MyAppSubtitle "局域网传输助手"
-#define MyAppVersion "5.0.4.0"
+#define MyAppVersion "5.2.0.0"
 #define MyAppPublisher "小囧同学"
 #define MyAppURL "https://github.com/JIONGLEO/JDrop"
 #define MyAppExeName "JDrop.exe"
@@ -28,7 +28,7 @@ DisableDirPage=auto
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 OutputDir=..\dist
-OutputBaseFilename=JDrop_V5.0.4.0_Setup
+OutputBaseFilename=JDrop_V5.2.0.0_Setup
 SetupIconFile=..\resources\app_icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName} · {#MyAppSubtitle}
@@ -38,18 +38,18 @@ WizardStyle=modern
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-VersionInfoVersion=5.0.4.0
+VersionInfoVersion=5.2.0.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} · {#MyAppSubtitle} 安装程序
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=5.0.4.0
+VersionInfoProductVersion=5.2.0.0
 ; V4.10-beta3：移除 AppMutex 拦截弹窗（静默安装遇旧实例会弹"请手动关闭"
 ; 并默认取消退出，违背"一键杀旧版直接更新"需求）。旧实例处理全部由
 ; PrepareToInstall 自动完成：IPC 优雅退出 → 按安装目录路径强杀 → 继续覆盖。
 CloseApplications=yes
 RestartApplications=no
 AllowNoIcons=yes
-ChangesAssociations=no
+ChangesAssociations=yes
 
 [Languages]
 Name: "chs"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
@@ -60,13 +60,14 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 Name: "purgedata"; Description: "同时删除全部个人数据（会话记录、传输台账、配置）"; GroupDescription: "卸载选项："; Flags: unchecked
 
 [Files]
+Source: "..\resources\brand\JDrop_Logo_V2.ico"; DestDir: "{app}"; DestName: "JDrop-5.2.ico"; Flags: ignoreversion
 Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\{#MyLauncher}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; 快捷方式指向启动器：更新覆盖 JDrop.exe 时不被快捷方式占用，且能补完断电遗留更新
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyLauncher}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; Comment: "{#MyAppName} · {#MyAppSubtitle}"
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyLauncher}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppExeName}"; Comment: "{#MyAppName} · {#MyAppSubtitle}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyLauncher}"; WorkingDir: "{app}"; IconFilename: "{app}\JDrop-5.2.ico"; Tasks: desktopicon; Comment: "{#MyAppName} · {#MyAppSubtitle}"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyLauncher}"; WorkingDir: "{app}"; IconFilename: "{app}\JDrop-5.2.ico"; Comment: "{#MyAppName} · {#MyAppSubtitle}"
 Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
 
 [Run]
@@ -137,7 +138,7 @@ begin
   // 旧版只释放 exe，全新安装被误判为便携版导致无法覆盖更新）
   if CurStep = ssPostInstall then
   begin
-    Manifest := '{"installer":"JDrop_V5.0.4.0_Setup","version":"5.0.4.0"}';
+    Manifest := '{"installer":"JDrop_V5.2.0.0_Setup","version":"5.2.0.0"}';
     SaveStringToFile(ExpandConstant('{app}\install.json'), Manifest, False);
     // V4.9.5：清除旧版遗留的待应用更新清单——否则启动器补完时会把
     // 刚装好的新版覆盖回旧版更新包（降级）

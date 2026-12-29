@@ -13,7 +13,7 @@ from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
 DIST = BASE / "dist"
-VERSION = sys.argv[1] if len(sys.argv) > 1 else "5.0.4.0"
+VERSION = sys.argv[1] if len(sys.argv) > 1 else "5.2.0.0"
 FAIL = []
 
 
@@ -112,9 +112,7 @@ except subprocess.TimeoutExpired as e:
     for stream in (e.stdout, e.stderr):
         if stream:
             print("OUT:", stream.decode("utf-8", "ignore")[:800])
-    subprocess.run(["taskkill", "/F", "/IM", "JDrop.exe"], capture_output=True)
 
-    subprocess.run(["taskkill", "/F", "/IM", "JDrop.exe"], capture_output=True)
 
 import shutil
 shutil.rmtree(data, ignore_errors=True)
