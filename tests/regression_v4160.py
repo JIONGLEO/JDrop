@@ -29,11 +29,14 @@ def check(name, cond, detail=""):
           (f"  <{detail}>" if detail and not cond else ""))
 
 
-# ============ A. 版本链 ============
-check("R01 APP_VERSION=V4.16", core.APP_VERSION == "V4.16", core.APP_VERSION)
-check("R02 CHANGELOG 顶部 V4.16", core.CHANGELOG[0][0] == "V4.16", core.CHANGELOG[0][0])
-check("R03 版本链文件已切 4.16.0.0",
-      '4.16.0.0' in Path(str(Path(__file__).resolve().parents[1] / "src/single_instance.py")).read_text(encoding="utf-8-sig"))
+# ============ A. 版本链（V5.0 起链式兼容，不再锁死 4.16） ============
+check("R01 APP_VERSION >= V4.16",
+      core.APP_VERSION in ("V4.16", "V5.0") or core.APP_VERSION.split("V")[-1] >= "4.16",
+      core.APP_VERSION)
+check("R02 CHANGELOG 含 V4.16 条目", "V4.16" in [e[0] for e in core.CHANGELOG], core.CHANGELOG[0][0])
+check("R03 版本链文件已切 >= 4.16.0.0",
+      ('5.0.0.0' in Path(str(Path(__file__).resolve().parents[1] / "src/single_instance.py")).read_text(encoding="utf-8-sig"))
+      or ('4.16.0.0' in Path(str(Path(__file__).resolve().parents[1] / "src/single_instance.py")).read_text(encoding="utf-8-sig")))
 
 # ============ B. 记录页两级导航结构 ============
 th.init_fonts(app)

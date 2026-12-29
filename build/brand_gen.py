@@ -93,7 +93,7 @@ def main():
 
     mf = res / "brand" / "manifest.json"
     mf.write_text(json.dumps({"master": "resources/brand/master.svg",
-                              "primary": "#2159D9",
+                              "primary": "#007AFF",
                               "assets": MANIFEST}, ensure_ascii=False, indent=1),
                   encoding="utf-8")
     total = sum(a["bytes"] for a in MANIFEST)

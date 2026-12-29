@@ -2,7 +2,7 @@
 """qt_theme —— V4.8.0 统一 QSS 样式系统。
 
 视觉参考：微信 PC / 飞书。原则：极简、成熟、流畅、实用。
-- 中性灰底 + 单一强调色（蓝 #3370FF 延续品牌）；
+- 中性灰底 + 单一强调色（蓝 #007AFF 延续品牌）；
 - 无玻璃、无大面积渐变、无复杂阴影；仅 1px 边框 + 扁平填充；
 - 浅色 / 深色两套令牌，所有控件样式由 build_qss 统一生成；
 - 高 DPI：所有尺寸以 px 定义，由 Qt 的 devicePixelRatio 自动缩放。
@@ -183,12 +183,12 @@ LIGHT = dict(
     TEXT_3="#5A6673",   # V4.15：辅助文字同样保证 4.5:1 以上
     TEXT_DISABLED="#BBBFC4",
     TEXT_ON_PRIMARY="#FFFFFF",
-    # 强调
-    PRIMARY="#3370FF",
-    PRIMARY_HOVER="#2860E8",
-    PRIMARY_PRESS="#1E4FC4",
-    PRIMARY_SOFT="#E8EEFF",
-    BUBBLE_OUT="#DCE8FF",    # 发送气泡（微信式浅蓝）
+    # 强调（V5.0 全新品牌主色 #007AFF）
+    PRIMARY="#007AFF",
+    PRIMARY_HOVER="#3390FF",
+    PRIMARY_PRESS="#0062CC",
+    PRIMARY_SOFT="#E6F1FF",
+    BUBBLE_OUT="#D6EBFF",    # 发送气泡（品牌浅蓝）
     BUBBLE_OUT_TEXT="#1F2329",
     BUBBLE_IN="#FFFFFF",
     # 状态
@@ -225,11 +225,11 @@ DARK = dict(
     TEXT_3="#98A2AF",
     TEXT_DISABLED="#4F545B",
     TEXT_ON_PRIMARY="#FFFFFF",
-    PRIMARY="#4C84FF",
-    PRIMARY_HOVER="#3F78FF",
-    PRIMARY_PRESS="#3569E8",
-    PRIMARY_SOFT="#25324A",
-    BUBBLE_OUT="#2B3F63",
+    PRIMARY="#0A84FF",
+    PRIMARY_HOVER="#409CFF",
+    PRIMARY_PRESS="#0062CC",
+    PRIMARY_SOFT="#16324F",
+    BUBBLE_OUT="#0A3D66",
     BUBBLE_OUT_TEXT="#E6E8EB",
     BUBBLE_IN="#2A2D32",
     SUCCESS="#3CC06E",

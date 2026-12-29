@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """路径安全、拖放解析、目录扫描、首页 HTML、日期/摘要/单文件上限。"""
 
 import copy
@@ -85,12 +85,12 @@ h1 { font-size:22px; margin:0 0 4px; }
 .sub { color:#64748B; font-size:13px; margin-bottom:22px; }
 .card { border:1px solid #E2E8F0; border-radius:10px; padding:18px; margin-bottom:20px; }
 .badge { display:inline-block; padding:3px 10px; border-radius:12px; font-size:12px; }
-.btn { display:inline-block; background:#3370FF; color:#fff; border:none; padding:9px 20px;
+.btn { display:inline-block; background:#007AFF; color:#fff; border:none; padding:9px 20px;
        border-radius:8px; cursor:pointer; font-size:14px; }
 table { width:100%; border-collapse:collapse; font-size:14px; }
 th,td { text-align:left; padding:9px 8px; border-bottom:1px solid #eee; }
 th { color:#64748B; font-weight:600; }
-a { color:#3370FF; text-decoration:none; }
+a { color:#007AFF; text-decoration:none; }
 .empty { color:#999; padding:14px 0; }
 </style>
 """

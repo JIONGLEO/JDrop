@@ -59,7 +59,7 @@ APP_SHORT = "JDrop"
 APP_NAME = "JDrop"
 APP_SUBTITLE = "局域网传输助手"
 APP_FULL_NAME = "JDrop · 局域网传输助手"
-APP_VERSION = "V4.16"
+APP_VERSION = "V5.0"
 APP_PLATFORM = "macos" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else sys.platform)
 PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 COPYRIGHT = "Copyright © 2026 小囧同学"
@@ -117,18 +117,18 @@ BG_BOTTOM = "#F7F9FC"
 CARD = "#FFFFFF"
 CARD_TOP = "#FFFFFF"
 CARD_BOTTOM = "#E7EEF7"
-PRIMARY = "#3370FF"
-PRIMARY_DARK = "#2B5BD0"
+PRIMARY = "#007AFF"
+PRIMARY_DARK = "#0062CC"
 TEXT = "#172033"
 MUTED = "#64748B"
 BORDER = "#D3DCE9"
 SUCCESS = "#15803D"
 WARNING = "#B45309"
 DANGER = "#DC2626"
-SOFT_BG = "#EAF0FE"
+SOFT_BG = "#E6F1FF"
 INPUT_BG = "#F8FAFC"
 
-# ---- 主题色板（规范 3.1：浅色默认；深色背景 #10141C；主色保持 #3370FF）----
+# ---- 主题色板（规范 3.1：浅色默认；深色背景 #10141C；主色 #007AFF）----
 # V4.8.0：UI 主题已由 qt_theme.py 的 Qt 令牌系统接管，后端只保留模式枚举，不再依赖 ui_theme。
 THEME_MODES = ("light", "dark", "system")
 

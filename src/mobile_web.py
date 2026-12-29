@@ -1396,7 +1396,7 @@ MANIFEST = {
     "scope": "/m",
     "display": "standalone",
     "background_color": "#E8EEF6",
-    "theme_color": "#3370FF",
+    "theme_color": "#007AFF",
     "icons": [
         {"src": "/m/icon-192.png", "sizes": "192x192", "type": "image/png"},
         {"src": "/m/icon-512.png", "sizes": "512x512", "type": "image/png"},
@@ -1429,13 +1429,13 @@ MOBILE_HTML = r"""<!doctype html>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="JDrop">
-<meta name="theme-color" content="#3370FF">
+<meta name="theme-color" content="#007AFF">
 <meta name="color-scheme" content="light dark">
 <link rel="manifest" href="/m/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/m/apple-touch-icon.png">
 <title>JDrop · 局域网传输助手</title>
 <style>
-:root{--bg:#E8EEF6;--card:#fff;--pri:#3370FF;--text:#172033;--muted:#64748B;--border:#D3DCE9;--ok:#15803D;--warn:#B45309;--danger:#DC2626}
+:root{--bg:#E8EEF6;--card:#fff;--pri:#007AFF;--text:#172033;--muted:#64748B;--border:#D3DCE9;--ok:#15803D;--warn:#B45309;--danger:#DC2626}
 @media(prefers-color-scheme:dark){:root{--bg:#10141C;--card:#1A2130;--text:#E6EAF2;--muted:#8B95A7;--border:#2A3346}}
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);min-height:100vh;padding:env(safe-area-inset-top) 16px calc(env(safe-area-inset-bottom) + 96px)}

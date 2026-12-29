@@ -63,7 +63,7 @@ def _fallback_pixmap(size: int) -> QPixmap:
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing, True)
     p.setPen(Qt.NoPen)
-    p.setBrush(QColor("#2159D9"))
+    p.setBrush(QColor("#007AFF"))
     p.drawRoundedRect(QRectF(size * .03, size * .03, size * .94, size * .94),
                       size * .22, size * .22)
     p.setBrush(QColor("#FFFFFF"))

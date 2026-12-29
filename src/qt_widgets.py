@@ -51,7 +51,7 @@ class Combo(QComboBox):
         pr.setRenderHint(QPainter.Antialiasing, True)
         pr.setRenderHint(QPainter.TextAntialiasing, True)
         bg = QColor(p.get("CARD", "#FFFFFF")) if hover else QColor(p.get("INPUT", "#FFFFFF"))
-        border = QColor(p.get("PRIMARY", "#2159D9")) if (focus or hover) else QColor(p.get("BORDER_STRONG", "#D5DBE5"))
+        border = QColor(p.get("PRIMARY", "#007AFF")) if (focus or hover) else QColor(p.get("BORDER_STRONG", "#D5DBE5"))
         bw = 1.5 if focus else 1.0
         r = QRectF(bw / 2, bw / 2, self.width() - bw, self.height() - bw)
         pr.setPen(QPen(border, bw))
@@ -69,7 +69,7 @@ class Combo(QComboBox):
         pr.setPen(QColor(p.get("TEXT", "#1F2937")))
         pr.drawText(QRect(left, 0, avail, self.height()), Qt.AlignVCenter | Qt.AlignLeft, txt)
         # 单个矢量 chevron（⌄），悬停/展开用主色，否则次级灰
-        col = QColor(p.get("PRIMARY", "#2159D9")) if (hover or focus) else QColor(p.get("TEXT_2", "#6B7280"))
+        col = QColor(p.get("PRIMARY", "#007AFF")) if (hover or focus) else QColor(p.get("TEXT_2", "#6B7280"))
         pen = QPen(col, 1.6)
         pen.setCapStyle(Qt.RoundCap)
         pen.setJoinStyle(Qt.RoundJoin)
