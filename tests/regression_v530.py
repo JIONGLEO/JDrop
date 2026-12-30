@@ -209,8 +209,9 @@ check("M02 品牌蓝 #007AFF / 暗色 #0A84FF + safe-area",
       and "safe-area-inset-bottom" in m3 and "viewport-fit=cover" in m3)
 check("M03 任务详情抽屉 + 可读错误",
       'id="drawer"' in m3 and "readableError" in m3)
-check("M04 桌面手机互传弹窗保留",
-      "open_mobile_dialog" in qa and Path(ROOT / "src/qt_mobile_dialog.py").is_file())
+check("M04 桌面手机互传弹窗含在途任务面板",
+      "open_mobile_dialog" in qa and "def refresh_tasks" in rd("src/qt_mobile_dialog.py")
+      and "手机在途任务" in rd("src/qt_mobile_dialog.py"))
 check("M05 无障碍标签与无 emoji",
       "aria-label" in m3 and "aria-live" in m3
       and not re.search(r"[\U0001F300-\U0001FAFF]", m3))

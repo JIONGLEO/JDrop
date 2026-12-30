@@ -22,7 +22,7 @@ import time
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QIcon, QPixmap, QGuiApplication
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
-                               QScrollArea, QWidget, QFileDialog)
+                               QScrollArea, QWidget, QFileDialog, QSizePolicy)
 
 from qt_theme import (palette, FONT_BODY, FONT_MONO, W_BOLD, SP_2, SP_3)
 from qt_widgets import button, app_logo_pixmap, ClickableFrame
@@ -63,6 +63,7 @@ class MobileDialog(QDialog):
         self._snapshot: dict = {}      # 同一次原子读取的码/址/有效期
         self._shown_sig = None         # 上次已绘制的签名，避免无谓重绘
         self._hist_expanded = False
+        self._task_tick = 0
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 16, 20, 14)
@@ -147,6 +148,15 @@ class MobileDialog(QDialog):
         self.hist_lay.setSpacing(SP_2)
         self.hist_host.hide()
         lay.addWidget(self.hist_host)
+
+        # ---------- V5.3 / M-04：手机在途任务（实时查看与停止上传） ----------
+        self.task_hdr = self._section_hdr("手机在途任务", 0)
+        lay.addWidget(self.task_hdr)
+        self.task_host = QWidget()
+        self.task_lay = QVBoxLayout(self.task_host)
+        self.task_lay.setContentsMargins(0, 0, 0, 0)
+        self.task_lay.setSpacing(SP_2)
+        lay.addWidget(self.task_host)
 
         bottom = QHBoxLayout()
         bottom.addStretch(1)
@@ -293,6 +303,50 @@ class MobileDialog(QDialog):
     def showEvent(self, e):
         super().showEvent(e)
         QTimer.singleShot(0, self._reflow)
+        self.refresh_tasks()
+
+    def refresh_tasks(self):
+        """V5.3 / M-04：展示手机在途上传，支持桌面端直接停止。"""
+        while self.task_lay.count():
+            it = self.task_lay.takeAt(0)
+            w = it.widget() if it else None
+            if w:
+                w.deleteLater()
+        mgr = getattr(self.be, "mobile", None)
+        active = []
+        if mgr is not None:
+            with mgr.lock:
+                active = [dict(v) for v in mgr.uploads.values()
+                          if v.get("state") in ("receiving", "pending")]
+        self.task_hdr._badge.setText(str(len(active)))
+        self.task_host.setVisible(bool(active))
+        if not active:
+            return
+        for up in active[:12]:
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(SP_2)
+            nm = QLabel(f"{up.get('name', '')}  ·  "
+                        f"{int(up.get('received') or 0) // 1024} / "
+                        f"{int(up.get('size') or 0) // 1024} KB  ·  {up.get('state', '')}")
+            nm.setObjectName("muted")
+            nm.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            row.addWidget(nm, 1)
+            stop = button("停止", "danger", fixed_width=64)
+            stop.clicked.connect(lambda _=False, u=up: self._stop_mobile_upload(u))
+            row.addWidget(stop)
+            self.task_lay.addLayout(row)
+
+    def _stop_mobile_upload(self, up: dict):
+        mgr = getattr(self.be, "mobile", None)
+        if mgr is None:
+            return
+        sess = mgr.sessions.get(up.get("sid", ""))
+        if sess is None:
+            return
+        ok, _, _ = mgr.upload_cancel(sess, up.get("uid", ""))
+        self.win.toast("已停止手机上传并释放临时文件" if ok else "停止失败：任务可能已完成")
+        self.refresh_tasks()
 
     def _tick(self):
         """每秒复检：过期 / 被兑换（服务端已轮换码）→ 整体重绘，不再展示旧码。"""
@@ -309,6 +363,9 @@ class MobileDialog(QDialog):
         left = int(snap["expires"] - time.time())
         if left > 0:
             self.ttl_lbl.value.setText(f"{left // 60}:{left % 60:02d}（单次使用 · 仅限局域网）")
+        self._task_tick += 1
+        if self._task_tick % 2 == 0:
+            self.refresh_tasks()
         else:
             self.ttl_lbl.value.setText("已过期，正在重新生成…")
 
