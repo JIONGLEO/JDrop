@@ -32,9 +32,12 @@ def rd(p):
 
 
 # ---- 版本 ----
-check("R01 APP_VERSION=V5.0.4", core.APP_VERSION == "V5.0.4", core.APP_VERSION)
-check("R02 CHANGELOG 顶部 V5.0.4", core.CHANGELOG[0][0] == "V5.0.4", core.CHANGELOG[0][0])
-check("R03 版本链 5.0.4.0", "5.0.4.0" in rd("src/single_instance.py"))
+sys.path.insert(0, str(ROOT / "tests"))
+from version_chain import chain_ok, vtuple  # noqa: E402
+_cok, _cdet = chain_ok("5.0.4.0")
+check("R01 APP_VERSION >= V5.0.4", vtuple(core.APP_VERSION) >= vtuple("5.0.4"), core.APP_VERSION)
+check("R02 CHANGELOG 含 V5.0.4 条目", "V5.0.4" in [e[0] for e in core.CHANGELOG], core.CHANGELOG[0][0])
+check("R03 版本链整体 >= 5.0.4.0 且一致", _cok, _cdet)
 
 # ---- _as_num ----
 from qt_pages_transfer import _as_num  # noqa: E402

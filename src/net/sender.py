@@ -71,6 +71,28 @@ def friendly_send_error(e: BaseException) -> str:
     return s[:120] or "发送失败"
 
 
+def adaptive_chunk_size(speed_win, cfg: dict) -> int:
+    """V5.3 / T-09：按实测吞吐自适应 1~8 MiB 块；设置 chunk_size_lock=1 时锁定。"""
+    if cfg and cfg.get("chunk_size_lock"):
+        return int(CHUNK_SIZE)
+    if not speed_win or len(speed_win) < 3:
+        return CHUNK_SIZE
+    try:
+        t0, b0 = speed_win[0]
+        t1, b1 = speed_win[-1]
+        dt = t1 - t0
+        if dt <= 0:
+            return CHUNK_SIZE
+        mbps = (b1 - b0) / dt / (1024 * 1024)
+        if mbps < 8:
+            return 1024 * 1024       # 弱网 1 MiB，降低单片重传代价
+        if mbps > 60:
+            return 8 * 1024 * 1024   # 千兆局域网 8 MiB，降低 syscall 开销
+    except Exception:
+        pass
+    return CHUNK_SIZE
+
+
 class SenderEngine:
     """发送端：每任务一个 worker，目标维度并发 2，同一目标内文件串行。"""
 
@@ -81,9 +103,11 @@ class SenderEngine:
         self._pause = {}
         self._lock = threading.Lock()
 
-    def request_cancel(self, task_id: str):
+    def request_cancel(self, task_id: str, notify_peer: bool = True):
+        """V5.3 / C-01 + C-03：置代次取消令牌 + 唤醒全部等待点 + 通知接收端。"""
         with self._lock:
             self._cancel.add(task_id)
+        CANCELS.cancel(task_id, "user_cancel")
         # V4.9.5：暂停中的任务必须被唤醒，否则 worker 永远卡在 pause_ev.wait()，
         # 信号量泄漏，两个并发槽占满后所有发送全局停摆
         ev = self._pause.get(task_id)
@@ -101,12 +125,44 @@ class SenderEngine:
             self.tasks.wake_request(task_id)
         except Exception:
             pass
+        # V5.3 / C-01：通知对端立即释放 .part / 配额 / incoming_views
+        if notify_peer:
+            try:
+                t = self.tasks.get(task_id) or {}
+                ip, port = t.get("target_ip"), t.get("target_port")
+                if ip and port:
+                    import net.cancel_registry as creg
+                    threading.Thread(
+                        target=creg.cancel_remote,
+                        args=(ip, port, {"task_id": task_id,
+                                         "scope": "whole",
+                                         "from_id": self.ctx.cfg.get("device_id", ""),
+                                         "reason": "user_cancel"}),
+                        daemon=True).start()
+            except Exception:
+                pass
 
     def clear_flags(self, task_id: str):
         """V4.9.5：重试前清除取消/暂停残留（旧实现 _cancel 只增不减）。"""
         with self._lock:
             self._cancel.discard(task_id)
         self._pause.pop(task_id, None)
+        CANCELS.clear(task_id)
+        REGISTRY.clear(task_id)
+        EVENTS.reset(task_id)
+
+    def request_stop_receive(self, task_id: str, peer_ip: str = "",
+                             peer_port: int = 0, file_id: str = ""):
+        """V5.3 / C-06：接收端停止接收，通知发送端立即中断。"""
+        CANCELS.cancel(task_id, "receiver_stop")
+        if peer_ip and peer_port:
+            import net.cancel_registry as creg
+            return creg.cancel_remote(
+                peer_ip, peer_port,
+                {"task_id": task_id, "file_id": file_id, "scope": "whole",
+                 "from_id": self.ctx.cfg.get("device_id", ""),
+                 "reason": "receiver_stop"})
+        return {"ok": False, "reason": "no_target"}
 
     def toggle_pause(self, task_id: str, pause: bool):
         ev = self._pause.setdefault(task_id, threading.Event())
@@ -212,6 +268,8 @@ class SenderEngine:
             except Exception:
                 pass
         finally:
+            if hasattr(self, "_watchdog"):
+                self._watchdog.unwatch(task_id)
             self._drop_conn(conn_holder)
             sem.release()
             # V4.9.5：终态后清理标志，避免 _cancel/_pause 无界增长与重试残留
@@ -381,6 +439,15 @@ class SenderEngine:
         resume_offset = self._negotiate_resume(task, f)
         if resume_offset > f["size"]:
             resume_offset = 0
+        # V5.3 / C-03 + T-02：代次取消令牌 + 无进展看门狗
+        tok = CANCELS.get(task_id, create=True)
+        if tok.cancelled:
+            return False, "已取消", False
+        if not hasattr(self, "_watchdog"):
+            self._watchdog = ProgressWatchdog(
+                lambda tid: self.request_cancel(tid, notify_peer=False))
+            self._watchdog.start()
+        self._watchdog.watch(task_id, CHUNK_SIZE)
         # V4.9.5：不再无条件 set()——传输开始前/文件间隙点的"暂停"必须保留
         pause_ev = self._pause.get(task_id)
         if pause_ev is None:
@@ -415,6 +482,7 @@ class SenderEngine:
                 "X-Rel-Path": urllib.parse.quote(rel),
                 "X-From": urllib.parse.quote(self.ctx.host_name),
                 "X-From-Id": self.ctx.cfg["device_id"],
+                "X-JDrop-Sender-Port": str(getattr(self.ctx, "http_port", 8765) or 8765),
                 "X-Size": str(f["size"]),
                 "X-Sha256": f["sha256"],
                 "X-Resume": "1" if resume_offset > 0 else "0",
@@ -448,25 +516,33 @@ class SenderEngine:
                         self._notify_pause(task, True)
                         last_hb = time.monotonic()
                         # V4.9.5：带超时轮询，暂停中也能响应取消（双保险）
-                        while not pause_ev.wait(0.5):
-                            if self._is_cancelled(task_id):
+                        # V5.3 / C-03：用 CancelToken.sleep 保证 0.5s 内收口
+                        while not pause_ev.is_set():
+                            if self._is_cancelled(task_id) or tok.cancelled:
                                 self._notify_pause(task, False)
                                 self._drop_conn(conn_holder)
                                 return False, "已取消", False
                             if time.monotonic() - last_hb >= PAUSE_NOTIFY_INTERVAL:
                                 last_hb = time.monotonic()
                                 self._notify_pause(task, True)
+                            pause_ev.wait(0.25)
                         self._notify_pause(task, False)
                         self.tasks.update(task_id, status="传输中")
-                    if self._is_cancelled(task_id):
+                    if self._is_cancelled(task_id) or tok.cancelled:
                         # V4.9.7：取消路径显式关闭连接（不再积压半开 socket）
                         self._drop_conn(conn_holder)
                         return False, "已取消", False
-                    chunk = fp.read(min(CHUNK_SIZE, remaining - sent))
+                    # V5.3 / T-09：按实测吞吐自适应块大小（1MiB ~ 8MiB），
+                    # 弱网降块降延迟，千兆局域网升块减 syscall；设置可锁定
+                    chunk_sz = adaptive_chunk_size(speed_win, self.ctx.cfg)
+                    chunk = fp.read(min(chunk_sz, remaining - sent))
                     if not chunk:
                         break
+                    # V5.3 / T-03：发送超时与总时长上限，避免假死链路卡满并发槽
+                    conn.sock.settimeout(max(30.0, min(120.0, len(chunk) / 65536.0)))
                     conn.send(chunk)
                     sent += len(chunk)
+                    self._watchdog.progress(task_id, len(chunk))
                     done = resume_offset + sent
                     speed_win.append((time.time(), done))
                     speed = 0.0
@@ -539,12 +615,10 @@ class SenderEngine:
                 return False, "已取消"
             self.tasks.update(task["task_id"], status=STATUS_RECONNECT)
             delay = min(4.0, 1.0 * (2 ** attempt))   # 退避封顶 4s，避免长断连时干等
-            deadline = time.monotonic() + delay
-            while time.monotonic() < deadline:
-                if self._is_cancelled(task["task_id"]):
-                    self._drop_conn(conn_holder)
-                    return False, "已取消"
-                time.sleep(0.2)
+            tok = CANCELS.get(task["task_id"], create=True)
+            if not tok.sleep(delay):
+                self._drop_conn(conn_holder)
+                return False, "已取消"
         return False, reason
 
     _FILE_STATUS_TO_RECORD = {"已完成": "已送达", STATUS_FAILED: "发送失败",
@@ -592,7 +666,7 @@ class SenderEngine:
                 save_json_atomic(SENT_RECORDS_PATH, records)
 
 
-def recall_file(record: dict, device_id: str, on_done):
+def recall_file(record: dict, device_id: str, on_done, sender_port: int = 8765):
     def worker():
         try:
             body = json.dumps({"file_id": record["id"],
@@ -602,6 +676,8 @@ def recall_file(record: dict, device_id: str, on_done):
             conn.putrequest("POST", "/recall")
             conn.putheader("Content-Type", "application/json")
             conn.putheader("Content-Length", str(len(body)))
+            # V5.3 / C-05：告知接收端回调地址，撤回结果才能真正回传发送方
+            conn.putheader("X-JDrop-Sender-Port", str(sender_port))
             conn.endheaders()
             conn.send(body)
             resp = conn.getresponse()
@@ -615,6 +691,28 @@ def recall_file(record: dict, device_id: str, on_done):
                     result.get("msg", ""))
         except Exception as e:
             on_done(False, str(e))
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def cancel_recall_request(record: dict, device_id: str, on_done=None):
+    """V5.3 / C-09：撤销待确认的撤回请求。"""
+    def worker():
+        ok = False
+        try:
+            body = json.dumps({"file_id": record.get("id", record.get("file_id", "")),
+                               "from_id": device_id}).encode("utf-8")
+            conn = http.client.HTTPConnection(
+                record["target_ip"], record["target_port"], timeout=10)
+            conn.request("POST", "/api/recall/cancel", body=body,
+                         headers={"Content-Type": "application/json"})
+            resp = conn.getresponse()
+            resp.read(65536)
+            ok = resp.status < 400
+            conn.close()
+        except Exception:
+            pass
+        if on_done:
+            on_done(ok)
     threading.Thread(target=worker, daemon=True).start()
 
 __all__ = [k for k in list(globals()) if not k.startswith('__')]

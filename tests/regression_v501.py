@@ -35,7 +35,10 @@ def rd(p):
 # ---- 版本 ----
 check("R01 APP_VERSION >= V5.0.1", core.APP_VERSION.split("V")[-1] >= "5.0.1", core.APP_VERSION)
 check("R02 CHANGELOG 含 V5.0.1 条目", "V5.0.1" in [e[0] for e in core.CHANGELOG], core.CHANGELOG[0][0])
-check("R03 版本链 5.0.x", "5.0." in rd("src/single_instance.py"))
+sys.path.insert(0, str(ROOT / "tests"))
+from version_chain import chain_ok  # noqa: E402
+_cok, _cdet = chain_ok("5.0.1.0")
+check("R03 版本链 >= 5.0.1.0 且一致", _cok, _cdet)
 
 # ---- 首页扫码卡防裁切 ----
 home = rd("src/qt_pages_home.py")
@@ -51,7 +54,7 @@ tp = rd("src/qt_pages_transfer.py")
 check("R07 二级分段控件已移除", "self.seg = Segmented(self.TABS" not in tp and "self.seg." not in tp)
 check("R08 胶囊筛选条存在", "self.chips" in tp and 'b.setProperty("kind", "chip")' in tp
       and "_select_file_tab" in tp)
-check("R09 一级导航仍为文件/消息", 'PRIMARY = [("files"' in tp and '("messages", "消息")' in tp)
+check("R09 一级导航仍为文件/消息", 'PRIMARY = [("files"' in tp and '("messages",' in tp)
 qt = rd("src/qt_theme.py")
 check("R10 chip 样式已入全局 QSS（含 hover/checked 选中态）",
       'QPushButton[kind="chip"] {' in qt and 'QPushButton[kind="chip"]:hover' in qt

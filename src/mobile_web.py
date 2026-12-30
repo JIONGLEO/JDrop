@@ -37,7 +37,7 @@ import device_registry
 PAIR_TTL = 300                    # 接入码有效期 5 分钟
 SESSION_IDLE_MAX = 7 * 86400      # 会话 7 天无活动视为离线（不删除设备身份）
 MOBILE_CHUNK = 4 * 1024 * 1024    # 前端分片 4 MiB
-UPLOAD_STALE = 6 * 3600           # 未完成上传 6 小时后可清理
+UPLOAD_STALE = 30 * 60            # V5.3 / M-11：孤儿上传 30 分钟清理（原 6 小时）
 
 SESSIONS_PATH = core.user_data.data_dir() / "lan_drop_mobile_sessions.json"
 
@@ -712,8 +712,43 @@ class MobileWebManager:
         offset = part.stat().st_size if part.exists() else 0
         with self.lock:
             up["received"] = offset
+        # V5.3 / M-11：返回分片位图、服务端偏移、最后心跳与状态
+        bitmap = []
+        try:
+            n = (offset + MOBILE_CHUNK - 1) // MOBILE_CHUNK if offset > 0 else 0
+            bitmap = [1] * n
+        except Exception:
+            bitmap = []
         return True, "OK", {"state": up["state"], "offset": offset,
-                            "size": up["size"], "name": up["name"]}
+                            "size": up["size"], "name": up["name"],
+                            "bitmap": bitmap, "chunk_size": MOBILE_CHUNK,
+                            "last_heartbeat": int(up.get("touched", up.get("created", 0))),
+                            "targets": up.get("targets", [])}
+
+    def upload_cancel(self, sess: dict, uid: str) -> tuple:
+        """V5.3 / C-02 + M-11：取消单个上传，立即释放登记/配额/.part。"""
+        with self.lock:
+            up = self.uploads.get(uid)
+            if not up or up["sid"] != sess["id"]:
+                return False, "BAD_REQUEST", {"msg": "上传不存在"}
+            up["state"] = "cancelled"
+        self._release_upload(uid)
+        part, meta = self._part_path(uid), self._meta_path(uid)
+        for p in (part, meta):
+            try:
+                if p.exists():
+                    p.unlink()
+            except OSError:
+                pass
+        with self.lock:
+            self.uploads.pop(uid, None)
+            self._chunk_locks.pop(uid, None)
+        vk = up.get("view_key") or ""
+        if vk:
+            self.ctx.event_queue.put({"type": "incoming_end", "key": vk,
+                                      "ok": False, "reason": "cancelled",
+                                      "task_id": uid})
+        return True, "OK", {"upload_id": uid, "state": "cancelled"}
 
     def _part_path(self, uid: str) -> Path:
         return Path(self.ctx.cfg["share_dir"]) / f". {uid}.part"
@@ -783,6 +818,7 @@ class MobileWebManager:
                 "name": up["name"], "file_id": uid, "size": up["size"], "offset": cur})
         received = cur
         started = time.monotonic()
+        up["touched"] = time.time()   # V5.3 / M-11：服务端心跳
         try:
             with open(part, "ab" if cur else "wb") as out:
                 remaining = length
@@ -802,12 +838,10 @@ class MobileWebManager:
         # meta 降频不影响正确性。首片必写，之后每 ≥64 MiB 补写一次。
         last = up.get("_meta_at_bytes", -1)
         if cur == 0 or last < 0 or received - last >= 64 * 1024 * 1024:
-            core.save_json_atomic(self._meta_path(uid), {
-                "file_id": uid, "task_id": uid, "from_id": up["from_id"],
-                "name": up["name"], "size": up["size"], "sha256": "",
-                "offset": received, "updated": time.time(),
-                # V4.9.6：targets 随 meta 持久化，重启续传不丢路由
-                "targets": up.get("targets", [])})
+            core.save_json_atomic(self._meta_path(uid), core.part_meta_dict(
+                uid, up["name"], up["size"], received,
+                sha="", task_id=uid, from_id=up["from_id"],
+                targets=up.get("targets", [])))
             up["_meta_at_bytes"] = received
         self.ctx.event_queue.put({
             "type": "incoming_progress", "key": up["view_key"],
@@ -1283,6 +1317,19 @@ def _handle_dispatch(handler, ctx, parsed):
         j(200, {"ok": True, "code": "OK", "data": data})
         return
 
+    if path == "/api/m/upload/cancel" and handler.command == "POST":
+        body = handler._read_json_body() or {}
+        uid = str(body.get("upload_id", ""))
+        if not core.is_valid_file_id(uid):
+            err("BAD_REQUEST", "上传标识非法", 400)
+            return
+        ok, code, data = mgr.upload_cancel(sess, uid)
+        if not ok:
+            err(code, data.get("msg", "取消失败"), 404)
+            return
+        j(200, {"ok": True, "code": "OK", "data": data})
+        return
+
     if path == "/api/m/upload/finish" and handler.command == "POST":
         body = handler._read_json_body()
         uid = str((body or {}).get("upload_id", ""))
@@ -1409,7 +1456,7 @@ SW_JS = """self.addEventListener('install',e=>self.skipWaiting());
 self.addEventListener('activate',e=>e.waitUntil(clients.claim()));
 self.addEventListener('fetch',e=>{const u=new URL(e.request.url);
 if(u.pathname==='/m'||u.pathname.startsWith('/m/icon')||u.pathname==='/m/manifest.webmanifest'){
-e.respondWith(caches.open('jdrop-shell-v1').then(c=>c.match(e.request).then(r=>{
+e.respondWith(caches.open('jdrop-shell-v530').then(c=>c.match(e.request).then(r=>{
 const f=fetch(e.request).then(resp=>{if(resp.ok)c.put(e.request,resp.clone());return resp;}).catch(()=>r);
 return r||f;})));}});"""
 
@@ -1417,6 +1464,13 @@ return r||f;})));}});"""
 def build_mobile_html(ctx) -> bytes:
     host = _host_info(ctx)
     title = html.escape(f"{host['name']} · {host['platform_label']} · {host['version']}")
+    # V5.3 / M-01：手机端四 Tab 原生 App 式页面独立维护，缺失时降级旧版
+    try:
+        v3 = Path(__file__).resolve().parent / "mobile_v3.html"
+        if v3.is_file():
+            return v3.read_text(encoding="utf-8").replace("__HOST__", title).encode("utf-8")
+    except Exception:
+        pass
     return (MOBILE_HTML.replace("__HOST__", title)).encode("utf-8")
 
 

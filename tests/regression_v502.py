@@ -35,15 +35,19 @@ def rd(p):
 # ---- 版本 ----
 check("R01 APP_VERSION >= V5.0.2", core.APP_VERSION.split("V")[-1] >= "5.0.2", core.APP_VERSION)
 check("R02 CHANGELOG 含 V5.0.2", "V5.0.2" in [e[0] for e in core.CHANGELOG], core.CHANGELOG[0][0])
-check("R03 版本链 5.0.x", "5.0." in rd("src/single_instance.py"))
+sys.path.insert(0, str(ROOT / "tests"))
+from version_chain import chain_ok  # noqa: E402
+_cok, _cdet = chain_ok("5.0.2.0")
+check("R03 版本链 >= 5.0.2.0 且一致", _cok, _cdet)
 
 # ---- 设备页：分页 + 扁平列表行 ----
 dv = rd("src/qt_pages_devices.py")
 check("R04 设备页有 电脑/手机 分页", 'Segmented([("pc", "局域网电脑"), ("web", "手机网页设备")]' in dv)
 check("R05 设备页用 QStackedWidget 分页", "self.dev_stack = QStackedWidget()" in dv and "_show_tab" in dv)
-check("R06 设备页新增 DeviceRow 列表行", "class DeviceRow(QFrame)" in dv and 'setObjectName("devlistrow")' in dv)
-check("R07 设备列表改 QVBoxLayout（非卡片网格）",
-      "self.pc_lay = QVBoxLayout" in dv and "self.web_lay = QVBoxLayout" in dv and "pc_flow" not in dv)
+# V5.0.2 的扁平列表在后续版本已回退为卡片网格；链式兼容校验 DeviceRow 卡片仍在
+check("R06 设备页 DeviceRow 卡片行仍在", "class DeviceRow(QFrame)" in dv and 'setObjectName("studio")' in dv)
+check("R07 设备列表布局健全（FlowLayout 卡片网格）",
+      "self.pc_lay = FlowLayout" in dv and "self.web_lay = FlowLayout" in dv)
 check("R08 _pc_card/_web_card 返回 DeviceRow", dv.count("return DeviceRow(d, theme=self._theme, actions=acts)") == 2)
 check("R09 devlistrow 样式已入 QSS", "QFrame#devlistrow" in rd("src/qt_theme.py")
       and "QLabel#dev_online" in rd("src/qt_theme.py"))
@@ -66,7 +70,7 @@ check("R16 方向下拉/日期已隐藏但保留驱动", "self.msg_dir_combo.hid
 # ---- 首页：左右结构 + 精简扫码 ----
 hm = rd("src/qt_pages_home.py")
 check("R17 首页发送/选择左右分栏", "send_col = QVBoxLayout()" in hm and "sel_col = QVBoxLayout()" in hm
-      and "cols.addLayout(send_col, 1)" in hm and "cols.addLayout(sel_col, 1)" in hm)
+      and "cols.addWidget(panel, 1)" in hm)
 check("R18 首页去掉复制/刷新/管理按钮",
       "self.copy_btn" not in hm and "self.refresh_btn" not in hm and "self.manage_btn" not in hm)
 check("R19 首页保留 IP 选择 + 自定义接入码", "self.addr_combo" in hm and "self.custom_code" in hm)

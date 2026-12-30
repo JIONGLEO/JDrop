@@ -1142,7 +1142,15 @@ class TransferPage(QWidget):
             paused = r.get("status") == "已暂停"
             self.be.engine.toggle_pause(tid, not paused)
         elif action == "cancel":
-            self.be.engine.request_cancel(tid)
+            import control_ui
+            control_ui.stop_send(self.win, tid,
+                                 sum(_as_num(f.get("done_bytes")) for f in r.get("raw", {}).get("files", [])),
+                                 sum(_as_num(f.get("size")) for f in r.get("raw", {}).get("files", [])))
+        elif action == "stop_recv":
+            import control_ui
+            control_ui.stop_receive(self.win, r.get("raw") or {},
+                                    sum(_as_num(f.get("done_bytes")) for f in r.get("raw", {}).get("files", [])),
+                                    sum(_as_num(f.get("size")) for f in r.get("raw", {}).get("files", [])))
         elif action == "retry":
             self.be.tasks.retry_task(tid)
         elif action == "open":
@@ -1189,16 +1197,34 @@ class TransferPage(QWidget):
             if r.get("kind") == "sent":
                 # V4.9.7：撤回入口文案明示"待对方确认"
                 mm.addAction("撤回文件（待对方确认）", lambda: self._recall(r))
+                # V5.3 / C-09：待确认状态下可撤销撤回请求
+                try:
+                    import lan_core as _lc
+                    _pnd = _lc.load_json(_lc.RECALL_PENDING_PATH, {})
+                    _rid = str((r.get("raw") or {}).get("id", ""))
+                    if _rid in _pnd and _pnd[_rid].get("sender_id") == self.be.cfg["device_id"]:
+                        mm.addAction("撤销撤回请求", lambda: (
+                            __import__("control_ui").recall_pending(self.win, r.get("raw") or {}),
+                            self.refresh()))
+                except Exception:
+                    pass
             mm.addAction("删除记录", lambda: self._on_action(r, "delrec"))
         elif r.get("kind") == "failed":
             if r.get("direction") == "send":
                 mm.addAction("重试", lambda: (self.be.tasks.retry_task(r.get("task_id", "")), self.refresh()))
             mm.addAction("删除记录", lambda: self._on_action(r, "delrec"))
         elif r.get("kind") == "active":
+            # V5.3 / C-07：统一操作列（暂停/继续 · 停止/取消 · 查看详情）
             if r.get("direction") == "send":
                 paused = r.get("status") == "已暂停"
                 mm.addAction("继续" if paused else "暂停", lambda: self._on_action(r, "pause"))
-                mm.addAction("取消", lambda: self._on_action(r, "cancel"))
+                mm.addAction("停止发送", lambda: self._on_action(r, "cancel"))
+                if r.get("status") == "等待接收":
+                    mm.addAction("撤回申请", lambda: self._on_action(r, "cancel"))
+            else:
+                mm.addAction("停止接收", lambda: self._on_action(r, "stop_recv"))
+            mm.addAction("查看详情", lambda: self.win.toast(
+                f"{r.get('title', '')} · {r.get('status', '')} · {r.get('subtitle', '')}"))
         mm.addSeparator()
         mm.addAction("全选 / 取消全选", self.select_all)
         if self._sel:
@@ -1218,15 +1244,16 @@ class TransferPage(QWidget):
             return
 
         def _done(ok, msg):
+            # V5.3 / C-05 + C-09：202 只是「待确认」，真正结果由 /api/recall/callback 回传
             if ok:
-                text = "文件已撤回（对方已移入回收站）"
+                text = "撤回请求已送达，等待对方确认（5 分钟内有效）"
             elif "timed out" in str(msg).lower() or "timeout" in str(msg).lower() or "超时" in str(msg):
-                # V4.9.7：离线/未响应给可操作文案
                 text = "对方不在线或未响应，未能撤回；可稍后在记录中重试"
             else:
                 text = f"撤回失败：{msg}"
             self.win.bridge.post(lambda: self.win.toast(text))
-        core.recall_file(raw, self.be.cfg["device_id"], _done)
+        core.recall_file(raw, self.be.cfg["device_id"], _done,
+                         sender_port=int(getattr(self.be, "http_port", 0) or 8765))
         self.win.toast("撤回请求已发送，待对方 JDrop 确认后移除…")
 
     def open_path(self, path):

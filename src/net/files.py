@@ -248,4 +248,30 @@ def stream_file_to_socket(handler, fp, remaining: int) -> int:
         sent += len(chunk)
     return sent
 
+
+
+# ---- V5.3 / T-05：统一的 .part 锁键与偏移元数据格式 ----
+def part_lock_key(sha: str, size: int, file_id: str = "") -> str:
+    """桌面/手机共用的内容寻址锁键，防同内容并发写同一个 .part。"""
+    import hashlib
+    digest = (sha or "").strip().lower()
+    if not digest:
+        digest = hashlib.sha256(str(file_id or "").encode("utf-8")).hexdigest()
+    return f"jdrop-{digest[:16]}-{int(size or 0)}"
+
+
+def part_meta_dict(file_id: str, name: str, size: int, offset: int,
+                   sha: str = "", task_id: str = "", from_id: str = "",
+                   targets=None) -> dict:
+    """桌面/手机共用的 .part 偏移元数据格式（ts_epoch 统一毫秒）。"""
+    return {
+        "file_id": str(file_id), "task_id": str(task_id or file_id),
+        "from_id": str(from_id), "name": str(name), "size": int(size or 0),
+        "sha256": str(sha or ""), "offset": int(offset or 0),
+        "lock_key": part_lock_key(sha, size, file_id),
+        "updated": __import__("time").time(),
+        "ts_epoch": int(__import__("time").time() * 1000),
+        "targets": [str(t) for t in (targets or []) if t],
+    }
+
 __all__ = [k for k in list(globals()) if not k.startswith('__')]

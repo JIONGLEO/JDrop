@@ -86,7 +86,8 @@ class TaskManager:
             changed = False
             for t in self.tasks.values():
                 if t.get("status") not in ("已完成", STATUS_CANCELLED,
-                                           STATUS_REFUSED, STATUS_RECALLED):
+                                           STATUS_REFUSED, STATUS_RECALLED,
+                                           ST_STOPPED_RECV, ST_FAILED):
                     t["status"] = STATUS_FAILED
                     t["message"] = "程序重启，未完成"
                     for f in t.get("files", []):
@@ -183,10 +184,23 @@ class TaskManager:
                 if cur in ("已允许", "已拒绝", "已取消") and \
                         kw["request_state"] != cur:
                     kw.pop("request_state")
+            # V5.3 / T-01：status 终态闸门——迟到的 task_update 不得把
+            # 「已取消/已停止接收/失败/已完成」回写成「传输中」等活跃态
+            if "status" in kw:
+                cur_status = str(t.get("status") or "")
+                if is_terminal(cur_status) and not is_terminal(str(kw["status"])):
+                    kw.pop("status")
+                elif "status" in kw and not is_terminal(cur_status) and \
+                        not can_transition(cur_status, str(kw["status"])):
+                    # 非法迁移一律拒绝（终态仍允许强制落定）
+                    kw.pop("status")
             t.update(kw)
             t["updated"] = now_str()
             self._persist()
-        self.event_queue.put({"type": "task_update", "task_id": task_id})
+        seq = EVENTS.next(task_id, REGISTRY.epoch(task_id)) if "EVENTS" in globals() else 0
+        self.event_queue.put({"type": "task_update", "task_id": task_id,
+                              "seq": seq, "epoch": REGISTRY.epoch(task_id)
+                              if "REGISTRY" in globals() else 0})
 
     def set_file(self, task_id: str, file_id: str, **kw):
         with self.lock:

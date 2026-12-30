@@ -15,12 +15,12 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QSize, QRectF, QTranslator, QAbstractNativeEventFilter
+from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QSize, QRectF, QTranslator, QAbstractNativeEventFilter, QSettings
 from PySide6.QtGui import (QIcon, QFont, QGuiApplication, QCursor, QAction,
                            QPixmap, QColor, QPainter, QBrush, QPen, QPalette)
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
                                QLabel, QStackedWidget, QFrame, QMenu, QSystemTrayIcon,
-                               QScrollArea)
+                               QScrollArea, QLineEdit)
 
 import qt_theme
 from qt_theme import palette, build_qss, theme_palette
@@ -86,40 +86,58 @@ class MainWindow(QMainWindow):
         lay = QVBoxLayout(root)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        # 导轨
-        rail = QFrame()
-        rail.setObjectName("navrail")
-        rail.setFixedHeight(64)
-        rl = QHBoxLayout(rail)
-        rl.setContentsMargins(22, 8, 22, 8)
-        rl.setSpacing(6)
+        """V5.3 / U-03：六层桌面软件框架
+        命令栏 → 可折叠导航 + 工作区 + 详情面板 → 底部状态栏。
+        """
+        import qt_shell_v530 as shell
+        # 1) 命令栏（顶部）
+        cmdbar = QFrame()
+        cmdbar.setObjectName("cmdbar")
+        cl = QHBoxLayout(cmdbar)
+        cl.setContentsMargins(14, 6, 14, 6)
+        cl.setSpacing(10)
+        self.cmd_title = QLabel("传输")
+        self.cmd_title.setObjectName("cmd_title")
+        cl.addWidget(self.cmd_title)
+        self.cmd_search = QLineEdit()
+        self.cmd_search.setObjectName("cmd_search")
+        self.cmd_search.setPlaceholderText("搜索文件或命令  Ctrl+K")
+        self.cmd_search.setFixedWidth(280)
+        self.cmd_search.returnPressed.connect(lambda: shell.open_palette(self))
+        cl.addWidget(self.cmd_search)
+        cl.addStretch(1)
+        for text, fn in (
+            ("添加文件", lambda: self.home_page._pick_files()),
+            ("手机互传", lambda: self._open_mobile()),
+            ("刷新", lambda: (self.transfer_page.refresh(), self.home_page.refresh_devices())),
+            ("主题", lambda: self.apply_theme(
+                "dark" if self.theme_name == "light" else "light", save=True)),
+            ("自检与优化", lambda: (self.switch("settings"), self.settings_page.switch(3))),
+        ):
+            b = button(text, "soft", fixed_width=92)
+            b.clicked.connect(fn)
+            cl.addWidget(b)
+        lay.addWidget(cmdbar)
+
+        # 2) 中部：导航 + 工作区 + 详情面板
+        mid = QHBoxLayout()
+        mid.setContentsMargins(0, 0, 0, 0)
+        mid.setSpacing(0)
         logo = QLabel()
         logo.setAlignment(Qt.AlignCenter)
-        logo.setFixedHeight(48)
+        logo.setFixedHeight(30)
         self._logo = logo
-        rl.addWidget(logo)
-        brand = QLabel("JDrop")
-        brand.setObjectName("h1")
-        rl.addWidget(brand)
-        rl.addSpacing(28)
-        self.nav_btns: dict = {}
+        self.nav_btns = {}
         for key, label, icon in self.NAV:
             b = NavButton(icon, label)
             b.clicked.connect(lambda _, k=key: self.switch(k))
-            rl.addWidget(b)
             self.nav_btns[key] = b
-        rl.addStretch(1)
-        # V4.9.8：左下角头像移除，改为【设置】入口（个人资料在设置 → 个人资料）
         self.avatar_me = NavButton("settings", "设置")
-        self.avatar_me.set_theme(self.theme_name)   # V4.9.9：初始化图标（旧实现漏设）
+        self.avatar_me.set_theme(self.theme_name)
         self.avatar_me.clicked.connect(self._open_settings)
-        health = button("自检与优化", "soft", icon="shield", fixed_width=128)
-        health.clicked.connect(lambda: (self.switch("settings"), self.settings_page.switch(3)))
-        rl.addWidget(health)
-        rl.addWidget(self.avatar_me)
-        lay.addWidget(rail)
-        # 页面（V4.9.8：传输 / 记录（含消息页签）/ 设备 / 设置；
-        # 对话弹窗删除，一切以传输为主）
+        self.nav = shell.DesktopNav(self, self._logo, self.nav_btns, self.avatar_me)
+        mid.addWidget(self.nav)
+
         self._gwtrust_ignored = set()   # V4.9.4：本次运行内忽略的网关信任请求
         self.stack = QStackedWidget()
         self.home_page = HomePage(self)
@@ -130,18 +148,82 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.transfer_page)
         self.stack.addWidget(self.devices_page)
         self.stack.addWidget(self.settings_page)
-        lay.addWidget(self.stack, 1)
+        mid.addWidget(self.stack, 1)
+
+        self.detail_pane = QFrame()
+        self.detail_pane.setObjectName("detailpane")
+        self.detail_pane.setFixedWidth(0)
+        dp_lay = QVBoxLayout(self.detail_pane)
+        dp_lay.setContentsMargins(12, 10, 12, 10)
+        self.detail_title = QLabel("详情")
+        self.detail_title.setObjectName("h2")
+        dp_lay.addWidget(self.detail_title)
+        self.detail_body = QLabel("选择任务或设备查看详情")
+        self.detail_body.setWordWrap(True)
+        self.detail_body.setObjectName("muted")
+        dp_lay.addWidget(self.detail_body)
+        dp_lay.addStretch(1)
+        mid.addWidget(self.detail_pane)
+        lay.addLayout(mid, 1)
+
+        # 3) 底部状态栏
+        self.statusbar = shell.ShellStatusBar(self)
+        lay.addWidget(self.statusbar)
+        # U-09：Windows 任务栏进度、跳转列表与全局热键（不可用即降级）
+        try:
+            import system_integration as si
+            self.taskbar = si.TaskbarProgress(self)
+            si.setup_jumplist(self)
+            si.install_global_hotkey(self, lambda: self.showNormal() or self.raise_())
+        except Exception:
+            self.taskbar = None
         self.setCentralWidget(root)
         self.toast_lbl = Toast(root)
+        shell.install_shortcuts(self)
+        # 4) V5.3 桌面化页面增强（队列表格 / 工具栏 / 设备列表 / 应用撤销）
+        try:
+            import qt_pages_v530
+            self._v530 = qt_pages_v530.attach(self)
+        except Exception as e:
+            self._v530 = None
+            import network_tools
+            network_tools.log.warning("v530 page attach skipped: %s", e)
+        self._restore_geometry()
         self.switch("transfer")
 
     def _open_settings(self):
         self.switch("settings")
 
+    def _restore_geometry(self):
+        s = QSettings("XiaoJiong", "JDropShell")
+        g = s.value("geometry")
+        if g:
+            try:
+                self.restoreGeometry(g)
+            except Exception:
+                pass
+
+    def _save_geometry(self):
+        try:
+            QSettings("XiaoJiong", "JDropShell").setValue("geometry", self.saveGeometry())
+        except Exception:
+            pass
+
+    def close_modal(self):
+        for attr in ("_changelog", "_mobile_dlg", "_update_dlg"):
+            d = getattr(self, attr, None)
+            if d is not None and d.isVisible():
+                d.close()
+                return True
+        return False
+
     # ------------------------------------------------------------------
     def switch(self, key: str):
         idx = {"transfer": 0, "records": 1, "devices": 2, "settings": 3}[key]
         self.stack.setCurrentIndex(idx)
+        if hasattr(self, "cmd_title"):
+            self.cmd_title.setText({"transfer": "传输", "records": "记录",
+                                    "devices": "设备", "settings": "设置"}.get(key, "JDrop"))
         for k, b in self.nav_btns.items():
             b.setChecked(k == key)
         self.avatar_me.setChecked(key == "settings")
@@ -315,6 +397,23 @@ class MainWindow(QMainWindow):
     def _slow_tick(self):
         self._update_tray()
         self._refresh_badges()
+        if hasattr(self, "statusbar"):
+            self.statusbar.update()
+        tb = getattr(self, "taskbar", None)
+        if tb is not None:
+            try:
+                tasks = [t for t in self.be.tasks.all_tasks()
+                         if t.get("status") in ("传输中", "发送中", "排队")]
+                if not tasks:
+                    tb.clear()
+                else:
+                    tot = sum(int(f.get("size") or 0) for t in tasks
+                              for f in (t.get("files") or []) if isinstance(f, dict))
+                    done = sum(int(f.get("done_bytes") or 0) for t in tasks
+                               for f in (t.get("files") or []) if isinstance(f, dict))
+                    tb.set_progress(done / tot if tot > 0 else 0.0)
+            except Exception:
+                pass
         if self.stack.currentIndex() == 0:
             self.home_page.refresh_devices()
 
@@ -461,9 +560,16 @@ class MainWindow(QMainWindow):
             self.quit_app()
 
     def quit_app(self):
+        self._save_geometry()
         self.bridge.stop()
         self._slow.stop()
         self.toast_lbl.dismiss()
+        try:
+            tb = getattr(self, "taskbar", None)
+            if tb is not None:
+                tb.clear()
+        except Exception:
+            pass
         self.be.shutdown()
         if self.tray:
             self.tray.hide()

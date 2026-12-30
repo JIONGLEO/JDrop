@@ -46,9 +46,10 @@ check("R01 APP_VERSION >= V5.0",
       core.APP_VERSION in ("V5.0", "V5.0.1") or core.APP_VERSION.split("V")[-1] >= "5.0",
       core.APP_VERSION)
 check("R02 CHANGELOG 含 V5.0 条目", "V5.0" in [e[0] for e in core.CHANGELOG], core.CHANGELOG[0][0])
-check("R03 single_instance=5.0.x", "5.0." in rd("src/single_instance.py"))
-check("R04 macos package=5.0.x", 'VERSION = "5.0.' in rd("macos/package.py"))
-check("R05 iss=5.0.x", "JDrop_V5.0." in rd("build/JDrop_V4.10.iss"))
+sys.path.insert(0, str(ROOT / "tests"))
+from version_chain import chain_ok  # noqa: E402
+_cok, _cdet = chain_ok("5.0.0.0")
+check("R03/R04/R05 版本链整体 >= 5.0.0.0 且一致", _cok, _cdet)
 
 # ---- 关键修复：内嵌兜底 Logo == 新母版 ----
 s = rd("src/brand_png_b64.py")
@@ -102,7 +103,7 @@ check("R21 logo 兜底色 #007AFF", "#007AFF" in rd("src/logo.py"))
 
 # ---- 承接 4.16 的关键结构仍在 ----
 tp = rd("src/qt_pages_transfer.py")
-check("R22 记录页两级导航保留", 'PRIMARY = [("files"' in tp and '("messages", "消息")' in tp)
+check("R22 记录页两级导航保留", 'PRIMARY = [("files"' in tp and '("messages",' in tp)
 check("R23 手机发送栏保留", 'id="sendbar"' in mw)
 
 print("=" * 46)

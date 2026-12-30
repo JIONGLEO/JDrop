@@ -139,8 +139,40 @@ class TransferRouter:
                 if not src.is_file():
                     sub.update(state="失败", msg="暂存文件缺失")
                     return
+                # V5.3 / T-06：流式分块落盘 + 磁盘预检 + 可中断，
+                # 取代整文件 shutil.copyfile 阻塞 dispatch 线程
+                import net.cancel_registry as _creg
+                _tok = _creg.CANCELS.get(tr["transfer_id"], create=True)
+                try:
+                    free = shutil.disk_usage(share).free
+                    if int(f.get("size", 0)) > free:
+                        sub.update(state="失败", msg="磁盘空间不足，无法暂存")
+                        return
+                except OSError:
+                    pass
                 dst = ctx.mobile._unique_dest(f["name"], share)
-                shutil.copyfile(src, dst)
+                try:
+                    with open(src, "rb") as _rf, open(dst, "wb") as _wf:
+                        while True:
+                            if _tok.cancelled:
+                                try:
+                                    dst.unlink()
+                                except OSError:
+                                    pass
+                                sub.update(state="取消", msg="已取消")
+                                return
+                            _b = _rf.read(4 * 1024 * 1024)
+                            if not _b:
+                                break
+                            _wf.write(_b)
+                except OSError as exc:
+                    try:
+                        if dst.exists():
+                            dst.unlink()
+                    except OSError:
+                        pass
+                    sub.update(state="失败", msg=f"暂存失败：{exc}")
+                    return
                 rid = uuid.uuid4().hex[:16]
 
                 # V4.9.5：路径锁内写台账，防并发覆盖
@@ -293,6 +325,12 @@ class TransferRouter:
             tr = self.transfers.get(tid)
             if not tr:
                 return False
+            # V5.3 / C-03 + C-04：取消令牌先落定，通知所有在途中继
+            try:
+                import net.cancel_registry as _creg
+                _creg.CANCELS.cancel(tid, "user_cancel")
+            except Exception:
+                pass
             for target, sub in tr["targets"].items():
                 if sub["state"] in TERMINAL:
                     continue
@@ -305,6 +343,19 @@ class TransferRouter:
                                  None))
                 elif route and route["kind"] == "web":
                     jobs.append((target, sub, None, [], (tr, target, route)))
+                elif route and route["kind"] == "native" and route.get("ip"):
+                    jobs.append((target, sub, None, [], None))
+                    # V5.3 / C-04：向原生对端发送双向取消通知
+                    try:
+                        import net.cancel_registry as _creg
+                        threading.Thread(
+                            target=_creg.cancel_remote,
+                            args=(route["ip"], route["port"],
+                                  {"task_id": sub.get("task_id", ""),
+                                   "scope": "whole", "reason": "user_cancel"}),
+                            daemon=True).start()
+                    except Exception:
+                        pass
                 else:
                     jobs.append((target, sub, None, [], None))
                 sub.update(state="取消", msg="已取消")

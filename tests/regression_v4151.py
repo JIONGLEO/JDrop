@@ -37,7 +37,8 @@ check("G01 APP_VERSION >= V4.15.1",
       core.APP_VERSION in ("V4.15.1", "V4.16") or core.APP_VERSION.split("V")[-1] >= "4.15.1",
       core.APP_VERSION)
 check("G02 CHANGELOG 含 V4.15.1 条目", "V4.15.1" in [e[0] for e in core.CHANGELOG], core.CHANGELOG[0][0])
-_alllog = " ".join(" ".join(e[2]) for e in core.CHANGELOG[:6])
+# V5.3 起历史版本条目不断累积，改为全量 CHANGELOG 检索（链式兼容）
+_alllog = " ".join(" ".join(e[2]) for e in core.CHANGELOG)
 check("G03 日志含 macOS 打包修复说明", "macOS" in _alllog)
 check("G04 日志含手机端选择器说明", "视频" in _alllog)
 

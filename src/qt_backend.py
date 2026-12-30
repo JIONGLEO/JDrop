@@ -620,7 +620,9 @@ class Backend:
                 # 所有文件共享 recv:task_id，进度串扰、第一个完成全部标完成
                 recv_key = "recv:" + ev["file_id"]
                 self.incoming_views[ev["key"]] = {
-                    "task_id": recv_key, "target_id": ev["peer_id"],
+                    "task_id": ev.get("task_id") or recv_key, "view_key": recv_key,
+                    "target_id": ev["peer_id"], "peer_ip": ev.get("peer_ip", ""),
+                    "peer_port": int(ev.get("peer_port") or 0),
                     "target_name": ev["peer"], "direction": "receive", "status": "传输中",
                     "files": [{"file_id": "recv:" + ev["file_id"], "name": ev["name"],
                                "size": ev["size"], "done_bytes": ev["offset"], "status": "传输中"}]}
@@ -633,16 +635,34 @@ class Backend:
                 if v:
                     f = v["files"][0]
                     f.update(done_bytes=ev["done_bytes"], speed=ev["speed"])
-                    self.update_file_msg(v["task_id"], done=ev["done_bytes"])
+                    self.update_file_msg(v.get("view_key", v["task_id"]),
+                                         done=ev["done_bytes"])
                 refresh.update(("transfer", "messages"))
             elif t == "incoming_end":
                 v = self.incoming_views.pop(ev["key"], None)
                 if v:
                     # V4.9.5：按真实结果收口——中断/校验失败不再误标"完成"
+                    # V5.3 / C-01：区分「已停止接收」与「失败」
+                    reason = str(ev.get("reason") or "")
                     ok = ev.get("ok", False)
-                    self.update_file_msg(v["task_id"],
-                                         status="done" if ok else "failed")
+                    st = "done" if ok else ("cancelled" if reason else "failed")
+                    self.update_file_msg(v.get("view_key", v["task_id"]), status=st)
                 refresh.update(("transfer", "messages"))
+            elif t == "transfer_cancelled":
+                # V5.3 / C-01 + C-10：发送端取消已通知到接收端，同步文件消息状态
+                tid = ev.get("task_id") or ""
+                if tid:
+                    self.update_file_msg("recv:" + tid, status="cancelled")
+                refresh.update(("transfer", "messages"))
+            elif t == "recall_result":
+                # V5.3 / C-05 + C-09：撤回最终结果回传发送方
+                state = str(ev.get("state") or "")
+                notes.append(("撤回结果",
+                              f"「{ev.get('name', '文件')}」{state}",
+                              "recall", ""))
+                refresh.update(("transfer", "messages"))
+            elif t == "recall_request_in":
+                refresh.add("receive")
             elif t == "received":
                 if self.cfg.get("message_sound", True):
                     play_alert()

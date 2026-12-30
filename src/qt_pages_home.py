@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 from pathlib import Path
@@ -272,7 +273,7 @@ class HomePage(QWidget):
         self.drop.dragEnterEvent = lambda e: e.acceptProposedAction() if e.mimeData().hasUrls() else None
         self.drop.dropEvent = lambda e: self.add_dropped(
             [u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile()])
-        send_col.addWidget(self.drop, 1)
+        send_col.addWidget(self.drop, 0)   # V5.3 / U-04：紧凑拖放区，不再拉伸占满整列
         self.pending_lbl = QLabel("")
         self.pending_lbl.setObjectName("muted")
         self.pending_lbl.setWordWrap(True)
@@ -906,16 +907,21 @@ class HomePage(QWidget):
                 pct.setFixedWidth(38)
                 rl.addWidget(pct)
                 if t.get("direction") == "receive":
-                    # V4.9.5：接收任务没有发送 worker，取消按钮纯装饰——
-                    # 改为状态标签，不再误导用户
-                    tag = QLabel("接收中")
-                    tag.setObjectName("muted")
-                    tag.setFixedWidth(56)
-                    rl.addWidget(tag)
+                    # V5.3 / C-06：接收中任务可停止（走 /api/transfer/cancel）
+                    import control_ui
+                    cb = button("停止接收", "ghost", fixed_width=76)
+                    cb.clicked.connect(lambda _, task=t: control_ui.stop_receive(
+                        self.win, task,
+                        sum(float(f.get("done_bytes") or 0) for f in t.get("files", [])),
+                        sum(float(f.get("size") or 0) for f in t.get("files", []))))
+                    rl.addWidget(cb)
                 else:
+                    import control_ui
                     cb = button("取消", "ghost", fixed_width=56)
-                    cb.clicked.connect(lambda _, tid=t.get("task_id", ""):
-                                       self.be.engine.request_cancel(tid))
+                    cb.clicked.connect(lambda _, task=t: control_ui.stop_send(
+                        self.win, task.get("task_id", ""),
+                        sum(float(f.get("done_bytes") or 0) for f in task.get("files", [])),
+                        sum(float(f.get("size") or 0) for f in task.get("files", []))))
                     rl.addWidget(cb)
                 self.act_lay.addWidget(row)
                 self._act_rows[t.get("task_id", "")] = (bar, pct)
@@ -1053,6 +1059,11 @@ class HomePage(QWidget):
 
     def _load_addresses(self):
         if self._addr_loading:
+            return
+        # V5.3：离屏自检不下发 PowerShell 子进程探测（解释器析构时
+        # subprocess._readerthread 可能与 Qt 退出竞态产生 access violation）
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            self._fill_addresses([(self._bind_ip(), "")])
             return
         self._addr_loading = True
 

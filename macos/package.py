@@ -27,7 +27,7 @@ from PIL import Image
 
 BASE = Path(__file__).resolve().parents[1]
 DEPS = BASE / "build/mac/deps"
-VERSION = "5.2.0.0"
+VERSION = "5.3.0.0"
 TITLE = "JDrop · 局域网传输助手"
 SHORT_TITLE = "JDrop"
 EXEC_NAME = "JDrop"
@@ -233,7 +233,8 @@ def verify_package(zip_path):
         have_net = [n for n in src_files if "/Resources/src/net/" in n]
         must = ["Contents/Resources/src/lan_core.py",
                 "Contents/Resources/src/core/__init__.py",
-                "Contents/Resources/src/net/__init__.py"]
+                "Contents/Resources/src/net/__init__.py",
+                "Contents/Resources/src/mobile_v3.html"]
         roots = {n.split("/Contents/")[0] for n in names if "/Contents/" in n}
         rel = set()
         for n in names:
@@ -308,6 +309,10 @@ def package(arch):
             content = file.read_bytes()
             ast.parse(content)          # 语法门禁（保留原有行为）
             put("Resources/src/" + "/".join(rel.parts), content)
+        # V5.3 / M-01：手机端 v3 页面为运行时资源，必须随包分发
+        mobile_v3 = BASE / "src" / "mobile_v3.html"
+        assert mobile_v3.is_file(), mobile_v3
+        put("Resources/src/mobile_v3.html", mobile_v3.read_bytes())
         # V4.9.9：品牌资产单一来源——app_icon.png（Web/托盘用）+ brand/master.svg
         # + brand/menubar_template.png；排除可再生成的 app_icon_*.png / .ico / .icns 副本
         for file in sorted((BASE / "resources").rglob("*")):

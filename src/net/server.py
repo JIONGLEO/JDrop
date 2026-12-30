@@ -291,6 +291,17 @@ def make_handler(ctx):
             if path == "/api/pause":
                 self._handle_pause()
                 return
+            # V5.3 / C-01：双向取消（发送端取消通知接收端 / 接收端停止通知发送端）
+            if path == "/api/transfer/cancel":
+                self._handle_transfer_cancel()
+                return
+            # V5.3 / C-05：撤回结果回传发送方 + 撤销待确认撤回
+            if path == "/api/recall/callback":
+                self._handle_recall_callback()
+                return
+            if path == "/api/recall/cancel":
+                self._handle_recall_cancel()
+                return
             if path == "/recall":
                 self._handle_recall()
                 return
@@ -393,17 +404,20 @@ def make_handler(ctx):
             mark_pause(key, bool(body.get("paused", True)))
             self._json(200, {"ok": True, "code": "OK", "msg": "ok", "data": {}})
 
-        def _await_pause_release(self, key: str) -> bool:
+        def _await_pause_release(self, key: str, token=None) -> bool:
             """读超时后调用：若对端在暂停，阻塞等待直到恢复或登记过期。
 
+            V5.3 / C-03：等待可被 CancelToken 在 0.5s 内打断。
             返回 True 表示"对方仍在暂停且登记有效，可以继续读"；
-            返回 False 表示登记已失效（对端进程消失或从未声明），按原逻辑判中断。
+            返回 False 表示登记已失效（对端进程消失或从未声明/已取消），按原逻辑判中断。
             """
             if not is_paused(key):
                 return False
             deadline = time.monotonic() + PAUSE_MAX_WAIT
             while time.monotonic() < deadline:
-                time.sleep(0.5)
+                if token is not None and token.cancelled:
+                    return False
+                time.sleep(0.25)
                 if not is_paused(key):
                     # 恢复：重置 socket 超时，继续本次读取
                     try:
@@ -412,6 +426,62 @@ def make_handler(ctx):
                         pass
                     return True
             return False
+
+        # ---------- V5.3 / C-01 双向取消 ----------
+        def _handle_transfer_cancel(self):
+            """{"task_id"|"file_id", "scope", "from_id", "reason"} → 幂等收口。"""
+            import net.cancel_registry as creg
+            body = self._read_json_body()
+            if not isinstance(body, dict):
+                self._respond_policy("BAD_REQUEST", "取消请求不是合法 JSON")
+                return
+            tid = str(body.get("task_id") or "")
+            fid = str(body.get("file_id") or "")
+            if not tid and not fid:
+                self._respond_policy("BAD_REQUEST", "缺少任务或文件标识")
+                return
+            reason = str(body.get("reason") or "user_cancel")
+            CANCELS.cancel(tid or fid, reason)
+            res = creg.cancel_active(tid, fid, reason)
+            ctx.event_queue.put({
+                "type": "transfer_cancelled", "task_id": tid, "file_id": fid,
+                "reason": reason, "from": str(body.get("from_id", "")),
+                "count": res["cancelled"]})
+            self._json(200, {"ok": True, "code": "OK", "msg": "已取消",
+                             "data": res})
+
+        # ---------- V5.3 / C-05 撤回结果回传与撤销 ----------
+        def _handle_recall_callback(self):
+            body = self._read_json_body()
+            if not isinstance(body, dict):
+                self._respond_policy("BAD_REQUEST", "撤回回调不是合法 JSON")
+                return
+            fid = str(body.get("file_id") or "")
+            state = str(body.get("state") or "")
+            if not fid:
+                self._respond_policy("BAD_REQUEST", "缺少文件标识")
+                return
+            ctx.event_queue.put({
+                "type": "recall_result", "file_id": fid, "state": state,
+                "name": str(body.get("name", "")),
+                "from": str(body.get("sender_id", ""))})
+            self._json(200, {"ok": True, "code": "OK", "data": {}})
+
+        def _handle_recall_cancel(self):
+            body = self._read_json_body()
+            if not isinstance(body, dict):
+                self._respond_policy("BAD_REQUEST", "撤销撤回请求不是合法 JSON")
+                return
+            fid = str(body.get("file_id") or "")
+            from_id = str(body.get("from_id") or "")
+            state = RECALLS.cancel_request(fid, from_id)
+            pending = load_json(RECALL_PENDING_PATH, {})
+            if fid in pending and pending[fid].get("sender_id") == from_id:
+                pending.pop(fid, None)
+                save_json_atomic(RECALL_PENDING_PATH, pending)
+            ctx.event_queue.put({"type": "recall_result", "file_id": fid,
+                                 "state": state, "name": ""})
+            self._json(200, {"ok": True, "code": "OK", "data": {"state": state}})
 
         # ---------- /api/upload/preflight 准入预检（V4.13.2） ----------
         def _handle_preflight(self):
@@ -641,8 +711,14 @@ def make_handler(ctx):
             view_key = uuid.uuid4().hex
             # V4.13.2：暂停登记键（发送端按同一规则声明：task_id 优先，退化到 file_id）
             pause_key = task_id or file_id
+            # V5.3 / C-01 + T-04：登记在途接收，取消可在 0.5s 内打断读循环
+            import net.cancel_registry as creg
+            cancel_tok = creg.register_upload(task_id, file_id, view_key)
             ctx.event_queue.put({"type":"incoming_start", "key":view_key, "task_id":task_id or file_id,
-                                 "peer_id":from_id, "peer":from_name, "name":fname, "file_id":file_id,
+                                 "peer_id":from_id, "peer":from_name,
+                                 "peer_ip": str(self.client_address[0]),
+                                 "peer_port": int(self.headers.get("X-JDrop-Sender-Port") or 0),
+                                 "name":fname, "file_id":file_id,
                                  "size":declared_size, "offset":resume_offset})
             success = False
             try:
@@ -694,15 +770,21 @@ def make_handler(ctx):
                 try:
                     with open(part_path, "ab" if resume_offset > 0 else "wb") as out:
                         while received < declared_size:
+                            if cancel_tok.cancelled:
+                                raise CancelledError(cancel_tok.reason)
                             want = min(CHUNK_SIZE, declared_size - received)
                             # V4.13.2：读超时先看"对端是否在暂停"。发送端暂停时
                             # 一个字节都不发，旧实现 120s 后直接判死断连，用户
                             # 暂停超过两分钟就必然看到一次"等待重连"。现在命中
                             # 暂停登记表就继续等，直到对方续期失效或恢复。
+                            # V5.3 / T-04：读超时从 120s 降到 15s，快收口
                             try:
+                                self.connection.settimeout(15)
                                 chunk = self.rfile.read(want)
                             except (socket.timeout, TimeoutError):
-                                if self._await_pause_release(pause_key):
+                                if cancel_tok.cancelled:
+                                    raise CancelledError(cancel_tok.reason)
+                                if self._await_pause_release(pause_key, cancel_tok):
                                     continue
                                 raise
                             if not chunk:
@@ -717,11 +799,10 @@ def make_handler(ctx):
                             now_mono = time.monotonic()
                             if now_mono - last_meta >= 2.0:
                                 last_meta = now_mono
-                                save_json_atomic(meta_path, {
-                                    "file_id": file_id, "task_id": task_id,
-                                    "from_id": from_id, "name": fname,
-                                    "size": declared_size, "sha256": declared_sha,
-                                    "offset": received, "updated": time.time()})
+                                save_json_atomic(meta_path, part_meta_dict(
+                                    file_id, fname, declared_size, received,
+                                    sha=declared_sha, task_id=task_id,
+                                    from_id=from_id))
                                 meta_dirty = False
                             now = time.time()
                             if now - last_push >= 0.2:
@@ -746,16 +827,17 @@ def make_handler(ctx):
                 if meta_dirty and received < declared_size:
                     # 中断且未落盘：补写一次元数据保证续传点准确
                     try:
-                        save_json_atomic(meta_path, {
-                            "file_id": file_id, "task_id": task_id,
-                            "from_id": from_id, "name": fname,
-                            "size": declared_size, "sha256": declared_sha,
-                            "offset": received, "updated": time.time()})
+                        save_json_atomic(meta_path, part_meta_dict(
+                            file_id, fname, declared_size, received,
+                            sha=declared_sha, task_id=task_id,
+                            from_id=from_id))
                     except Exception:
                         pass
 
-                hash_done.wait(timeout=120)   # V4.9.8：等哈希线程汇合
+                hash_done.wait(timeout=15)   # V5.3 / T-04：120s→15s，杜绝线程滞留
                 actual_sha = hash_result["digest"]
+                if cancel_tok.cancelled:
+                    interrupted = True
                 if interrupted or actual_sha is None:
                     # 中断 / 哈希线程异常：保留 .part 与元数据待续传；释放本次预留
                     if reserved and quota is not None:
@@ -831,10 +913,14 @@ def make_handler(ctx):
                 self._json(200, {"ok": True, "code": "OK", "msg": "接收成功",
                                  "data": {"name": final_name.name}}, keep=True)
             finally:
+                creg.unregister_upload(view_key)
                 up_lock.release()
                 # V4.9.5：携带成功标志——中断/校验失败不再被 UI 误标"完成"
+                # V5.3 / C-01：携带取消原因，UI 显示「已停止接收」而非「失败」
                 ctx.event_queue.put({"type":"incoming_end", "key":view_key,
-                                     "ok": success})
+                                     "ok": success,
+                                     "reason": cancel_tok.reason if cancel_tok.cancelled else "",
+                                     "task_id": task_id or file_id})
 
         def _cleanup_part(self, part_path: Path):
             # V4.7.1（V47-04）第二道防线：只允许删除共享目录内的续传临时文件
@@ -1020,17 +1106,37 @@ def make_handler(ctx):
                 ctx.event_queue.put({"type": "recall_failed", "name": rec["name"],
                                      "from": rec.get("from", "")})
                 return
-            # 已接收文件不得被远程静默删除：挂起待接收方确认
+            # V5.3 / C-05：去重 + 5 分钟 TTL + 过期自动清理
+            import net.cancel_registry as creg
+            creg.sweep_expired_recalls(ctx.event_queue)
             pending = load_json(RECALL_PENDING_PATH, {})
+            existing = pending.get(fid)
+            if existing and existing.get("sender_id") == from_id:
+                age = time.monotonic() - float(existing.get("_mono", time.monotonic()))
+                if age > 300:
+                    pending.pop(fid, None)
+                    save_json_atomic(RECALL_PENDING_PATH, pending)
+                else:
+                    self._json(202, {"ok": True, "code": "OK",
+                                     "msg": "撤回请求等待确认中",
+                                     "data": {"remaining": max(0, int(300 - age))}})
+                    return
+            RECALLS.start(fid, from_id, rec["name"], ttl=300.0)
+            # 已接收文件不得被远程静默删除：挂起待接收方确认
             pending[fid] = {"file_id": fid, "sender_id": from_id,
                             "sender_name": rec.get("from", ""),
                             "name": rec["name"], "path": rec["path"],
-                            "status": "等待确认", "time": now_str()}
+                            "status": "等待确认", "time": now_str(),
+                            "_mono": time.monotonic(),
+                            "sender_ip": str(self.client_address[0]),
+                            "sender_port": int(self.headers.get("X-JDrop-Sender-Port") or 0)}
             save_json_atomic(RECALL_PENDING_PATH, pending)
             ctx.event_queue.put({"type": "recall_request_in", "file_id": fid,
-                                 "from": rec.get("from", "同事"), "name": rec["name"]})
+                                 "from": rec.get("from", "同事"), "name": rec["name"],
+                                 "remaining": 300})
             self._json(202, {"ok": True, "code": "OK",
-                             "msg": "撤回请求已送达，待接收方确认", "data": {}})
+                             "msg": "撤回请求已送达，待接收方确认",
+                             "data": {"remaining": 300}})
 
         # ---------- /api/recall/confirm 接收方确认文件撤回 ----------
         def _handle_recall_confirm(self):
@@ -1052,18 +1158,27 @@ def make_handler(ctx):
                 return
             records = load_json(RECV_RECORDS_PATH, {})
             rec = records.get(fid)
+            import net.cancel_registry as creg
+            def _cb(state):
+                creg.recall_callback(str(pnd.get("sender_ip", "")),
+                                     int(pnd.get("sender_port") or 8765),
+                                     {"file_id": fid, "sender_id": from_id,
+                                      "name": pnd.get("name", ""), "state": state})
+                RECALLS.confirm(fid, from_id, accept)
             if not accept:
                 pnd["status"] = "已拒绝"
                 save_json_atomic(RECALL_PENDING_PATH, pending)
                 ctx.event_queue.put({"type": "recall_refused",
                                      "name": pnd.get("name", ""),
                                      "from": pnd.get("sender_name", "")})
+                _cb("已拒绝")
                 self._json(200, {"ok": True, "code": "OK", "msg": "已拒绝撤回", "data": {}})
                 return
             p = Path(pnd["path"])
             if not p.exists():
                 self._json(409, {"ok": False, "code": "BAD_REQUEST",
                                  "msg": "文件已被移动或删除", "data": {}})
+                _cb("失败")
                 return
             if move_to_recycle_bin(p):
                 records.pop(fid, None)
@@ -1074,9 +1189,11 @@ def make_handler(ctx):
                 ctx.event_queue.put({"type": "recalled",
                                      "from": pnd.get("sender_name", "同事"),
                                      "name": pnd.get("name", "")})
+                _cb("已同意")
             else:
                 self._json(500, {"ok": False, "code": "INTERNAL",
                                  "msg": "回收站操作失败", "data": {}})
+                _cb("失败")
 
         def _unique_dest(self, fname: str, base: Path = None) -> Path:
             """V4.9.5：O_EXCL 占位防并发竞态——两台设备同时传同名文件时，

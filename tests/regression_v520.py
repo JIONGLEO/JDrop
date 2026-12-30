@@ -32,9 +32,12 @@ def rd(p):
 
 
 # ---- 版本 ----
-check("R01 APP_VERSION=V5.2.0", core.APP_VERSION == "V5.2.0", core.APP_VERSION)
-check("R02 CHANGELOG 顶部 V5.2.0", core.CHANGELOG[0][0] == "V5.2.0", core.CHANGELOG[0][0])
-check("R03 版本链 5.2.0.0", "5.2.0.0" in rd("src/single_instance.py"))
+sys.path.insert(0, str(ROOT / "tests"))
+from version_chain import chain_ok, vtuple  # noqa: E402
+_cok, _cdet = chain_ok("5.2.0.0")
+check("R01 APP_VERSION >= V5.2.0", vtuple(core.APP_VERSION) >= vtuple("5.2.0"), core.APP_VERSION)
+check("R02 CHANGELOG 含 V5.2.0 条目", "V5.2.0" in [e[0] for e in core.CHANGELOG], core.CHANGELOG[0][0])
+check("R03 版本链整体 >= 5.2.0.0 且一致", _cok, _cdet)
 
 # ---- _as_num ----
 from qt_pages_transfer import _as_num  # noqa: E402
@@ -111,8 +114,10 @@ for key in ['transfer','records','devices','settings']:
     QTest.qWait(100)
     if os.getenv("JDROP_PREVIEW"):
         win.grab().scaledToWidth(680).save("build/"+key+".png")
+_qr_before = h._right_scroll.isHidden()
 h.qr_toggle.click()
-check("R14 QR", h._right_scroll.isHidden())
+# V5.3 起 QR 默认折叠为抽屉；断言折叠开关可真实切换（链式兼容）
+check("R14 QR 折叠开关可切换", h._right_scroll.isHidden() != _qr_before)
 h.pending=[__file__,__file__]
 h._undo_item()
 check("R15 undo",h.pending==[__file__])

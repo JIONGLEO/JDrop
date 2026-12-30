@@ -2,7 +2,7 @@
 """qt_theme —— V4.8.0 统一 QSS 样式系统。
 
 视觉参考：微信 PC / 飞书。原则：极简、成熟、流畅、实用。
-- 中性灰底 + 单一强调色（蓝 #006D66 延续品牌）；
+- 中性灰底 + 单一强调色（蓝 #007AFF 延续品牌；V5.3 主色归一）；
 - 无玻璃、无大面积渐变、无复杂阴影；仅 1px 边框 + 扁平填充；
 - 浅色 / 深色两套令牌，所有控件样式由 build_qss 统一生成；
 - 高 DPI：所有尺寸以 px 定义，由 Qt 的 devicePixelRatio 自动缩放。
@@ -146,17 +146,17 @@ def font_info() -> dict:
 SP_1, SP_2, SP_3, SP_4 = 4, 8, 12, 16
 SP_5, SP_6, SP_7 = 20, 24, 32
 
-# 页面骨架（所有功能页统一）
-PAGE_PAD_H = 24   # 左右内边距
-PAGE_PAD_V = 20   # 上下内边距
-PAGE_GAP = 16     # 区块之间
-HEADER_H = 52     # 页面标题区高度（V4.15：标题字号上调后同步）
+# V5.3 / U-02 设计系统 v3：8px 网格、紧凑桌面密度
+PAGE_PAD_H = 16   # 左右内边距
+PAGE_PAD_V = 12   # 上下内边距
+PAGE_GAP = 8      # 区块之间
+HEADER_H = 36     # 页面标题区高度
 
-# 圆角
-R_SM, R_MD, R_LG, R_FULL = 6, 10, 14, 999
+# 圆角（4/6/8，取消大圆角网页感）
+R_SM, R_MD, R_LG, R_FULL = 4, 6, 8, 999
 
-# 控件高度（避免按钮/输入框/下拉高低不齐；V4.15 随字号重标）
-H_BTN, H_INPUT, H_ROW, H_ITEM = 34, 34, 48, 60
+# 控件高度（避免按钮/输入框/下拉高低不齐）
+H_BTN, H_INPUT, H_ROW, H_ITEM = 30, 30, 36, 44
 
 # 语义别名：供给 QSS 与自绘控件共用，改一处全站生效
 SPACING_SCALE = (SP_1, SP_2, SP_3, SP_4, SP_5, SP_6, SP_7)
@@ -183,12 +183,12 @@ LIGHT = dict(
     TEXT_3="#5A6673",   # V4.15：辅助文字同样保证 4.5:1 以上
     TEXT_DISABLED="#BBBFC4",
     TEXT_ON_PRIMARY="#FFFFFF",
-    # 强调（V5.0 全新品牌主色 #006D66）
-    PRIMARY="#006D66",
-    PRIMARY_HOVER="#008079",
-    PRIMARY_PRESS="#005651",
-    PRIMARY_SOFT="#DDF4EF",
-    BUBBLE_OUT="#C6F1E5",    # 发送气泡（品牌浅蓝）
+    # 强调（V5.3 / U-01：品牌主色归一回 #007AFF，与 Logo / 手机端 / 常量一致）
+    PRIMARY="#007AFF",
+    PRIMARY_HOVER="#0062CC",
+    PRIMARY_PRESS="#0052AD",
+    PRIMARY_SOFT="#E6F1FF",
+    BUBBLE_OUT="#D6E9FF",    # 发送气泡（品牌浅蓝）
     BUBBLE_OUT_TEXT="#1F2329",
     BUBBLE_IN="#FFFFFF",
     # 状态
@@ -225,11 +225,11 @@ DARK = dict(
     TEXT_3="#98A2AF",
     TEXT_DISABLED="#4F545B",
     TEXT_ON_PRIMARY="#FFFFFF",
-    PRIMARY="#117B74",
+    PRIMARY="#0A84FF",
     PRIMARY_HOVER="#409CFF",
-    PRIMARY_PRESS="#005651",
-    PRIMARY_SOFT="#193E40",
-    BUBBLE_OUT="#154F4B",
+    PRIMARY_PRESS="#0062CC",
+    PRIMARY_SOFT="#16304D",
+    BUBBLE_OUT="#1E3F66",
     BUBBLE_OUT_TEXT="#E6E8EB",
     BUBBLE_IN="#2A2D32",
     SUCCESS="#3CC06E",
@@ -334,7 +334,7 @@ def current_palette() -> dict:
     return _CURRENT_PALETTE or palette("light")
 
 
-def build_qss(p: dict) -> str:
+def _build_qss_v1(p: dict) -> str:
     global _CURRENT_PALETTE
     _CURRENT_PALETTE = p
     f = FONT_UI
@@ -673,3 +673,12 @@ def status_pill(status: str, p: dict) -> str:
     if s in ("传输中", "发送中", "校验中", "排队", "待发送", "receiving", "sending"):
         return "pill_info"
     return "pill_muted"
+
+
+def build_qss(p: dict) -> str:
+    """V5.3 / U-02：默认返回设计系统 v3 的桌面化 QSS。"""
+    try:
+        from qt_theme_v3 import build_qss_v3
+        return build_qss_v3(p)
+    except Exception:
+        return _build_qss_v1(p)

@@ -19,6 +19,8 @@ datas = [
     # V4.9.9：官方品牌资产整目录打包（单文件条目同 dest 会相互覆盖——
     # 曾导致 _MEI 里 JDrop_Logo_V2.png 的内容实为 ICO）
     (os.path.join(RES, "brand"), os.path.join("resources", "brand")),
+    # V5.3 / M-01：手机端四 Tab 页面（打包后在 _MEIPASS 根，build_mobile_html 读取）
+    (os.path.join(ROOT, "src", "mobile_v3.html"), "."),
 ]
 for sub in ("avatars", "avatar_previews", "avatars_v2"):
     src = os.path.join(RES, sub)
@@ -64,6 +66,9 @@ a = Analysis(
         "PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtSvg",
         "brand_png_b64",   # V4.9.9：官方 PNG 内嵌兜底（logo.py 三级降级第 2 级）
         "autostart",       # V4.11.1：开机自启动（函数内延迟导入，显式收录确保打包）
+        # V5.3 新增模块：统一控制面 / 桌面外壳 / 页面增强
+        "core.state_machine", "net.cancel_registry", "control_ui",
+        "qt_theme_v3", "qt_shell_v530", "qt_pages_v530", "system_integration",
     ],
     hookspath=[],
     hooksconfig={},
