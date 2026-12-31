@@ -38,7 +38,11 @@ QFrame#emptyhint {{ border-radius: {qt_theme.R_LG}px; }}
 QLabel#h1 {{ font-size: {qt_theme.FONT_LG}px; }}
 QLabel#sec_title {{ font-size: {qt_theme.FONT_BASE}px; }}
 QPushButton, QToolButton {{ min-height: {qt_theme.H_BTN}px; }}
-QLineEdit, QComboBox, QSpinBox {{ min-height: {qt_theme.H_INPUT}px; }}
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
+    box-sizing: border-box; min-height: {qt_theme.H_INPUT}px;
+    padding-top: 1px; padding-bottom: 1px; }}
+QLineEdit#search {{ box-sizing: border-box; min-height: {qt_theme.H_INPUT}px;
+    padding-top: 1px; padding-bottom: 1px; padding-left: 32px; }}
 QHeaderView::section {{
     background: {card}; color: {txt2}; border: none;
     border-bottom: 1px solid {border}; padding: 6px 8px; font-size: {qt_theme.FONT_XS}px;
@@ -59,6 +63,10 @@ QFrame#cmdbar QLabel#cmd_title {{
 QLineEdit#cmd_search {{
     background: {p['INPUT']}; border: 1px solid {border}; border-radius: {qt_theme.R_SM}px;
     padding: 0 10px; min-height: {qt_theme.H_BTN}px; }}
+QToolButton#cmd_more {{
+    background: {p['INPUT']}; border: 1px solid {border}; border-radius: {qt_theme.R_SM}px;
+    padding: 0 10px; min-height: {qt_theme.H_BTN}px; color: {txt}; }}
+QToolButton#cmd_more:hover {{ background: {p['HOVER']}; border-color: {p['PRIMARY']}; }}
 QFrame#navpane {{
     background: {p['SIDEBAR']}; border-right: 1px solid {border}; }}
 QFrame#navpane QLabel#nav_group {{
@@ -84,6 +92,10 @@ QLabel#v3status_warn {{ color: {p['WARNING']}; font-size: {qt_theme.FONT_XS}px; 
 QLabel#v3status_err {{ color: {p['DANGER']}; font-size: {qt_theme.FONT_XS}px; }}
 QFrame#v3applybar {{
     background: {soft}; border: 1px solid {acc}; border-radius: {qt_theme.R_MD}px; }}
+QFrame#v3devrow {{
+    background: {card}; border: 1px solid {border}; border-radius: {qt_theme.R_SM}px; }}
+QFrame#v3devrow[online="true"] {{ border-left: 3px solid {p['SUCCESS']}; }}
+QFrame#v3devrow:hover {{ background: {hover}; }}
 QDialog#commandPalette {{ background: {card}; border: 1px solid {border}; }}
 QListWidget#cmdList {{ background: {card}; border: 1px solid {border};
     border-radius: {qt_theme.R_SM}px; }}

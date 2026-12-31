@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
                                QPushButton)
 
 import qt_theme
-from qt_theme import (palette, PAGE_PAD_H, PAGE_PAD_V, SP_3, FONT_BODY,
+from qt_theme import (palette, PAGE_PAD_H, PAGE_PAD_V, SP_2, SP_3, FONT_BODY,
                        FONT_AUX, FONT_CAPTION)
 from qt_widgets import (button, icon_button, set_tool_icon, Segmented, EmptyState, hline,
                         status_pill, SearchBox, Combo)
@@ -319,70 +319,61 @@ class TransferPage(QWidget):
         self.win = win
         self.be = win.be
         self._theme = "light"
+        # V5.3.1 / 布局修复：页头（标题 + 打开目录 + 批量操作）与筛选条彻底分离，
+        # 不再出现「列头压在标题上方 / 三行筛选堆叠 / 按钮互相挤压」的重叠问题。
         lay = QVBoxLayout(self)
         lay.setContentsMargins(PAGE_PAD_H, PAGE_PAD_V, PAGE_PAD_H, PAGE_PAD_V)
-        lay.setSpacing(SP_3)
-        # 顶栏
+        lay.setSpacing(SP_2)
         head = QHBoxLayout()
-        head.setSpacing(12)
+        head.setSpacing(6)
         t = QLabel("传输记录")
         t.setObjectName("h1")
         head.addWidget(t)
+        self.peer_chip = button("", "ghost", fixed_width=160)
+        self.peer_chip.hide()
+        self.peer_chip.clicked.connect(lambda: self.set_peer_filter(None))
+        head.addWidget(self.peer_chip)
         head.addStretch(1)
+        self.open_dir_btn = button("打开接收目录", "soft", icon="folder-open", fixed_width=124)
+        self.open_dir_btn.clicked.connect(lambda: self.open_path(self.be.cfg["share_dir"]))
+        head.addWidget(self.open_dir_btn)
+        for attr, text, fn in (("sel_all_btn", "全选", self.select_all),
+                               ("batch_stop_btn", "批量停止", self.batch_cancel),
+                               ("batch_del_btn", "批量删除", self.batch_delete),
+                               ("export_btn", "导出", self.export_csv)):
+            b = button(text, "ghost", fixed_width=86 if len(text) > 2 else 54)
+            b.clicked.connect(fn)
+            head.addWidget(b)
+            setattr(self, attr, b)
+        lay.addLayout(head)
         self._queries = {}
+        self._peer_name = None
+        self._peer_id = None
         self.search = SearchBox("搜索文件")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(lambda _: self.refresh())
-        # V4.10-beta2：改弹性最小宽（fixed 220 在窄窗口挤压方向/日期控件）
-        self.search.setMinimumWidth(180)
+        self.search.setMinimumWidth(140)
         self.search.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        
-        # V4.9.2：设备过滤芯片（移入统一筛选条；V4.14）
-        self._peer_name = None
-        self._peer_id = None   # V4.9.7：peer 过滤 id 基准
-        self.peer_chip = button("", "ghost", fixed_width=200)
-        self.peer_chip.hide()
-        self.peer_chip.clicked.connect(lambda: self.set_peer_filter(None))
-        self.open_dir_btn = button("打开接收目录", "soft", icon="folder-open", fixed_width=134)
-        self.open_dir_btn.clicked.connect(lambda: self.open_path(self.be.cfg["share_dir"]))
-        head.addWidget(self.open_dir_btn)
-        lay.addLayout(head)
-        # V4.16：一级导航「文件 / 消息」——把数据文件与文字消息彻底分开
+
+        # 单行统一筛选条：一级导航 + 搜索 + 二级筛选 + 状态 + 计数（消息模式复用本行）
         self._mode = "files"
         self.primary = Segmented(self.PRIMARY, "files")
         self.primary.changed.connect(self.switch_primary)
-        prim_row = QHBoxLayout()
-        prim_row.setSpacing(12)
-        prim_row.addWidget(self.primary, 0, Qt.AlignLeft)
-        prim_row.addWidget(self.search, 1)
-        panel = QFrame()
-        panel.setObjectName("studio")
-        toolbar = QVBoxLayout(panel)
-        toolbar.setContentsMargins(16, 12, 16, 12)
-        toolbar.setSpacing(10)
-        toolbar.addLayout(prim_row)
-        lay.addWidget(panel)
-        # V4.14：筛选工具栏统一成行——设备 / 方向 / 日期 / 清除 + 结果计数
         self.msg_dir_combo = Combo()
         self.msg_dir_combo.addItems(["全部方向", "收到的", "发出的"])
-        self.msg_dir_combo.setMinimumWidth(120)
         self.msg_dir_combo.currentIndexChanged.connect(lambda _: self.refresh())
         self.msg_date_edit = QLineEdit()
         self.msg_date_edit.setPlaceholderText("日期 YYYY-MM-DD")
-        self.msg_date_edit.setMinimumWidth(150)
         self.msg_date_edit.textChanged.connect(lambda _: self.refresh())
+        self.msg_dir_combo.hide()
+        self.msg_date_edit.hide()
         self.filter_bar = QWidget()
         fl = QHBoxLayout(self.filter_bar)
         fl.setContentsMargins(0, 0, 0, 0)
-        fl.setSpacing(8)
+        fl.setSpacing(6)
         self.filter_lbl = QLabel("筛选")
         self.filter_lbl.setObjectName("muted")
         fl.addWidget(self.filter_lbl)
-        head.insertWidget(1, self.peer_chip)
-        # V5.0.2：消息方向筛选由「下拉 + 日期框」改为胶囊筛选条（全部 / 收到 / 发出），
-        # 与文件页的胶囊语言统一，排版更简洁；下拉/日期对象保留但隐藏，过滤逻辑不变。
-        self.msg_dir_combo.hide()
-        self.msg_date_edit.hide()
         self.msg_chips: dict = {}
         for _i, _lbl in enumerate(["全部", "收到", "发出"]):
             _b = QPushButton(_lbl)
@@ -393,26 +384,22 @@ class TransferPage(QWidget):
             fl.addWidget(_b)
             self.msg_chips[_i] = _b
         self.msg_chips[0].setChecked(True)
-        self.clear_filter_btn = button("清除筛选", "ghost", fixed_width=96)
+        self.clear_filter_btn = button("清除筛选", "ghost", fixed_width=80)
         self.clear_filter_btn.clicked.connect(self._clear_msg_filters)
         self.clear_filter_btn.hide()
         fl.addWidget(self.clear_filter_btn)
         fl.addStretch(1)
         self.msg_count_lbl = QLabel("")
-        self.msg_count_lbl.setObjectName("tiny")
+        self.msg_count_lbl.setObjectName("muted")
         fl.addWidget(self.msg_count_lbl)
         self.filter_bar.hide()
-        # V4.10-beta2：第二行筛选（设备搜索 / 方向 / 日期 / 打开目录过挤时，
-        # 消息页签的筛选条独立成行，避免顶栏截断）——首行保留搜索与操作
-        # 分段
-        # V5.0.1：文件二级筛选由分段控件改为「胶囊筛选条」——更现代、更醒目，
-        # 选中态实心品牌色，未选态描边胶囊，与微信/现代工具的筛选交互一致。
+
         self._file_tab = "recv"
         self.chips: dict = {}
         self.chip_row = QWidget()
         cr = QHBoxLayout(self.chip_row)
         cr.setContentsMargins(0, 0, 0, 0)
-        cr.setSpacing(8)
+        cr.setSpacing(6)
         for key, label in self.TABS:
             b = QPushButton(label)
             b.setProperty("kind", "chip")
@@ -421,21 +408,43 @@ class TransferPage(QWidget):
             b.clicked.connect(lambda _=False, k=key: self._select_file_tab(k))
             cr.addWidget(b)
             self.chips[key] = b
-        cr.addStretch(1)
         self.chips["recv"].setChecked(True)
-        seg_row = QHBoxLayout()
-        seg_row.setSpacing(12)
-        seg_row.addWidget(self.chip_row, 0, Qt.AlignLeft)
-        seg_row.addWidget(self.filter_bar, 1)
         self.state_filter = Combo()
         self.state_filter.addItems(["全部状态", "进行中", "失败", "已完成", "已取消"])
+        self.state_filter.setMinimumWidth(104)
         self.state_filter.currentIndexChanged.connect(lambda _: self.refresh())
-        cr.addSpacing(16)
-        cr.addWidget(self.state_filter)
         self.matches = QLabel()
         self.matches.setObjectName("muted")
-        cr.addWidget(self.matches)
-        toolbar.addLayout(seg_row)
+        self.matches.setMinimumWidth(64)
+
+        # V5.3.1：统一 32px 控件高度，筛选条收敛为单行（总高 <= 44px）
+        self.search.setFixedHeight(32)
+        self.state_filter.setFixedHeight(32)
+        self.chip_row.setFixedHeight(32)
+        self.filter_bar.setFixedHeight(32)
+        panel = QFrame()
+        panel.setObjectName("v3toolbar")
+        toolbar = QHBoxLayout(panel)
+        toolbar.setContentsMargins(10, 4, 10, 4)
+        toolbar.setSpacing(8)
+        toolbar.addWidget(self.primary, 0)
+        toolbar.addWidget(self.search, 1)
+        toolbar.addWidget(self.chip_row, 0)
+        toolbar.addWidget(self.state_filter, 0)
+        toolbar.addWidget(self.matches, 0)
+        toolbar.addWidget(self.filter_bar, 1)
+        lay.addWidget(panel)
+        # 与 QListView 行几何一致的轻量列头（左侧文件详情 / 右侧操作区）
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(14, 2, 14, 2)
+        hl = QLabel("文件与详情")
+        hl.setObjectName("v3colhead")
+        hr = QLabel("操作")
+        hr.setObjectName("v3colhead")
+        hr.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        hdr.addWidget(hl, 1)
+        hdr.addWidget(hr, 0)
+        lay.addLayout(hdr)
         # 主体
         self.stack = QStackedWidget()
         self.empty = EmptyState("folder", "暂无进行中的传输", "从传输首页选择文件即可开始")
@@ -533,6 +542,10 @@ class TransferPage(QWidget):
         self.search.blockSignals(False)
         self.search.setPlaceholderText("搜索文件" if mode == "files" else "搜索文字消息")
         self.open_dir_btn.setVisible(mode == "files")
+        self.state_filter.setVisible(mode == "files")
+        for _nm in ("sel_all_btn", "batch_stop_btn", "batch_del_btn", "export_btn"):
+            if hasattr(self, _nm):
+                getattr(self, _nm).setVisible(mode == "files")
         self.primary.set_current(mode)
         self._mode = mode
         self._sel.clear()
@@ -655,6 +668,44 @@ class TransferPage(QWidget):
         self._sel.clear()
         self.win.toast(f"已删除 {n} 条记录（文件保留）")
         self.refresh()
+
+    def batch_cancel(self):
+        """V5.3.1：统一停止所选在途任务（发送端取消 / 接收端停止）。"""
+        import control_ui
+        rows = [r for r in self._current_rows() if self._row_key(r) in self._sel]
+        n = 0
+        for r in rows:
+            st = str(r.get("status") or "")
+            if st in ("已完成", "已取消", "已拒绝", "已停止接收", "失败"):
+                continue
+            if r.get("direction") == "recv" or r.get("kind") == "recv":
+                if control_ui.stop_receive(self.win, r.get("raw") or {}):
+                    n += 1
+            elif r.get("task_id"):
+                if control_ui.stop_send(self.win, r["task_id"]):
+                    n += 1
+        self.refresh()
+        self.win.toast(f"已停止 {n} 个在途任务" if n else "所选记录中没有可停止的在途任务")
+
+    def export_csv(self):
+        """V5.3.1：导出当前记录为 CSV。"""
+        import csv
+        from PySide6.QtWidgets import QFileDialog
+        rows = self._current_rows()
+        p, _ = QFileDialog.getSaveFileName(self, "导出传输记录", "transfer_records.csv",
+                                           "CSV 文件 (*.csv)")
+        if not p:
+            return
+        try:
+            with open(p, "w", encoding="utf-8-sig", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["类型", "名称", "方向", "状态", "大小", "时间"])
+                for r in rows:
+                    w.writerow([r.get("kind", ""), r.get("title", ""), r.get("direction", ""),
+                                r.get("status", ""), r.get("size_text", ""), r.get("time_text", "")])
+            self.win.toast(f"已导出 {len(rows)} 条记录")
+        except Exception as e:
+            self.win.toast(f"导出失败：{e}")
 
     def clear_all(self):
         from qt_dialogs import confirm

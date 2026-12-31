@@ -104,8 +104,8 @@ def get(port: int, path: str):
 print("\n=== 0. 版本链路与全局守卫 ===")
 _cok, _cdet = chain_ok("5.3.0.0")
 check("A04 版本链整体 >= 5.3.0.0 且一致", _cok, _cdet)
-check("A04 APP_VERSION == V5.3.0", core.APP_VERSION == "V5.3.0", core.APP_VERSION)
-check("A04 CHANGELOG 顶部为 V5.3.0", core.CHANGELOG[0][0] == "V5.3.0", core.CHANGELOG[0][0])
+check("A04 APP_VERSION >= V5.3.0", vtuple(core.APP_VERSION) >= vtuple("5.3.0"), core.APP_VERSION)
+check("A04 CHANGELOG 含 V5.3.0 条目", "V5.3.0" in [e[0] for e in core.CHANGELOG], core.CHANGELOG[0][0])
 check("A04 打包清单含 mobile_v3.html",
       'os.path.join(ROOT, "src", "mobile_v3.html")' in rd("build/JDrop_V4.10.spec"))
 for mod in ("core.state_machine", "net.cancel_registry", "control_ui",
@@ -253,9 +253,9 @@ check("U04 7 列发送队列表格 + QR 默认折叠",
       in rd("src/qt_pages_v530.py")
       and "hp._toggle_qr()" in rd("src/qt_pages_v530.py"))
 check("U05 传输管理器单行工具栏 + 批量操作",
-      "class TransferToolbar" in rd("src/qt_pages_v530.py")
-      and "批量停止" in rd("src/qt_pages_v530.py")
-      and "批量删除" in rd("src/qt_pages_v530.py"))
+      "def batch_cancel" in rd("src/qt_pages_transfer.py")
+      and "批量停止" in rd("src/qt_pages_transfer.py")
+      and "批量删除" in rd("src/qt_pages_transfer.py"))
 check("U06 设备属性面板 + 列表/网格切换",
       "class DevicePropertyPanel" in rd("src/qt_pages_v530.py")
       and "def toggle_mode" in rd("src/qt_pages_v530.py"))
@@ -495,10 +495,10 @@ check("A01 统一控制面三件套齐全",
       and Path(ROOT / "src/net/cancel_registry.py").is_file()
       and Path(ROOT / "src/control_ui.py").is_file())
 check("A02 全量回归入口 run_all.py", Path(ROOT / "tests/run_all.py").is_file())
-check("A03 基准说明存在（release_notes_v530）",
-      Path(ROOT / "build/release_notes_v530.md").is_file())
+check("A03 基准说明存在（release_notes_v53x）",
+      any((ROOT / "build").glob("release_notes_v53*.md")))
 check("A04 发布说明与 SHA256SUMS 生成",
-      Path(ROOT / "build/release_notes_v530.md").is_file()
+      any((ROOT / "build").glob("release_notes_v53*.md"))
       and Path(ROOT / "dist/SHA256SUMS.txt").is_file())
 check("BUG 无 Tk 残留", "import tkinter" not in "".join(
       p.read_text(encoding="utf-8-sig", errors="replace")

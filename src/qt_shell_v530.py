@@ -127,7 +127,7 @@ class ShellStatusBar(QFrame):
         self.l_speed = QLabel("实时速率 0 B/s")
         self.l_dir = QLabel("接收目录 --")
         self.l_dir.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.l_ver = QLabel("V5.3.0")
+        self.l_ver = QLabel("V5.3.1")
         for w in (self.l_online, self.l_active, self.l_speed, self.l_dir, self.l_ver):
             w.setObjectName("status_item")
             lay.addWidget(w)

@@ -20,7 +20,7 @@ from PySide6.QtGui import (QIcon, QFont, QGuiApplication, QCursor, QAction,
                            QPixmap, QColor, QPainter, QBrush, QPen, QPalette)
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
                                QLabel, QStackedWidget, QFrame, QMenu, QSystemTrayIcon,
-                               QScrollArea, QLineEdit)
+                               QScrollArea, QLineEdit, QSizePolicy)
 
 import qt_theme
 from qt_theme import palette, build_qss, theme_palette
@@ -90,33 +90,43 @@ class MainWindow(QMainWindow):
         命令栏 → 可折叠导航 + 工作区 + 详情面板 → 底部状态栏。
         """
         import qt_shell_v530 as shell
-        # 1) 命令栏（顶部）
+        # 1) 命令栏（V5.3.1：只保留全局命令，消除与页面内按钮的重复/重叠）
         cmdbar = QFrame()
         cmdbar.setObjectName("cmdbar")
+        cmdbar.setFixedHeight(44)
         cl = QHBoxLayout(cmdbar)
-        cl.setContentsMargins(14, 6, 14, 6)
+        cl.setContentsMargins(14, 4, 14, 4)
         cl.setSpacing(10)
         self.cmd_title = QLabel("传输")
         self.cmd_title.setObjectName("cmd_title")
+        self.cmd_title.setMinimumWidth(60)
         cl.addWidget(self.cmd_title)
         self.cmd_search = QLineEdit()
         self.cmd_search.setObjectName("cmd_search")
         self.cmd_search.setPlaceholderText("搜索文件或命令  Ctrl+K")
-        self.cmd_search.setFixedWidth(280)
+        self.cmd_search.setMinimumWidth(160)
+        self.cmd_search.setMaximumWidth(320)
+        self.cmd_search.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.cmd_search.returnPressed.connect(lambda: shell.open_palette(self))
-        cl.addWidget(self.cmd_search)
+        cl.addWidget(self.cmd_search, 1)
         cl.addStretch(1)
-        for text, fn in (
-            ("添加文件", lambda: self.home_page._pick_files()),
-            ("手机互传", lambda: self._open_mobile()),
-            ("刷新", lambda: (self.transfer_page.refresh(), self.home_page.refresh_devices())),
-            ("主题", lambda: self.apply_theme(
-                "dark" if self.theme_name == "light" else "light", save=True)),
-            ("自检与优化", lambda: (self.switch("settings"), self.settings_page.switch(3))),
-        ):
-            b = button(text, "soft", fixed_width=92)
-            b.clicked.connect(fn)
-            cl.addWidget(b)
+        self.cmd_theme = button("主题", "soft", fixed_width=68)
+        self.cmd_theme.setToolTip("切换浅色 / 深色主题")
+        self.cmd_theme.clicked.connect(lambda: self.apply_theme(
+            "dark" if self.theme_name == "light" else "light", save=True))
+        cl.addWidget(self.cmd_theme, 0, Qt.AlignRight)
+        from PySide6.QtWidgets import QMenu, QToolButton
+        more = QToolButton()
+        more.setText("更多")
+        more.setObjectName("cmd_more")
+        more.setPopupMode(QToolButton.InstantPopup)
+        more.setToolTip("全局操作")
+        menu = QMenu(more)
+        menu.addAction("自检与优化", lambda: (self.switch("settings"), self.settings_page.switch(3)))
+        menu.addAction("检查更新", lambda: self.settings_page.update_update_state())
+        menu.addAction("关于 JDrop", lambda: self.settings_page.switch(6))
+        more.setMenu(menu)
+        cl.addWidget(more, 0, Qt.AlignRight)
         lay.addWidget(cmdbar)
 
         # 2) 中部：导航 + 工作区 + 详情面板

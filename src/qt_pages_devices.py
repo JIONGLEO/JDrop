@@ -15,7 +15,8 @@ from __future__ import annotations
 import time
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
-                               QLineEdit, QSpinBox, QMessageBox, QGridLayout, QStackedWidget)
+                               QLineEdit, QSpinBox, QMessageBox, QGridLayout, QStackedWidget,
+                               QSizePolicy)
 
 from qt_theme import palette
 from qt_widgets import (button, Switch, SettingRow, Avatar, FlowLayout, chip, StatChip,
@@ -79,6 +80,65 @@ class DeviceRow(QFrame):
         self.avatar.set_peer({**self._d, "id": self._d.get("identity") or self._d.get("id", ""),
                               "name": self._d.get("name", "")}, theme,
                              online=bool(self._d.get("online")))
+
+
+class WebDeviceRow(QFrame):
+    """V5.3.1：手机网页设备紧凑列表行（单行 56px，头像/状态/地址/操作同排）。"""
+
+    def __init__(self, d: dict, online: bool, actions: list, parent=None):
+        super().__init__(parent)
+        self.setObjectName("v3devrow")
+        self._d = dict(d)
+        self.setProperty("online", "true" if online else "false")
+        self.setFixedHeight(56)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 6, 12, 6)
+        row.setSpacing(10)
+        self.avatar = Avatar(30, show_status=False)
+        self.avatar.set_peer({**self._d, "id": self._d.get("identity") or self._d.get("sid", ""),
+                              "name": self._d.get("name", "")},
+                             getattr(parent, "_theme", "light") if parent else "light",
+                             online=online)
+        row.addWidget(self.avatar)
+        info = QVBoxLayout()
+        info.setSpacing(1)
+        nm = QLabel(str(d.get("name") or "未命名手机"))
+        nm.setObjectName("dev_title")
+        nm.setTextFormat(Qt.PlainText)
+        info.addWidget(nm)
+        addr = str(d.get("ip") or "地址不可用")
+        if d.get("port") and d.get("ip"):
+            addr += ":" + str(d["port"])
+        sub = QLabel(f"{'● 在线' if online else '离线'}  ·  {addr}")
+        sub.setObjectName("dev_online" if online else "dev_offline")
+        sub.setTextFormat(Qt.PlainText)
+        sub.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        info.addWidget(sub)
+        row.addLayout(info, 1)
+        for label, kind, cb, *enabled in actions:
+            b = button(label, kind, fixed_width=76 if len(label) > 2 else 56)
+            b.setEnabled(not enabled or bool(enabled[0]))
+            b.clicked.connect(cb)
+            row.addWidget(b)
+
+
+class WebEmptyBar(QFrame):
+    """V5.3.1：轻量一行空态提示，替代大块虚线占位框。"""
+
+    def __init__(self, text: str, parent=None, action=None):
+        super().__init__(parent)
+        self.setObjectName("v3applybar")
+        self.setFixedHeight(40)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 4, 12, 4)
+        row.setSpacing(8)
+        lb = QLabel(text)
+        lb.setObjectName("muted")
+        row.addWidget(lb, 1)
+        if action is not None:
+            b = button("打开手机互传", "soft", fixed_width=110)
+            b.clicked.connect(action)
+            row.addWidget(b)
 
 
 def card(title: str = "", desc: str = "", parent=None):
@@ -156,6 +216,15 @@ class DevicesPage(QWidget):
         rb = button("刷新", "default", icon="refresh", fixed_width=90)
         rb.clicked.connect(self.refresh_all)
         tabrow.addWidget(rb)
+        # V5.3.1：分页相关按钮同行右对齐，仅在本分页显示（避免无效按钮与竖向堆叠）
+        self._for_card = button("手动连接", "soft", fixed_width=96)
+        self._for_card.setCheckable(True)
+        self._for_card.toggled.connect(lambda on: c3.setVisible(on))
+        self._mobile_btn = button("手机接入", "soft", fixed_width=96)
+        self._mobile_btn.setCheckable(True)
+        self._mobile_btn.toggled.connect(lambda on: c4.setVisible(on))
+        tabrow.insertWidget(tabrow.indexOf(rb), self._mobile_btn)
+        tabrow.insertWidget(tabrow.indexOf(rb), self._for_card)
         lay.addLayout(tabrow)
 
         self.dev_stack = QStackedWidget()
@@ -177,15 +246,17 @@ class DevicesPage(QWidget):
         self.web_online_hdr = self._make_section_header("在线设备", 0, expandable=False)
         wcl.addWidget(self.web_online_hdr)
         self.web_host = QWidget()
-        self.web_lay = FlowLayout(self.web_host, hspace=14, vspace=14, min_item_w=312)
+        self.web_lay = QVBoxLayout(self.web_host)
         self.web_lay.setContentsMargins(0, 0, 0, 0)
+        self.web_lay.setSpacing(6)
         wcl.addWidget(self.web_host)
         self.web_hist_hdr = self._make_section_header("历史离线设备", 0, expandable=True)
         self.web_hist_hdr.clicked.connect(self._toggle_web_fold)
         wcl.addWidget(self.web_hist_hdr)
         self.web_hist_host = QWidget()
-        self.web_hist_lay = FlowLayout(self.web_hist_host, hspace=14, vspace=14, min_item_w=312)
+        self.web_hist_lay = QVBoxLayout(self.web_hist_host)
         self.web_hist_lay.setContentsMargins(0, 0, 0, 0)
+        self.web_hist_lay.setSpacing(6)
         self.web_hist_host.hide()
         wcl.addWidget(self.web_hist_host)
         wcl.addStretch(1)
@@ -193,14 +264,11 @@ class DevicesPage(QWidget):
         self.dev_stack.addWidget(web_page)
         lay.addWidget(self.dev_stack, 1)
 
-        # ---------------- 手动连接（紧凑面板） ----------------
+        # ---------------- 手动连接（仅电脑页可见的紧凑面板） ----------------
         c3, cl3 = card("手动连接", "对方未出现在列表时，按 IP 直接连接")
-        for_card = button("手动连接", "soft", fixed_width=96)
-        tabrow.addWidget(for_card)
-        for_card.setCheckable(True)
-        for_card.toggled.connect(c3.setVisible)
         c3.hide()
         lay.insertWidget(lay.indexOf(self.dev_stack), c3)
+        self._c3 = c3
         crow = QHBoxLayout()
         crow.setSpacing(8)
         self.manual_ip = QLineEdit()
@@ -227,14 +295,11 @@ class DevicesPage(QWidget):
         crow.addWidget(self.virtual_sw)
         cl3.addLayout(crow)
 
-        # ---------------- 手机网页接入 ----------------
+        # ---------------- 手机网页接入（仅手机页可见） ----------------
         c4, cl4 = card("手机网页接入", "手机扫码零安装互传；仅限局域网")
-        mobile = button("手机接入", "soft", fixed_width=96)
-        tabrow.addWidget(mobile)
-        mobile.setCheckable(True)
-        mobile.toggled.connect(c4.setVisible)
         c4.hide()
         lay.insertWidget(lay.indexOf(self.dev_stack), c4)
+        self._c4 = c4
         r = SettingRow("允许手机扫码接入", "关闭后所有 /m 网页接口立即拒绝访问")
         self.mobile_sw = Switch(bool(self.be.cfg.get("mobile_web_enabled", True)))
         self.mobile_sw.toggled.connect(self._toggle_mobile)
@@ -418,19 +483,12 @@ class DevicesPage(QWidget):
             online = [s for s in online if _match(s)]
             hist = [s for s in hist if _match(s)]
         self.chip_hist.set_count(len(hist))
-        self.chip_hist.set_count(len(hist))
-        if not online and not hist:
-            self._rebuild_flow(self.web_lay, [], empty_text=(
-                "暂无手机设备\n用手机浏览器扫首页二维码即可接入" if not kw else "无匹配结果"))
-            self._rebuild_flow(self.web_hist_lay, [])
-        else:
-            self._rebuild_flow(self.web_lay,
-                               [self._web_card(s, True) for s in online]
-                               or [self._empty_card(
-                                   "暂无在线手机\n手机扫首页二维码即可接入" if not kw else "无匹配结果")])
-            self._rebuild_flow(self.web_hist_lay,
-                               [self._web_card(s, False) for s in hist]
-                               or [self._empty_card("暂无历史离线设备" if not kw else "无匹配结果")])
+        self._rebuild_list(self.web_lay,
+                           [self._web_card(s, True) for s in online]
+                           or [WebEmptyBar("暂无在线手机 · 扫二维码即可接入" if not kw else "无匹配结果",
+                                           action=self.win.open_mobile_dialog)])
+        self._rebuild_list(self.web_hist_lay,
+                           [self._web_card(s, False) for s in hist])
         self._set_section_count(self.web_online_hdr, len(online))
         self._set_section_count(self.web_hist_hdr, len(hist))
         self.web_hist_hdr.setVisible(len(hist) > 0)
@@ -454,6 +512,17 @@ class DevicesPage(QWidget):
         host = flow.parent()
         if host is not None:
             host.updateGeometry()
+
+    def _rebuild_list(self, lay, widgets: list):
+        """V5.3.1：手机设备紧凑单列列表重建。"""
+        from qt_widgets import clear_layout
+        while lay.count():
+            it = lay.takeAt(0)
+            w = it.widget() if it else None
+            if w:
+                w.deleteLater()
+        for w in widgets:
+            lay.addWidget(w)
 
     def _empty_card(self, text: str) -> QFrame:
         return self._empty_hint(text, palette(self._theme))
@@ -505,7 +574,7 @@ class DevicesPage(QWidget):
             acts.append(("撤销授权", "danger_soft",
                          lambda _=False, dd=dict(d): self._revoke(dd)))
         acts.append(("详情", "ghost", lambda _=False, dd=dict(d): self._web_detail(dd)))
-        return DeviceRow(d, theme=self._theme, actions=acts)
+        return WebDeviceRow(d, online_state, acts, parent=self)
 
     def _push_to_web(self, d: dict):
         """向已接入手机推送文件（走真实 outbox 队列，非新建协议）。"""
@@ -585,11 +654,26 @@ class DevicesPage(QWidget):
         # 展开=▾（向下），收起=▸（向右）
         hdr._chevron.setText("▾" if expanded else "▸")
 
+    def showEvent(self, e):
+        super().showEvent(e)
+        # V5.3.1：首次显示时同步分页按钮/展开面板显隐，防止出现无效按钮
+        try:
+            self._show_tab("web" if self.dev_stack.currentIndex() == 1 else "pc")
+        except Exception:
+            pass
+
     def _show_tab(self, key: str):
-        """V5.0.2：电脑 / 手机 分页切换（取代此前两区块上下堆叠）。"""
+        """V5.0.2：电脑 / 手机 分页切换（V5.3.1：相关操作按钮随分页显隐，无无效按钮）。"""
         self.dev_stack.setCurrentIndex(0 if key == "pc" else 1)
         self.unhide_btn.setVisible(key == "pc" and getattr(self, "_hidden_count", 0) > 0)
         self.hidden_hint.setVisible(key == "pc")
+        is_pc = key == "pc"
+        if hasattr(self, "_for_card"):
+            self._for_card.setVisible(is_pc)
+            self._c3.setVisible(is_pc and self._for_card.isChecked())
+        if hasattr(self, "_mobile_btn"):
+            self._mobile_btn.setVisible(not is_pc)
+            self._c4.setVisible((not is_pc) and self._mobile_btn.isChecked())
 
     def _open_history(self):
         self.dev_tab.set_current("web", emit=True)

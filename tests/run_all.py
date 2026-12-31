@@ -36,6 +36,8 @@ PY_CASES = [
     "regression_v520.py",
     "ui_v530_check.py",
     "regression_v530.py",
+    "ui_v531_check.py",
+    "regression_v531.py",
 ]
 NODE_CASES = ["regression_v530_mobile.js"]
 

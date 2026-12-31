@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# JDrop V5.3.0 · macOS Apple Silicon (arm64) 独立包构建 / 公证
+# JDrop V5.3.1 · macOS Apple Silicon (arm64) 独立包构建 / 公证
 # ---------------------------------------------------------------------------
-# 产物：dist/JDrop_V5.3.0.0_macOS_arm64.zip（内含 JDrop_V5.3.0.0.app）
+# 产物：dist/JDrop_V5.3.1.0_macOS_arm64.zip（内含 JDrop_V5.3.1.0.app）
 #
 # 说明：
 #   - `macos/package.py arm64` 是纯 Python 组装，Windows / macOS 均可生成同一份 zip；
@@ -11,7 +11,7 @@
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
-VERSION="5.3.0.0"
+VERSION="5.3.1.0"
 NAME="JDrop_V${VERSION}"
 ZIP="dist/${NAME}_macOS_arm64.zip"
 APP="${NAME}.app"
@@ -36,13 +36,13 @@ test -f "$ZIP"
 echo "[2/5] 包内结构与版本校验"
 python3 - <<'PY'
 import plistlib, zipfile, sys
-z = zipfile.ZipFile("dist/JDrop_V5.3.0.0_macOS_arm64.zip")
+z = zipfile.ZipFile("dist/JDrop_V5.3.1.0_macOS_arm64.zip")
 assert z.testzip() is None
 names = z.namelist()
 plist = [n for n in names if n.endswith("Contents/Info.plist")]
 assert len(plist) == 1, plist
 info = plistlib.loads(z.read(plist[0]))
-assert info["CFBundleVersion"] == "5.3.0.0", info["CFBundleVersion"]
+assert info["CFBundleVersion"] == "5.3.1.0", info["CFBundleVersion"]
 assert "mobile_v3.html" in " ".join(names), "缺少手机端 v3 页面"
 print("package OK:", info["CFBundleDisplayName"], info["CFBundleVersion"], len(names), "entries")
 PY

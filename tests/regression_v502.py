@@ -44,11 +44,14 @@ check("R03 版本链 >= 5.0.2.0 且一致", _cok, _cdet)
 dv = rd("src/qt_pages_devices.py")
 check("R04 设备页有 电脑/手机 分页", 'Segmented([("pc", "局域网电脑"), ("web", "手机网页设备")]' in dv)
 check("R05 设备页用 QStackedWidget 分页", "self.dev_stack = QStackedWidget()" in dv and "_show_tab" in dv)
-# V5.0.2 的扁平列表在后续版本已回退为卡片网格；链式兼容校验 DeviceRow 卡片仍在
+# V5.0.2 的扁平列表在后续版本已回退；V5.3.1 电脑卡片网格 + 手机紧凑单列
 check("R06 设备页 DeviceRow 卡片行仍在", "class DeviceRow(QFrame)" in dv and 'setObjectName("studio")' in dv)
-check("R07 设备列表布局健全（FlowLayout 卡片网格）",
-      "self.pc_lay = FlowLayout" in dv and "self.web_lay = FlowLayout" in dv)
-check("R08 _pc_card/_web_card 返回 DeviceRow", dv.count("return DeviceRow(d, theme=self._theme, actions=acts)") == 2)
+check("R07 设备列表布局健全（电脑网格 + 手机紧凑单列）",
+      "self.pc_lay = FlowLayout" in dv and "self.web_lay = QVBoxLayout" in dv
+      and "class WebDeviceRow(QFrame)" in dv)
+check("R08 _pc_card/_web_card 返回对应列表行",
+      "return DeviceRow(d, theme=self._theme, actions=acts)" in dv
+      and "return WebDeviceRow(d, online_state, acts, parent=self)" in dv)
 check("R09 devlistrow 样式已入 QSS", "QFrame#devlistrow" in rd("src/qt_theme.py")
       and "QLabel#dev_online" in rd("src/qt_theme.py"))
 check("R10 设备详情按真实在线状态", "{'在线' if p.get('online') else '离线'}" in dv)

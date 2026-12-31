@@ -131,76 +131,6 @@ def _fmt_size(n):
     return f"{n / 1073741824:.2f} GB"
 
 
-class TransferToolbar(QFrame):
-    """U-05：单行合并工具栏 + 紧凑列头 + 批量操作，替代两行堆叠筛选。"""
-
-    def __init__(self, win):
-        super().__init__()
-        self.win = win
-        self.setObjectName("v3toolbar")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
-        cols = QHBoxLayout()
-        cols.setContentsMargins(10, 5, 10, 5)
-        for name, w in (("类型", 44), ("名称", 260), ("方向 / 状态", 150),
-                        ("大小", 84), ("时间", 100), ("进度", 110), ("操作", 90)):
-            lb = QLabel(name)
-            lb.setObjectName("v3colhead")
-            lb.setFixedWidth(w)
-            cols.addWidget(lb)
-        cols.addStretch(1)
-        for text, fn in (("全选", self._select_all), ("批量停止", self._batch_cancel),
-                         ("批量删除", self._batch_delete), ("导出", self._export_csv)):
-            b = button(text, "ghost", fixed_width=72)
-            b.clicked.connect(fn)
-            cols.addWidget(b)
-        lay.addLayout(cols)
-
-    def _select_all(self):
-        self.win.transfer_page.select_all()
-
-    def _batch_cancel(self):
-        tp = self.win.transfer_page
-        rows = [r for r in tp._current_rows() if tp._row_key(r) in tp._sel]
-        import control_ui
-        n = 0
-        for r in rows:
-            st = str(r.get("status") or "")
-            if st in ("已完成", "已取消", "已拒绝", "已停止接收", "失败"):
-                continue
-            if str(r.get("direction") or "") == "recv" or r.get("kind") == "recv":
-                if control_ui.stop_receive(self.win, r.get("raw") or {}):
-                    n += 1
-            elif r.get("task_id"):
-                if control_ui.stop_send(self.win, r["task_id"]):
-                    n += 1
-        tp.refresh()
-        self.win.toast(f"已停止 {n} 个在途任务" if n else "所选记录中没有可停止的在途任务")
-
-    def _batch_delete(self):
-        self.win.transfer_page.batch_delete()
-
-    def _export_csv(self):
-        import csv
-        from PySide6.QtWidgets import QFileDialog
-        rows = self.win.transfer_page._current_rows()
-        p, _ = QFileDialog.getSaveFileName(self.win, "导出传输记录", "transfer_records.csv",
-                                           "CSV 文件 (*.csv)")
-        if not p:
-            return
-        try:
-            with open(p, "w", encoding="utf-8-sig", newline="") as f:
-                w = csv.writer(f)
-                w.writerow(["类型", "名称", "方向", "状态", "大小", "时间"])
-                for r in rows:
-                    w.writerow([r.get("kind", ""), r.get("name", ""), r.get("direction", ""),
-                                r.get("status", ""), r.get("size", ""), r.get("time", "")])
-            self.win.toast(f"已导出 {len(rows)} 条记录")
-        except Exception as e:
-            self.win.toast(f"导出失败：{e}")
-
-
 class DevicePropertyPanel(QFrame):
     """U-06：设备属性面板 + 列表/网格切换（点击设备行即更新属性）。"""
 
@@ -208,26 +138,24 @@ class DevicePropertyPanel(QFrame):
         super().__init__()
         self.win = win
         self.setObjectName("v3toolbar")
+        self.setFixedHeight(40)
         self.list_mode = False
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 6, 10, 6)
-        lay.setSpacing(2)
-        head = QHBoxLayout()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 3, 10, 3)
+        lay.setSpacing(10)
         t = QLabel("设备属性")
         t.setObjectName("h2")
-        head.addWidget(t)
-        head.addStretch(1)
-        self.mode_btn = button("列表视图", "ghost", fixed_width=76)
-        self.mode_btn.clicked.connect(self.toggle_mode)
-        head.addWidget(self.mode_btn)
-        self.l_hint = QLabel("点击设备查看详情")
-        self.l_hint.setObjectName("muted")
-        head.addWidget(self.l_hint)
-        lay.addLayout(head)
+        lay.addWidget(t, 0)
         self.l_detail = QLabel("名称 / 系统版本 / IP:端口 / 最近活跃 / 授权状态")
         self.l_detail.setObjectName("muted")
-        self.l_detail.setWordWrap(True)
-        lay.addWidget(self.l_detail)
+        self.l_detail.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        lay.addWidget(self.l_detail, 1)
+        self.l_hint = QLabel("点击设备查看详情")
+        self.l_hint.setObjectName("muted")
+        lay.addWidget(self.l_hint, 0)
+        self.mode_btn = button("列表视图", "ghost", fixed_width=76)
+        self.mode_btn.clicked.connect(self.toggle_mode)
+        lay.addWidget(self.mode_btn, 0)
 
     def show_device(self, d: dict):
         self.l_detail.setText(
@@ -235,15 +163,15 @@ class DevicePropertyPanel(QFrame):
             f"{d.get('ip', '')}:{d.get('port', '')}  ·  "
             f"{'在线' if d.get('online') else '离线'}"
         )
+        self.l_hint.hide()
 
     def toggle_mode(self):
-        """列表（单列满宽）/ 网格（多列卡片）切换，保留设备页原有刷新链路。"""
+        """电脑页列表（单列满宽）/ 网格（多列卡片）切换；手机页 V5.3.1 固定紧凑列表。"""
         dp = self.win.devices_page
         self.list_mode = not self.list_mode
-        for lay in (getattr(dp, "pc_lay", None), getattr(dp, "web_lay", None)):
-            if lay is None:
-                continue
-            lay._min_w = 10000 if self.list_mode else 312
+        pc_lay = getattr(dp, "pc_lay", None)
+        if pc_lay is not None and hasattr(pc_lay, "_min_w"):
+            pc_lay._min_w = 10000 if self.list_mode else 312
         self.mode_btn.setText("网格视图" if self.list_mode else "列表视图")
         if hasattr(dp, "refresh_all"):
             dp.refresh_all()
@@ -281,8 +209,9 @@ class SettingsApplyBar(QFrame):
         self._snapshot = self._snap()
         lay = QHBoxLayout(self)
         lay.setContentsMargins(10, 5, 10, 5)
-        self.l_msg = QLabel("设置即时生效；「应用」保存基线，「撤销」回退到上次应用时的配置")
+        self.l_msg = QLabel("设置即时生效；「应用」保存撤销基线，「撤销」回退到上次应用时的配置")
         self.l_msg.setObjectName("muted")
+        self.l_msg.setWordWrap(False)
         lay.addWidget(self.l_msg, 1)
         b_apply = button("应用", "primary", fixed_width=74)
         b_apply.clicked.connect(self._apply)
@@ -349,20 +278,10 @@ def attach(win):
             sl = hp.sender().layout() if hasattr(hp, "sender") else None
         except Exception:
             pass
-    # ---- 记录页：单行工具栏 ----
+    # ---- 记录页：V5.3.1 已在 TransferPage 内重写单行工具栏与轻量列头 ----
     tp = win.transfer_page
-    tlay = tp.layout()
-    if tlay is not None and not hasattr(tp, "v3_toolbar"):
-        tb = TransferToolbar(win)
-        tlay.insertWidget(0, tb)
-        tp.v3_toolbar = tb
-        attached["transfer_toolbar"] = tb
-        # 收紧原筛选面板边距，合并为紧凑工具栏
-        for fr in tp.findChildren(QFrame):
-            if fr.objectName() == "studio" and fr.layout() is not None:
-                fr.layout().setContentsMargins(10, 6, 10, 6)
-                fr.layout().setSpacing(6)
-                break
+    tp.v3_toolbar = getattr(tp, "v3_toolbar", None)
+    attached["transfer_toolbar"] = tp.v3_toolbar
     # ---- 设备页：属性面板 ----
     dp = win.devices_page
     dlay = dp.layout()
@@ -372,6 +291,9 @@ def attach(win):
         dlay.insertWidget(max(0, idx), prop)
         dp.v3_prop = prop
         prop.attach_clicks()
+        # V5.3.1：手机页已是紧凑列表，布局切换按钮只对电脑页有意义
+        prop.mode_btn.setVisible(dp.dev_stack.currentIndex() == 0)
+        dp.dev_tab.changed.connect(lambda k: prop.mode_btn.setVisible(k == "pc"))
         attached["device_prop"] = prop
     # ---- 设置页：应用/撤销条 ----
     sp = win.settings_page
